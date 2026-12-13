@@ -22,8 +22,8 @@ mod restore;
 use restore::{FORMATS, Format, Outcome, Scratch, read_files, seal, write_files};
 
 /// Run the check over every truncation and bit flip of each file `format`
-/// saved, returning how many damaged inputs still loaded.
-fn damage(format: &Format) -> usize {
+/// saved. At least one damaged input must still load.
+fn damage(format: &Format) {
     let scratch = Scratch::new(&format!("corruption-{}", format.name));
     let base = scratch.base("state");
     (format.sample)(&base);
@@ -85,18 +85,57 @@ fn damage(format: &Format) -> usize {
             }
         }
     }
-    loaded
+    // Some damage must load: in the one-file formats, which have no
+    // checksum, and in a re-sealed slot, a flip that lands on a value
+    // that is still valid (a time, a flag, a count) or a cut at an entry
+    // boundary that leaves a shorter list.
+    assert!(loaded > 0, "{}: no damaged input loaded", format.name);
+}
+
+// Each of these fixtures syncs journal storage for every restore. Run them
+// as separate tests so each gets its own normal per-test deadline.
+const INDIVIDUAL: [&str; 4] = [
+    "trend_log",
+    "trend_log_multiple",
+    "event_log",
+    "described_trend_log",
+];
+
+fn damage_named(name: &str) {
+    damage(
+        FORMATS
+            .iter()
+            .find(|format| format.name == name)
+            .expect("registered log fixture"),
+    );
+}
+
+#[test]
+fn damaged_trend_log() {
+    damage_named(INDIVIDUAL[0]);
+}
+
+#[test]
+fn damaged_trend_log_multiple() {
+    damage_named(INDIVIDUAL[1]);
+}
+
+#[test]
+fn damaged_event_log() {
+    damage_named(INDIVIDUAL[2]);
+}
+
+#[test]
+fn damaged_described_trend_log() {
+    damage_named(INDIVIDUAL[3]);
 }
 
 #[test]
 fn damaged_files_never_panic_and_refused_restores_write_nothing() {
     for format in FORMATS {
-        let loaded = damage(format);
-        // Some damage must load: in the one-file formats, which have no
-        // checksum, and in a re-sealed slot, a flip that lands on a value
-        // that is still valid (a time, a flag, a count) or a cut at an entry
-        // boundary that leaves a shorter list.
-        assert!(loaded > 0, "{}: no damaged input loaded", format.name);
+        if !INDIVIDUAL.contains(&format.name) {
+            damage(format);
+        }
     }
 }
 

@@ -1177,6 +1177,7 @@ Entries for the next release are fragment files in [`changelog.d/`](changelog.d/
 
 ### Changed
 
+- Run each journal-backed log corruption fixture under its own test deadline while keeping the complete format and mutation coverage.
 - **Breaking (wire):** A BACnet/SC hub limits the network-layer messages each
   client certificate may have relayed, with the transports' limit and default
   (256 then 32 a second), so traffic it used to relay can be dropped; drops are
