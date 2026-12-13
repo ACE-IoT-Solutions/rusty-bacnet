@@ -1607,6 +1607,7 @@ Entries for the next release are fragment files in [`changelog.d/`](changelog.d/
 
 ### Fixed
 
+- Keep the B/IP node within its established stack-size bound by allocating its link handles once at construction. Frame observation and receive-health status continue to use the transport's original handles.
 - Run the password-throttle wire tests with the Python 3.10 datagram helpers and refresh the website sample inventory for the ACE distribution.
 - A second `start` on a running BACnet/SC transport is refused before it
   replaces the connection and admission state, so later sends and

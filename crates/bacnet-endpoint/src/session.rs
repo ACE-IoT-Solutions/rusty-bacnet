@@ -324,8 +324,9 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     /// What the link gave beside its transport as it was opened: a B/IP
     /// link's BVLC status and table reader, the frame tap, MS/TP's
     /// counters, the BACnet/SC link monitor. Empty for a transport that
-    /// came with none.
-    link: bacnet_transport::link::LinkHandles,
+    /// came with none. Boxed once at construction to keep the handles off
+    /// the stack of futures that own a node.
+    link: Box<bacnet_transport::link::LinkHandles>,
 }
 
 /// Terminal state of the session dispatch task.
@@ -416,7 +417,7 @@ impl<T: TransportPort + 'static> Node<T> {
             registered_network_port: None,
             registered_port_lease: std::sync::Weak::new(),
             egress: None,
-            link: handles,
+            link: Box::new(handles),
         }
     }
 
