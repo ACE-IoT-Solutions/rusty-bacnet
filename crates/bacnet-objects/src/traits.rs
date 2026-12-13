@@ -1,8 +1,11 @@
 //! BACnetObject trait — the interface all BACnet objects implement.
 
+#[path = "claim_token.rs"]
+mod claim_token;
 #[path = "object_storage.rs"]
 mod object_storage;
 use crate::prelude::*;
+pub use claim_token::ClaimToken;
 pub(crate) use object_storage::ObjectStorageAccess;
 
 use alloc::borrow::Cow;
@@ -10,6 +13,7 @@ use alloc::borrow::Cow;
 use bacnet_types::enums::{PropertyIdentifier, Reliability};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::file::{FileConfiguration, FileStorage};
 
@@ -21,13 +25,13 @@ pub use capabilities::{
 };
 pub use capabilities::{
     Clocks, CovReportedProperty, CovReporting, DeadlineWaker, DurableWrites, EventReporting,
-    LifeSafety, LocalInput, LocalInputValue, MonotonicClock, ReliabilityEval, Retirement,
-    ScheduleRunner, Timed, no_alarm_configured, not_supported,
+    EventStanding, LifeSafety, LocalInput, LocalInputValue, MonotonicClock, ReliabilityEval,
+    Retirement, ScheduleRunner, Timed, no_alarm_configured, not_supported,
 };
 pub(crate) use capabilities::{
     impl_audit_policy, impl_log_buffer, lend_audit_policy, lend_cov_reporting,
     lend_enrollment_eval, lend_event_reporting, lend_log_buffer, lend_reliability_eval,
-    lend_schedule_runner,
+    lend_schedule_runner, no_event_standing,
 };
 
 /// Result of applying a LifeSafetyOperation to an object.
@@ -449,6 +453,95 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// ```
     fn property_metadata(&self) -> Cow<'_, [crate::property_metadata::PropertyMetadata]>;
 
+    /// Whether the object would take `claimed` as its device's
+    /// Protocol_Revision, changing nothing: the refusal
+    /// [`tell_claim`](Self::tell_claim) would give, and only that one. The
+    /// database asks before it adds an object, in
+    /// [`check_addable`](crate::database::ObjectDatabase::check_addable)
+    /// too, so that check stays exact. The default takes every claim.
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        let _ = claimed;
+        Ok(())
+    }
+
+    /// Take the Protocol_Revision its device claims (#2846, #2882), with
+    /// leave only the database gives ([`ClaimToken`]). It tells each object
+    /// the claim as it is added, after judging it, and tells all of them a
+    /// new claim in
+    /// [`set_protocol_revision`](crate::database::ObjectDatabase::set_protocol_revision),
+    /// before judging them by it. The default keeps nothing: most objects
+    /// are the same at every claim.
+    ///
+    /// An object whose rows or values depend on the claim keeps it: a
+    /// [`ScheduleObject`](crate::schedule::ScheduleObject) lists
+    /// Write_Every_Scheduled_Action from 24, and a
+    /// [`ChannelObject`](crate::channel::ChannelObject) takes the colour
+    /// choices of a channel value from 24. Such an object refuses a claim
+    /// it holds something too new for, and is left as it was. It refuses
+    /// exactly what [`check_claim`](Self::check_claim) refuses: one that
+    /// answers there `Ok` and refuses here is refused by `add` after
+    /// `check_addable` took it, and dropped, as `add` drops every object it
+    /// refuses.
+    ///
+    /// The database judges an object as it stands, at the claim it was told
+    /// last. One taken out of a database keeps that database's claim: a
+    /// Schedule from one claiming 24 lists the property, so a database
+    /// claiming 22 refuses it. Lower the first database's claim before
+    /// taking it out, or, where that database can't change its claim (it
+    /// holds a Device built for the higher one, or is being served), build
+    /// the object again.
+    ///
+    /// A wrapper forwards this, with the token it is handed, and
+    /// [`check_claim`](Self::check_claim) to the object it wraps, as it
+    /// forwards [`property_metadata`](Self::property_metadata). The
+    /// database can't reach past one that doesn't, so the object inside
+    /// keeps the claim it had when wrapped, which the database then judges
+    /// it by.
+    ///
+    /// ```
+    /// use bacnet_objects::database::ObjectDatabase;
+    /// use bacnet_objects::schedule::ScheduleObject;
+    /// use bacnet_objects::traits::BACnetObject;
+    /// use bacnet_types::enums::PropertyIdentifier;
+    /// use bacnet_types::primitives::PropertyValue;
+    /// use bacnet_types::protocol_revision::ProtocolRevision;
+    ///
+    /// let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
+    /// let schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null)?;
+    /// let oid = schedule.object_identifier();
+    /// db.add(Box::new(schedule))?; // told 24: it lists the property
+    /// let every = PropertyIdentifier::WRITE_EVERY_SCHEDULED_ACTION;
+    /// let object = db.get_mut(&oid).unwrap();
+    /// object.write_property(every, None, PropertyValue::Boolean(true), None)?;
+    /// // TRUE holds the device at 24.
+    /// assert!(db.set_protocol_revision(ProtocolRevision::R22).is_err());
+    /// assert_eq!(db.protocol_revision(), ProtocolRevision::R24);
+    /// # Ok::<(), bacnet_types::error::Error>(())
+    /// ```
+    ///
+    /// Nothing but the database tells an object it holds a claim:
+    ///
+    /// ```compile_fail,E0061
+    /// # use bacnet_objects::database::ObjectDatabase;
+    /// # use bacnet_objects::schedule::ScheduleObject;
+    /// # use bacnet_objects::traits::BACnetObject;
+    /// # use bacnet_types::primitives::PropertyValue;
+    /// # use bacnet_types::protocol_revision::ProtocolRevision;
+    /// let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
+    /// let schedule = ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
+    /// let oid = schedule.object_identifier();
+    /// db.add(Box::new(schedule)).unwrap();
+    /// let _ = db.get_mut(&oid).unwrap().tell_claim(ProtocolRevision::R24);
+    /// ```
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        token: &ClaimToken,
+    ) -> Result<(), RevisionError> {
+        let _ = (claimed, token);
+        Ok(())
+    }
+
     /// Borrow the object's time and clock capability, if it has one.
     ///
     /// An object whose state moves with time (it stamps the wall clock, or
@@ -541,6 +634,31 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// with [`no_alarm_configured`]. See [`EventReporting`].
     fn event_reporting_mut(&mut self) -> Option<&mut dyn EventReporting> {
         None
+    }
+
+    /// Where this object stands with GetEventInformation, GetAlarmSummary
+    /// and GetEnrollmentSummary.
+    ///
+    /// [`ObjectDatabase`](crate::database::ObjectDatabase) asks after each
+    /// mutable borrow of the object ends, and keeps an index of the answers.
+    /// Those three services read only the objects the index gives them, so
+    /// they need not read every object of a large device.
+    ///
+    /// The default, [`EventStanding::Unknown`], has every request read the
+    /// object, which is always correct. Answer anything else only from the
+    /// same state `read_property` serves Event_State and Acked_Transitions
+    /// from, and only if that state changes through `&mut self` alone: the
+    /// database doesn't ask again while the object is only read. An object
+    /// that answers [`Quiet`](EventStanding::Quiet) or
+    /// [`Silent`](EventStanding::Silent) while its properties say otherwise
+    /// is left out of the answers, alarms included.
+    /// [`Silent`](EventStanding::Silent) is only for an object that never
+    /// lends an enrollment summary capability and serves none of
+    /// Event_State, Acked_Transitions and Notify_Type, whatever its state.
+    /// If in doubt, keep the default. [`EventStanding::of`] gives the answer for an object that
+    /// has both properties.
+    fn event_standing(&self) -> EventStanding {
+        EventStanding::Unknown
     }
 
     /// Borrow an Event Enrollment's evaluation capability for the snapshots
@@ -637,6 +755,21 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// [`DurableWrites::expire_staged`] through it. See [`crate::durable`].
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         None
+    }
+
+    /// Whether the object holds storage that shuts every other opener out
+    /// (a log's lock file) until it lets go of it, through
+    /// [`DurableWrites::release_storage`] or by being dropped. A host that
+    /// stops looks here, without the write guard, to tell whether it has
+    /// storage to free before the same files can be opened again. The
+    /// default holds none.
+    ///
+    /// Only with the `durable-writes` feature, as the objects that hold
+    /// such storage are: a build without it (firmware) has no host that
+    /// would ask, and each object type's table is one entry shorter.
+    #[cfg(feature = "durable-writes")]
+    fn holds_storage_lock(&self) -> bool {
+        false
     }
 
     /// Borrow this object's trusted local File configuration, which bindings

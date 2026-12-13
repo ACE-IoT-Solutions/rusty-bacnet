@@ -211,7 +211,7 @@ impl ManagedAttachment {
     async fn finish_shutdown(&self) -> Result<(), RuntimeError> {
         let mut lease = self.lease().await;
         if matches!(lease.owner, Owner::Running(_) | Owner::RetryStop(_)) {
-            let (Owner::Running(mut client) | Owner::RetryStop(mut client)) =
+            let (Owner::Running(client) | Owner::RetryStop(client)) =
                 std::mem::replace(&mut lease.owner, Owner::Stopped)
             else {
                 unreachable!()

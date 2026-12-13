@@ -11,12 +11,10 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use insta::assert_snapshot;
 
 use super::*;
+use crate::sc_doctor::{CertName, CertNames, CertSummary, Fault, Phase, ScFailure};
 use crate::tui::app::sc::View;
 use crate::tui::app::watch::Screen;
-use crate::tui::sc::doctor::Phase;
-use crate::tui::sc::{
-    CertSummary, Fault, LinkEvent, LinkSnapshot, ScFailure, ScIdentity, ScReport,
-};
+use crate::tui::sc::{LinkEvent, LinkSnapshot, ScIdentity, ScReport};
 
 pub(super) const PRIMARY_VMAC: [u8; 6] = [0x10; 6];
 const FAILOVER_VMAC: [u8; 6] = [0x20; 6];
@@ -63,6 +61,36 @@ pub(super) fn connected(hub: ScActiveHub, vmac: [u8; 6]) -> LinkSnapshot {
     }
 }
 
+/// A hybrid session with the hub, as the shared report decodes one.
+pub(super) fn hub_tls() -> bacnet_ops::sc_report::ScTlsReport {
+    use bacnet_ops::sc_report::{ScCertificateReport, ScTlsReport};
+    ScTlsReport {
+        side: "dialled",
+        key_exchange_policy: "prefer-hybrid",
+        key_exchange_policy_note: None,
+        key_exchange_fips_fallback: false,
+        authentication_policy: "any-supported",
+        authentication_policy_note: None,
+        key_exchange_group: Some("X25519MLKEM768".into()),
+        key_exchange_kind: "hybrid",
+        tls_version: Some("TLS 1.3".into()),
+        cipher_suite: Some("TLS_AES_256_GCM_SHA384".into()),
+        handshake: "full",
+        hello_retry: Some(false),
+        leaf: ScCertificateReport {
+            public_key: "ECDSA P-256".into(),
+            signature: "ecdsa-with-SHA256".into(),
+        },
+        leaf_authentication: "leaf-classical",
+        presented: Vec::new(),
+        presented_omitted: 0,
+        peer_name: "matched",
+        key_pin: "none-set",
+        peer_chain_limit: 4,
+        peer_signature_scheme: "ecdsa_secp256r1_sha256".into(),
+    }
+}
+
 pub(super) fn hub_chain() -> Vec<CertSummary> {
     vec![
         CertSummary {
@@ -70,14 +98,19 @@ pub(super) fn hub_chain() -> Vec<CertSummary> {
             issuer: "CN=site CA".into(),
             not_after_unix: 1_924_992_000,
             not_after: "2031-01-01T00:00:00Z (Unix 1924992000)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames {
+                names: vec![CertName::dns("hub.site.example")],
+                more: 0,
+            }),
         },
         CertSummary {
             subject: "CN=site CA".into(),
             issuer: "CN=site CA".into(),
             not_after_unix: 2_240_524_800,
             not_after: "2041-01-01T00:00:00Z (Unix 2240524800)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames::default()),
         },
     ]
 }
@@ -106,7 +139,10 @@ fn after_a_failover() -> App {
         &mut app,
         ScReport::Status(connected(ScActiveHub::Primary, PRIMARY_VMAC)),
     );
-    sc(&mut app, ScReport::Chain(hub_chain()));
+    sc(
+        &mut app,
+        ScReport::Chain(hub_chain(), Some(Box::new(hub_tls()))),
+    );
     tick(&mut app, at(60));
     let lost = Fault::WebSocket(ScWebSocketErrorKind::Receive);
     let events = [
@@ -147,7 +183,10 @@ fn after_a_failover() -> App {
         &mut app,
         ScReport::Status(connected(ScActiveHub::Primary, PRIMARY_VMAC)),
     );
-    sc(&mut app, ScReport::Chain(hub_chain()));
+    sc(
+        &mut app,
+        ScReport::Chain(hub_chain(), Some(Box::new(hub_tls()))),
+    );
     tick(&mut app, at(95));
     app
 }
@@ -360,6 +399,16 @@ fn sc_status_frame_at_120x40() {
     // The chain shows the fixture's subject and expiry as given.
     assert!(text.contains("subject CN=primary hub"));
     assert!(text.contains("expires 2031-01-01T00:00:00Z (Unix 1924992000)"));
+    // The session's peer chain limit and the hub's handshake signature
+    // (#2902, #2904).
+    assert!(
+        text.contains("│Chain     4 certificates at most from the peer, "),
+        "{text}"
+    );
+    assert!(
+        text.contains("│Signature ecdsa_secp256r1_sha256, the peer's handshake signature "),
+        "{text}"
+    );
     assert_snapshot!("sc_status_120x40", text);
 }
 
@@ -383,7 +432,11 @@ pub(super) fn refused() -> App {
             issuer: "CN=site CA".into(),
             not_after_unix: 1_735_689_600,
             not_after: "2025-01-01T00:00:00Z (Unix 1735689600)".into(),
-            signature_algorithm: "1.2.840.10045.4.3.2".into(),
+            signature_algorithm: "ecdsa-with-SHA256".into(),
+            names: Some(CertNames {
+                names: vec![CertName::dns("hub.site.example")],
+                more: 0,
+            }),
         }],
     };
     sc(&mut app, ScReport::Failed(Box::new(failure)));

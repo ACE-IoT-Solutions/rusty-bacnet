@@ -169,8 +169,8 @@ impl TimerObject {
             },
             configured_timeout: DEFAULT_TIMEOUT,
             countdown: Countdown::Stopped,
-            update_time: crate::clock::UNSPECIFIED_DATETIME,
-            expiration_time: crate::clock::UNSPECIFIED_DATETIME,
+            update_time: crate::clock::UNSPECIFIED_DATE_TIME,
+            expiration_time: crate::clock::UNSPECIFIED_DATE_TIME,
             status_flags: StatusFlags::empty(),
             event_state: EventState::NORMAL,
             out_of_service: false,
@@ -317,6 +317,8 @@ impl TimerObject {
 }
 
 impl BACnetObject for TimerObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

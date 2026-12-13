@@ -32,17 +32,20 @@
 //! response; sequence gaps and expiry still run on that worker.
 //!
 //! The client's transaction table keeps the queue's sender and the task's
-//! handle. The task holds the network layer weakly, so it never keeps the
-//! link up, and it ends when the client stops (which waits for it), when
-//! the client is dropped, when the node a seated client runs on stops, and
-//! when the layer is gone.
+//! abort handle and shared join. The task holds the network layer weakly,
+//! so it never keeps the link up, and it ends when the client stops (every
+//! stop waits for it, #2637), when the client is dropped, when the node a
+//! seated client runs on stops, and when the layer is gone.
 
 use std::sync::Weak;
 
 use bacnet_endpoint_core::segmented_request::{Opening, Receipt, Segment, SegmentedRequests};
+// Tokio's clock, so a paused test steps the timers.
+use bacnet_transport::runtime_clock::now;
 use bacnet_types::enums::AbortReason;
 use tokio::sync::mpsc::error::TrySendError;
 
+use super::lifecycle::OwnedTask;
 use super::*;
 
 /// Segments and Aborts waiting for the reassembly task. A burst bigger than
@@ -68,10 +71,12 @@ pub(super) enum Handed {
 }
 
 /// The reassembly task, as the client's transaction table keeps it: its
-/// queue, its handle (dropping this aborts it) and what the queue dropped.
+/// queue, the task (dropping this aborts it) and what the queue dropped.
 pub(crate) struct RequestReassembly {
     queue: mpsc::Sender<Handed>,
-    task: Option<JoinHandle<()>>,
+    /// Joined as the client's other tasks are, so every stop waits for it
+    /// (#2637).
+    task: Option<OwnedTask>,
     /// Segments and Aborts a full queue dropped.
     pub(crate) full_drops: u64,
     /// The task's table, for tests to read.
@@ -80,27 +85,25 @@ pub(crate) struct RequestReassembly {
 }
 
 impl RequestReassembly {
-    /// Cancel without detaching the worker from an explicit stop's join.
-    pub(crate) fn abort(&self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
+    /// Abort the task, and hand back its join for a stop to wait on: once
+    /// it has ended, the table is gone with it.
+    pub(super) fn ending(&self) -> Option<OwnedTask> {
+        self.abort();
+        self.task.clone()
     }
 
-    /// Abort the task and wait until it is gone, its table with it.
-    pub(super) async fn end(mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
+    /// Abort the task, leaving its join here: a seat's close aborts it
+    /// this way, and the client's stop then still waits for it to end.
+    pub(crate) fn abort(&self) {
+        if let Some(task) = &self.task {
+            task.abort.abort();
         }
     }
 }
 
 impl Drop for RequestReassembly {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.abort();
     }
 }
 
@@ -109,7 +112,7 @@ impl Drop for RequestReassembly {
 pub(super) struct HandOff<'a, T: TransportPort + 'static> {
     pub(super) tsm: &'a Arc<SyncMutex<Tsm>>,
     pub(super) network: &'a Arc<NetworkLayer<T>>,
-    pub(super) cov_tx: &'a broadcast::Sender<COVEvent>,
+    pub(super) cov_tx: &'a broadcast::Sender<CovEvent>,
     pub(super) event_tx: &'a broadcast::Sender<ReceivedEventNotification>,
     pub(super) policy: &'a ConfirmedCOVNotificationAckPolicy,
     pub(super) registry: Option<&'a Arc<cov_registry::Registry>>,
@@ -119,7 +122,7 @@ pub(super) struct HandOff<'a, T: TransportPort + 'static> {
 
 /// What the reassembly task publishes to and warns through.
 struct Outlets {
-    cov_tx: broadcast::Sender<COVEvent>,
+    cov_tx: broadcast::Sender<CovEvent>,
     event_tx: broadcast::Sender<ReceivedEventNotification>,
     policy: ConfirmedCOVNotificationAckPolicy,
     registry: Option<Arc<cov_registry::Registry>>,
@@ -127,11 +130,6 @@ struct Outlets {
     _hold: Option<bacnet_endpoint_core::seat::SeatHold>,
     decode_warning: WarnThrottle,
     response_warning: WarnThrottle,
-}
-
-/// Now, on tokio's clock, so a paused test steps the timers.
-fn now() -> std::time::Instant {
-    tokio::time::Instant::now().into_std()
 }
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
@@ -230,7 +228,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         ));
         RequestReassembly {
             queue,
-            task: Some(task),
+            task: Some(OwnedTask::new(task)),
             full_drops: 0,
             #[cfg(test)]
             table: weak,

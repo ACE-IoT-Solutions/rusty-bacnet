@@ -28,7 +28,7 @@ use tokio::time::{Duration, Instant, timeout};
 use super::*;
 use crate::client::routed_path_limit_tests::{inject_apdu, inject_control, inject_simple_ack};
 use crate::client::{BACnetClient, ClientConfig, Station};
-use crate::tsm::{Tsm, TsmConfig};
+use crate::tsm::test_support::{coordinated_tsm, register_on};
 
 const ROUTER: [u8; 1] = [2];
 const DADR: [u8; 1] = [3];
@@ -153,7 +153,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        let mut client = Arc::try_unwrap(self.client).ok().unwrap();
+        let client = Arc::try_unwrap(self.client).ok().unwrap();
         client.stop().await.unwrap();
     }
 }
@@ -217,6 +217,41 @@ async fn a_busy_router_and_reason_3_leave_the_request_to_its_retries() {
         rig.ack(retry.invoke_id).await;
         assert!(task.await.unwrap().unwrap().is_empty());
         rig.stop().await;
+    }
+}
+
+/// The path's note of a busy reject goes with its request, however the
+/// request ends: cut off by the client's stop, or dropped by its caller.
+/// It names the transaction, and a lease held past a stop waits for
+/// everything that does to go (#3024).
+#[tokio::test(start_paused = true)]
+async fn a_busy_note_goes_with_its_request() {
+    for dropped in [false, true] {
+        let mut rig = Rig::new().await;
+        let task = rig.routed(1);
+        rig.next().await;
+        rig.reject(&ROUTER, RejectMessageReason::ROUTER_BUSY, DNET)
+            .await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        let limits = Arc::clone(&rig.client.routed_path_limits);
+        assert!(limits.busy_noted(&ROUTER, DNET), "the reject was noted");
+
+        if dropped {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert!(!limits.busy_noted(&ROUTER, DNET), "dropped");
+            rig.stop().await;
+        } else {
+            rig.client.stop().await.unwrap();
+            let ended = task.await.unwrap();
+            assert!(
+                matches!(ended, Err(Error::RequestCutOff { sent: true })),
+                "{ended:?}"
+            );
+            assert!(!limits.busy_noted(&ROUTER, DNET), "cut off");
+        }
     }
 }
 
@@ -483,11 +518,14 @@ async fn a_reject_queued_before_the_request_went_out_is_not_its_own() {
     };
     let lease = limits.acquire(&ROUTER, DNET).await.unwrap();
     let tsm_mac = target.transaction_peer().tsm_mac;
-    let mut tsm = Tsm::new(TsmConfig::default());
-    let mut registration = tsm.register_transaction_with_progress(
-        tsm_mac.clone(),
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let mut registration = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
         9,
         ConfirmedServiceChoice::WRITE_PROPERTY,
+        false,
     );
     let tsm = Arc::new(SyncMutex::new(tsm));
     limits.install_active(target, &tsm_mac, 9, registration.owner.clone(), 5, 5);

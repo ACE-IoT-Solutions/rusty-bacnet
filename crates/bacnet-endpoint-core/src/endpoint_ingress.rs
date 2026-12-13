@@ -14,7 +14,7 @@ use crate::seat::SeatSlot;
 
 /// Number controls queued for the endpoint's Number owner, as many as the
 /// layer queues for a control receiver.
-const NUMBER_CONTROL_QUEUE: usize = 256;
+pub(crate) const NUMBER_CONTROL_QUEUE: usize = 256;
 
 /// What a send or a seat meets once the endpoint has shut: closed for good,
 /// as a started endpoint never starts again (#1833).
@@ -99,7 +99,7 @@ pub struct IngressReceivers {
     /// Opted-in single-link local controls, currently NORMAL B/IP, B/IPv6 and SC;
     /// other links retain discard behavior.
     #[doc(hidden)]
-    pub network_controls: Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
+    pub network_controls: Option<mpsc::Receiver<bacnet_network::network_number::Received>>,
     /// Post-bind registration capability, with the B/IP mode, and
     /// independently supported port capacity.
     #[doc(hidden)]
@@ -129,6 +129,10 @@ pub struct IngressReceivers {
     /// Tells a seated client the Number owner published the number (#2617).
     #[doc(hidden)]
     pub seat_number: crate::seat::SeatNumber,
+    /// The router announcements the link receives, for router learning
+    /// (#2831), with a count of the controls the layer's queue turned away.
+    #[doc(hidden)]
+    pub router_reports: bacnet_network::router_learning::RouterReports,
 }
 
 /// Terminal state reported by the classifier task. A full queue is none:
@@ -261,6 +265,13 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
     pub fn bip6_port(&self) -> Option<bacnet_transport::port::Bip6Port> {
         self.network.as_ref()?.transport().bip6_port()
     }
+
+    /// The live view a BACnet/SC link lends its Network Port (#2852).
+    #[doc(hidden)]
+    pub fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.network.as_ref()?.transport().sc_port_status()
+    }
+
     /// Attach selected-object protection before starting the transport.
     #[doc(hidden)]
     pub fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
@@ -318,11 +329,15 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             .as_mut()
             .ok_or_else(|| started_once("endpoint ingress network owner is missing"))?;
         self.lifecycle = Lifecycle::Starting;
-        // Every link's controls are taken, for a client seat (#2617). The
+        // Every link's controls are taken, for a client seat (#2617) and
+        // the router announcements router learning waits for (#2831). The
         // endpoint's own Number owner gets them only on a link that takes
         // the local Number controls; on any other they go no further
         // without a seat.
-        let layer_controls = network.enable_network_control_receiver()?;
+        let (layer_controls, control_drops) =
+            network.enable_network_control_receiver_counting_drops()?;
+        let router_reports =
+            bacnet_network::router_learning::RouterReports::new(Some(control_drops));
         let apdu_rx = network.start().await?;
         let (numbers, controls) = if network
             .transport()
@@ -346,7 +361,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         let (inbound_tx, inbound_requests) = mpsc::channel(self.queue_capacity);
         let (terminal_tx, terminal_or_segment) = mpsc::channel(self.queue_capacity);
         let (policy_tx, policy_outcomes) = mpsc::channel(self.queue_capacity);
-        let (seats, seat_holds) = SeatSlot::new();
+        let (seats, seat_holds) = SeatSlot::new(router_reports.clone());
         let queues = IngressQueues {
             inbound_tx,
             terminal_tx,
@@ -359,7 +374,9 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         let controls_tee = ControlTee {
             layer: layer_controls,
             numbers,
+            number: network.local_network_number().clone(),
             seats: Arc::clone(&seats),
+            routers: router_reports.clone(),
         };
         let (egress_tx, egress_rx) = mpsc::channel(self.queue_capacity);
         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -414,6 +431,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             policy_outcomes,
             egress,
             seat_number,
+            router_reports,
         };
         Ok((receivers, server_seat))
     }
@@ -464,6 +482,14 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         )
     }
 
+    /// The started link's network layer, which the session task owns:
+    /// `None` before start and once it has gone. A holder sends on it as a
+    /// seat does, and is stopped before the ingress (#2831).
+    #[doc(hidden)]
+    pub fn started_network(&self) -> Option<Arc<NetworkLayer<T>>> {
+        self.started.upgrade()
+    }
+
     /// What a call that needs the ingress running finds instead, from its
     /// own state (#1833): not started yet, a stop under way, or shut for
     /// good, as a start that failed, a stop that ended or a layer that has
@@ -493,7 +519,8 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             .unwrap_or_default()
     }
 
-    /// What ingress has handed to and dropped for the server seat.
+    /// What ingress has handed to and dropped for the server seat, and the
+    /// COV notifications the server acknowledged in a client's place.
     pub fn server_seat_counters(&self) -> crate::seat::ServerSeatCounters {
         self.seats
             .as_ref()

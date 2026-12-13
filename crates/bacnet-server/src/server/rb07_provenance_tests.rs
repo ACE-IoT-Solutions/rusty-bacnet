@@ -36,7 +36,7 @@ async fn verified_relayed_provenance() -> TransportProvenance {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
         ws_hub
     });
     let mut rx = transport.start().await.unwrap();
@@ -52,7 +52,7 @@ async fn verified_relayed_provenance() -> TransportProvenance {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
         .expect("hub relay timed out")
@@ -96,6 +96,26 @@ async fn cross_segment_provenance_mismatch_is_detected_fail_closed() {
             && existing.3 != verified
     });
     assert!(conflict.is_some(), "mismatch must be detected");
+}
+
+/// A peer behind a hub keeps the VMAC the hub relayed as the key of its
+/// per-peer shares (#2936): the hub authenticated its own client, and no
+/// certificate of the origin reaches this node.
+#[tokio::test]
+async fn a_hub_relayed_origin_keeps_its_vmac_as_its_admission_key() {
+    use crate::server::request_peer::{admission_requester, canonical_requester};
+    let relayed = verified_relayed_provenance().await;
+    assert!(relayed.principal().is_none());
+    let routed = bacnet_encoding::npdu::NpduAddress {
+        network: 7,
+        mac_address: MacAddr::from_slice(&[3]),
+    };
+    for source in [None, Some(&routed)] {
+        assert_eq!(
+            admission_requester(&[0x22; 6], source, &relayed),
+            canonical_requester(&[0x22; 6], source)
+        );
+    }
 }
 
 #[test]

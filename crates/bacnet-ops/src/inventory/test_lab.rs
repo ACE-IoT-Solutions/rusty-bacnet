@@ -399,8 +399,9 @@ pub(crate) async fn serve_logged(
         .await
         .unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let (link, log) = link(client_port, faults);
@@ -459,7 +460,7 @@ pub(crate) async fn stop(
     let Some(low) = client.into_low_level() else {
         panic!("the test holds the only client");
     };
-    let Ok(mut low) = Arc::try_unwrap(low) else {
+    let Ok(low) = Arc::try_unwrap(low) else {
         panic!("the client holds the only low-level client");
     };
     low.stop().await.unwrap();
@@ -470,7 +471,7 @@ pub(crate) async fn stop(
 pub(crate) fn row(property: PropertyIdentifier, value: PropertyValue) -> crate::format::RawRow {
     let mut data = bytes::BytesMut::new();
     bacnet_encoding::primitives::encode_property_value(&mut data, &value).unwrap();
-    (property, Ok(data.to_vec()))
+    (property, Ok(data.freeze()))
 }
 
 /// One property the device answered with an error: that it is unknown.
@@ -555,5 +556,19 @@ impl BACnetObject for Answering {
             .cloned()
             .collect();
         Cow::Owned(kept)
+    }
+
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.tell_claim(claimed, token)
     }
 }

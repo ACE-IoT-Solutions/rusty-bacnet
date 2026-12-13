@@ -2,12 +2,12 @@
 
 Rusty BACnet is a workspace of library crates implementing the BACnet protocol stack (ASHRAE 135-2020). The [installation guide](https://jscott3201.github.io/rusty-bacnet/start/installation/#add-the-rust-crates) lists the crates each release publishes to crates.io.
 
-This reference follows the `dev` branch. At the `v0.15.0` tag it describes the
-published 0.15.0 crates, which the site's tutorials also target; see
-[docs.rs](https://docs.rs/bacnet-client/0.15.0/bacnet_client/) and the
+This reference follows the `dev` branch. At the `v0.16.0` tag it describes the
+published 0.16.0 crates, which the site's tutorials also target; see
+[docs.rs](https://docs.rs/bacnet-client/0.16.0/bacnet_client/) and the
 [installation guidance](../README.md#install). Changes merged after the release
 wait in [`changelog.d/`](../changelog.d/); to use them, follow
-[Build from source](https://jscott3201.github.io/rusty-bacnet/development/overview/#build-a-source-checkout).
+[Build from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/).
 From 0.15.0 the workspace uses Rust edition 2024 and needs Rust 1.95 or newer
 (#1011); consumers keep their own edition.
 
@@ -43,6 +43,10 @@ definition of each: the borrowed NPDU view (`Npdu::decode`,
 `BACnetAddress::MAX_MAC_LEN`, and `bacnet-encoding`'s owned `Npdu` decodes and
 encodes through its view. The Tokio MS/TP and B/IP transports
 run on the MS/TP and B/IP cores, and `BACnetRouter` on the router core.
+`bacnet-sc-codec`, the BACnet/SC message codec, is `no_std` too but needs an
+allocator; it takes `bacnet-types` for the error codes, and the BACnet/SC
+transport and hub in `bacnet-transport` read and write every message
+through it ([bacnet-sc-codec](#bacnet-sc-codec)).
 
 The website's [Run on a microcontroller](../website/src/content/docs/start/embedded.md)
 page says which of these crates each product needs, with the sizes the
@@ -198,6 +202,46 @@ crate as `codec`. `no_std`, no allocator and no dependencies by default.
 
 ---
 
+## bacnet-sc-codec
+
+The BVLC message format of BACnet/SC (Annex AB.2), and nothing above it:
+WebSockets, TLS, connection state and timers are `bacnet-transport`'s, which
+re-exports the message API as `bacnet_transport::sc_frame`. `no_std` with a
+global allocator; it depends on `bacnet-types` and `bytes`, and has no
+feature an application turns on.
+
+- **`ScMessage`** is one message: its `ScFunction`, message ID, optional
+  originating and destination `Vmac`, destination and data options
+  (`ScOption`) and payload (`Bytes`).
+- **`decode_sc_message(&bytes)`** reads one from the `Bytes` of a WebSocket
+  binary message without panicking; an error names the offset of what it
+  refused. A list holds at most 64 options. The payload is a slice of the
+  input, not a copy (#2919). **`encode_sc_message(buf, message)`** appends
+  one to a `BytesMut` and cannot fail.
+- **`ScOption::new(option_type, must_understand, data)`** is the only way
+  to build a header option. It refuses a type outside 1 to 31 and data over
+  65,535 octets, so no option exists that the encoder would have to clamp
+  or mask; `option_type()`, `must_understand()`, `data()` and `into_data()`
+  read one.
+- **`ScFunction`** keeps a code it doesn't know as `Unknown(code)`.
+- **`decode_sc_bvlc_result(message)`** reads a BVLC-Result's payload into
+  `ScBvlcResult::Ack` or `Nak` (error class, code and details).
+- **VMACs.** `BROADCAST_VMAC`, `UNKNOWN_VMAC`, `is_broadcast_vmac` and
+  `is_valid_random48_vmac`; the WebSocket subprotocol names are
+  `BACNET_SC_HUB_SUBPROTOCOL` and `BACNET_SC_DIRECT_SUBPROTOCOL`.
+- **Admission checks.** The checks the transport's node and hub run on a
+  decoded message before acting on it are in a hidden `admission`
+  module. It is not a stable API: it is reshaped with the BACnet/SC node
+  core (#2995), and the transport does not re-export it.
+- **Allocation and retention.** Decoding copies each option's data, and a
+  NAK's error details into a `String`; encoding grows the caller's buffer;
+  the admission checks allocate only for a NAK. The payload shares the
+  input's allocation and keeps all of it alive: copy it
+  (`Bytes::copy_from_slice`) before keeping it past the input's own
+  lifetime, as the transport does for each NPDU it hands on.
+
+---
+
 ## bacnet-types
 
 Core BACnet types, enums, and error definitions.
@@ -271,6 +315,34 @@ zero width joiner that fuses emoji sequences (the CLI, TUI and PICS use it),
 and `breaks_line(ch)` flags a control or line/paragraph separator that a
 one-line rendering shows as a space. It is a `const` table and `char`
 predicates, so it builds without `std` or `alloc`.
+
+### Hex and MAC text (`bacnet_types::hex`, `bacnet_types::mac_text`)
+
+`bacnet_types::hex` (#2926) is the one hex codec. `Hex::lower(octets)` and
+`Hex::upper(octets)` write through `Display` without allocating, and
+`.separated(':')` puts a separator between octets. `decode_into(text, &mut
+buf)` and `decode_array::<N>(text)` read exactly two digits per octet, either
+case, into the caller's buffer; `decode_separated_into` and
+`decode_separated_array` take one separator between each pair and nowhere
+else. No sign, white space or `0x` is read: a surface that takes a prefix
+strips it first. Each refusal is one `HexError` (empty, too long for the
+buffer, a bad digit or separator with its offset, an odd count, or too few
+octets for an array), and no input panics. With `alloc`, `encode`,
+`encode_upper`, `decode_vec` and `decode_separated_vec` give owned forms.
+
+`MacText::new(link, mac)` writes a MAC as the target grammar reads it: on
+B/IP `10.0.0.1:47808`, on B/IPv6 `bip6:0x0004D2`, on MS/TP `mstp:5`, on
+BACnet/SC and Ethernet colon-separated lower hex, and a MAC of a length its
+link doesn't use as `0x` and upper hex, which no target form takes. With no
+link (`None`, as a router's application port reports) or `Loopback` it
+guesses nothing and writes `0x` and hex: every MAC length BACnet uses
+belongs to more than one link, and six octets taken as `ip:port` would
+write an SC VMAC as another host's address. `MacText::guessed(mac)` asks
+for the guess by name (six octets `ip:port`, three a B/IPv6 VMAC, one an
+MS/TP station), for a MAC that came from the target grammar.
+`StationText::new(network, mac)` writes a routed station as `5:0x0A`. Error
+messages, logs, the CLI and the bindings all use these, so one station
+reads the same everywhere.
 
 ### Error
 
@@ -458,7 +530,7 @@ Simple-ACK, which carries none of the acknowledgement's numbers, as this
 error. For a device found in the field that acknowledges writes with a
 Complex-ACK, `ClientConfig::accept_complex_ack_for_simple_services` (each
 builder's `accept_complex_ack_for_simple_services(true)`, and
-`SessionConfig`'s field of that name for an endpoint's client) takes such an
+`NodeBuilder::accept_complex_ack_for_simple_services` for an endpoint's client) takes such an
 acknowledgement as success; a Simple-ACK where data is due stays an error.
 `Error::RoutedPathCapacityExceeded { capacity }` reports that all bounded path
 state is protected by a held/waiting gate or configured/learned evidence, so a
@@ -866,10 +938,10 @@ returns `Error::Decoding` for either failure.
 
 ```rust
 use bacnet_services::cov::{
-    SubscribeCOVRequest, SubscribeCOVPropertyRequest, COVNotificationRequest,
+    SubscribeCOVRequest, SubscribeCOVPropertyRequest, CovNotificationRequest,
 };
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 ```
 
@@ -1073,7 +1145,7 @@ only start and stop use, and fails every later send.
 
 `TransportPort::abort` takes `&self` too, and so does the new
 `NetworkLayer::abort` (#2617): the owner of a link ends it from a `Drop`
-while others still hold it, as a dropped `EndpointSession` does under a
+while others still hold it, as a dropped `Node` does under a
 live `client()`. An abort never waits and needs no runtime: the background
 tasks are aborted, not joined, so their sockets close as the runtime drops
 them; the transport lets go of what it holds itself; every later send fails
@@ -1558,8 +1630,26 @@ The selected address and actual UDP port form `local_address()`. One wildcard so
 receives selected unicast and BACnet multicast traffic; packet metadata fences
 other interfaces and destinations before collision handling, VMAC learning or
 NPDU admission. Every normal data/control send retains the selected source and
-interface. Required joins and random-VMAC collision probing finish before
-publishing startup state. Failed or cancelled startup, stop, restart and drop
+interface. Required joins and VMAC collision probing finish before
+publishing startup state. Only a node on the link counts as using the VMAC: a
+source that is link-local or inside one of the selected interface's prefixes
+(#2971). An answer from anywhere else is counted in
+`resolution_counters().probe_off_link_ignored` and ignored, so a routed host
+that knows a node's address and Device instance can't keep it from starting
+by answering from its own address. This is a filter, not a guarantee: where
+the routers on the path don't check source addresses, a routed host can forge
+a source inside the node's prefix and still be counted. An address the OS
+reports with a /128 or no prefix, as for many DHCPv6 leases, is taken to share
+its /64 with its neighbours, so that a real duplicate there is found. Where
+a provider hands out /128s from a /64 it shares between tenants, as some VPS
+hosts and tunnels do, the other tenants therefore count as on the link for
+this probe.
+A random VMAC that collides is replaced. A configured Device instance's VMAC
+is probed once more after a collision, with a warning, and a second collision
+fails the start with `AddrInUse`; `probe_collisions` counts each. Where a
+multicast domain spans routers, a duplicate VMAC on another subnet is
+therefore not found at start: it shows afterwards in `own_vmac_source`. Failed
+or cancelled startup, stop, restart and drop
 reclaim the socket/task lifetime; port zero selects a fresh ephemeral port on
 restart. Link-local addresses retain their OS zone internally but cannot reach
 other links; `::1` is node-local. FF05/FF08 group scope alone does not prove
@@ -1666,7 +1756,11 @@ or asker address unusable without a scope ID; a request
 from an unanswerable source or this node's own address; this node's own
 echo, a Forwarded-NPDU that names it as the origin included; a frame from
 another address that names this node's VMAC as its sender's, and an NPDU
-from a source no answer could reach (#1637); and an NPDU the network-layer
+from a source no answer could reach (#1637); a frame whose source VMAC is
+bound to another address (`source_binding_conflict`, #2837); a frame from a
+new peer whose source already holds its share of the neighbour table
+(`source_share_full`, #2971); and an NPDU the
+network-layer
 channel couldn't take because it was full or closed. Each drop counts once,
 and the totals survive a restart. `Bip6ReceiveCounters` is
 `#[non_exhaustive]`, so a later counter isn't a breaking change. Two more
@@ -1752,13 +1846,135 @@ Python bindings take it: `bip6:1234` for an instance's VMAC, `bip6:0x0004D2`
 for any VMAC.
 
 The transport keeps a neighbour table from the frames it receives (U.5): up to
-4096 peers, the one heard from least recently giving way to a new one. It
-never learns its own VMAC; a frame from another address that uses it is
-dropped and counted in `own_vmac_source`, with a throttled collision warning.
-An address carried in a Forwarded-NPDU or Forwarded-Address-Resolution doesn't
-replace one heard from the peer directly within the last minute, so a forged
-forwarded message can't redirect unicasts. `lookup_vmac(vmac)` reads the
-table. A send to a peer silent for five minutes still goes to the address on
+4096 peers (#2971). Each source has a share of it:
+
+- an address on the node's link, link-local or inside one of the selected
+  interface's prefixes, may hold 16 peers, whatever their ports;
+- an address anywhere else is counted by its /64, which may hold 1,024. A host
+  off the link is usually given a whole /64 and can send from any address in
+  it, so a share per address would not hold it back. A remote subnet with
+  more than 1,024 B/IPv6 nodes in one /64 is therefore not all kept at once.
+
+A new peer past its source's share replaces that source's own oldest entry,
+and past 4096 the table's: a peer never heard directly before any that was,
+then the one heard directly longest ago, found through an ordered index. Two
+rules limit that. A peer heard directly within the last five minutes is never
+replaced, and an address carried in a forwarded message never replaces a peer
+heard directly. When nothing may be replaced the new peer is not kept, and
+what happens to its frame depends on which bound refused it:
+
+- Its own source holds its share (`peers_refused_per_source`): an NPDU from
+  it is dropped and counted in `source_share_full`. The sender, or its /64,
+  has used its own room. Its Address-Resolution is still answered, and its
+  answers to this node's own resolutions and lookups still count, so
+  `resolve_virtual_address` and a send to such a peer work. In practice: a
+  host on the link that runs more than 16 BACnet/IPv6 ports on one address,
+  such as a simulator or a gateway presenting many devices, has the NPDUs of
+  its 17th and later ports dropped while the first 16 keep talking. Watch
+  `source_share_full`, and give such a host more addresses.
+- The whole table is full of peers that may not give way (`peers_refused`):
+  the frame is still handed up and answered, as a Virtual-Address-Resolution
+  is answered without learning its sender. The VMAC is nobody else's, and
+  dropping the frame would let whoever filled the table silence every new
+  peer. The cost is per reply: the stack has no address for the peer, so each
+  reply resolves it anew, with up to three Address-Resolutions to the group
+  (which a BBMD forwards to its whole table), and takes one of the 64
+  resolutions that may run at once until the peer answers.
+
+What that leaves a flood:
+
+- A host with one off-link /64 can fill 1,024 entries and, from a full table,
+  displace only peers not heard directly for five minutes or known only from
+  forwarded messages. Its own newcomers past 1,024 are dropped.
+- A host with four /64s can fill the whole table. A site that is given a /56
+  or a /48 has them, so this bound holds back one subnet, not one site.
+- A host on the link needs to forge nothing: addresses there count one by
+  one, so a host that uses 256 addresses of its own prefix, 16 ports each,
+  fills the table too.
+- A filled table holds for five minutes after each entry's last datagram.
+  Until then new peers are served without being kept, at the cost above.
+- Peers that keep talking stay. A peer silent for five minutes can be
+  displaced, and its VMAC then taken by the next datagram that names it, so a
+  device whose address matters should not be a listener only.
+
+The table never learns its own VMAC; a frame from another address that uses it
+is dropped and counted in `own_vmac_source`, with a throttled collision
+warning.
+
+A VMAC is bound to the address it was first heard or resolved at (#2837),
+since a frame's VMAC is only its sender's claim:
+
+- A frame sent to this node by unicast under a bound VMAC from another
+  address is dropped and counted (`source_binding_conflict`), and the binding
+  stays, however long ago the address on file was last heard. It is not
+  handed to the network layer, which would take it as the bound peer's. An
+  Address-Resolution is still answered, at its source.
+- The address on file is then asked: a Virtual-Address-Resolution by unicast,
+  up to three, a second apart. Anything heard from that address ends the
+  check, so a holder that answers the first costs one query. After three
+  seconds of silence the binding moves to the claimant. Sends go to the
+  address on file until then, never to the claimant. The frames that started
+  the check were dropped, so the device has to send again.
+- A frame sent to a group starts no check, since one forged datagram would
+  start one in every node of the group. While the address on file was heard
+  directly within the last five minutes the frame is dropped, and marks the
+  binding: this node's next send to the peer checks the address on file (the
+  check of a quiet peer, below), removing a peer that doesn't answer. After
+  five minutes of quiet the frame moves the binding at once, so that a node
+  which only listens doesn't lose a device that moved and only broadcasts.
+  The price is that a host able to send to the group under a quiet peer's
+  VMAC takes it; a host on the link can forge sources in any case.
+- An address carried in a Forwarded-NPDU or Forwarded-Address-Resolution
+  never moves a binding, and never takes an address that belongs to another
+  VMAC. The Forwarded-NPDU itself is still handed up.
+- A binding known only from such a carried address defends nothing: it is its
+  forwarder's word. The first frame that names the VMAC from any address, by
+  unicast or to a group, takes it at once, and that address then holds it as
+  a binding heard directly.
+
+How long a device that really changed address stays unreachable:
+
+- Normally three seconds from its first unicast at the new address.
+- Later when a check of that binding started within the last ten seconds,
+  whoever caused it. No second check of a binding starts within ten seconds
+  of the last, so the wait is what is left of those ten seconds, then
+  however long the device takes to send its next unicast, then the three
+  seconds of the check: thirteen seconds at best, and as much more as the
+  device's retry interval adds.
+- Longer while no check can start: 16 run at once, and one source, an
+  address on the link or a /64 off it, may have 2 of them
+  (`binding_challenges_limited_per_claimant`). A check lasts its three seconds
+  only when the address asked stays silent, so to take all 16 a host needs
+  VMACs bound at addresses that don't answer, and eight sources to claim
+  them from: eight /64s, or eight addresses on the link. The share has a
+  cost of its own: a host inside the moved device's off-link /64, with a
+  few VMACs bound at silent addresses, can keep that /64's two checks busy,
+  and the device's claim then starts none. The device is followed only when
+  this node next sends to it, through that send's check of the old address.
+- A device that only broadcasts is followed within five minutes when its
+  broadcasts arrive from its own address, as they do on the link and within
+  a multicast domain. Broadcasts that arrive forwarded by a BBMD never move
+  a binding: such a device is followed when it sends this node a unicast, or
+  after this node next sends to it, since that send checks the old address
+  and drops the binding when nothing answers.
+
+One forged datagram makes the node send no more than three 7-octet queries,
+to an address that had spoken for the VMAC. Each dropped frame is logged, as
+a warning at most once in ten seconds that names the VMAC, the address on
+file and the claimant, with the frames dropped since the last warning and how
+many VMACs they were for (counted up to 16), and otherwise at debug.
+
+The limits of this: whoever speaks first for a VMAC holds it for as long as
+it keeps answering. That covers a VMAC the table has never heard, one it
+knows only from a forwarded message, and one displaced from a full table. A
+forger that is there before the real device wins until someone notices the
+device is unreachable. A peer has to send from one address: one that sends
+from two, such as a link-local source for multicast and a global one for
+unicast, has the frames from the second dropped, which the warning shows.
+Annex U has no authentication, so none of this stops a host that can forge
+another node's IPv6 source address on the link.
+
+`lookup_vmac(vmac)` reads the table. A send to a peer silent for five minutes still goes to the address on
 file, and starts a check: a Virtual-Address-Resolution sent by unicast to that
 address, three times a second apart, which reaches the peer however it was
 learned. A peer that doesn't answer is removed, and its VMAC is then held
@@ -1790,7 +2006,20 @@ in all; 8 NPDUs queued for one VMAC and 128 in all. A send past one fails with
 snapshot of the send side: resolutions started, resolved, timed out and
 refused, requests sent, sends refused as unreachable or over a bound, queued
 NPDUs dropped (at a failed resolution or at stop), Virtual-Address-Resolutions,
-and the checks on quiet peers sent and failed. It is `#[non_exhaustive]` too.
+and the checks on quiet peers sent and failed. It also counts what the table
+did: claims to a bound VMAC refused (`binding_conflicts`), the checks they
+started, those the bounds held back and the queries sent, bindings moved,
+carried addresses refused, peers evicted for the table's bounds
+(`peers_evicted`, `peers_evicted_per_source`), new peers it had no room for
+(`peers_refused` for the full table, `peers_refused_per_source` for a source
+over its share; a binding that could not move after an unanswered check
+counts there too), and the start-up probe's collisions and ignored off-link
+answers. `binding_challenges_limited` counts the claims that started no
+check: sixteen were running, or a check of that binding, a send's included,
+had started within ten seconds.
+`binding_challenges_limited_per_claimant` counts those whose source had two
+running. It is
+`#[non_exhaustive]` too.
 
 `resolve_virtual_address(addr)` finds the VMAC of the node at a B/IPv6
 address: from the table when it maps that address to one VMAC, and otherwise
@@ -1836,6 +2065,310 @@ let transport = ScTransport::new(ws, vmac)
     .with_heartbeat_interval_ms(30_000)
     .with_heartbeat_timeout_ms(60_000);
 ```
+
+Key exchange (#2871): both configurations are TLS 1.3 only and offer the
+hybrid groups X25519MLKEM768 and SecP256r1MLKEM768 ahead of x25519, secp256r1
+and secp384r1. `with_key_exchange_policy(ScKeyExchangePolicy)` on either
+configuration changes that and returns `Result`; on a hub configuration it
+keeps every other setting (certificate bindings, admission policy and limits,
+probe policy, relay budget), whichever is set first.
+
+```rust
+use bacnet_transport::sc_tls::{ScKeyExchangePolicy, ScNodeTlsConfig};
+
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?;
+```
+
+| Policy | Groups | Notes |
+|---|---|---|
+| `PreferHybrid` (default) | hybrids, then classical | a peer without a hybrid connects classically; a hub or direct listener picks the hybrid whenever the client names one |
+| `ClassicalOnly` | x25519, secp256r1, secp384r1 | only for a hub, peer or middlebox confirmed (documentation, PICS, or a capture taken at that peer or middlebox, not at the dialling node, where a station on the path can inject a reset) to mishandle the larger first flight (about 1,500 bytes), never because a connection failed; warns at start |
+| `HybridRequired` | X25519MLKEM768, SecP256r1MLKEM768 | outside the required TLS profile; refuses peers without a hybrid; warns at start |
+
+- A policy is never lowered automatically. A dial refused over the key
+  exchange fails with `ScTlsFailure::KeyExchange(ScKeyExchangeFailure)`, which
+  names the policy in force: `RefusedOffer` when the handshake ended with an
+  alert before any server certificate, `OutsidePolicy` when a finished
+  handshake named a group the policy forbids. The alert behind `RefusedOffer`
+  is not authenticated, so a station on the path can forge it; treat it as a
+  reason to inspect the path, not to lower the policy.
+- `ScLinkStatus::key_exchange_policy` and `key_exchange` give a node link's
+  policy and negotiated `ScKeyExchangeGroup`, as its port reports them in an
+  `ScLinkTls` from `WebSocketPort::link_tls`; `ScHubStatus` gains
+  `key_exchange_policy`, `key_exchange_fips_fallback` and, under `outcomes`,
+  `key_exchange_refusals`.
+- With the TLS library in FIPS mode on an x86 processor that has AVX2 but not
+  BMI2, `PreferHybrid` falls back to classical with a warning
+  (`key_exchange_fips_fallback()` on the configuration) and `HybridRequired`
+  is refused with `ScTlsConfigError::KeyExchangeUnavailable`.
+- The hybrid protects recorded sessions against later decryption only; who
+  a peer is rests on its certificate. Certificates of any algorithm the TLS
+  library verifies are accepted by default, ML-DSA among them; the
+  authentication policy below narrows that.
+- The policy types build without `sc-tls`; the setters need it.
+
+Authentication policy (#2872): `with_authentication_policy(ScAuthenticationPolicy)`
+on either configuration, returning `Result`. `AnySupported` (`any-supported`,
+the default) verifies every signature algorithm the TLS library supports.
+`MlDsaRequired` (`ml-dsa-required`) verifies ML-DSA-65 and ML-DSA-87 only, in
+certificate chains and in the handshake's own signature. Every dial and
+listener built from a configuration value follows its policy; a node's hub
+dialer (failover dials included), `with_direct_tls` and its direct listener
+each take a configuration, so pass the same value to each.
+
+```rust
+use bacnet_transport::sc_tls::{ScAuthenticationPolicy, ScKeyExchangePolicy, ScNodeTlsConfig};
+
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)? // first
+    .with_authentication_policy(ScAuthenticationPolicy::MlDsaRequired)?;
+```
+
+`own_chain_acceptance(policy, at)` on a node configuration checks one site's
+files against each other before any connection. It builds the TLS library's
+client and server certificate verifiers, the ones the configuration
+installs, over the configuration's trusted CAs with the signature algorithms
+of `policy`, and hands them the configuration's own chain: every signature up
+to a trusted CA is verified, with the dates at `at` and each role's extended
+key usage, and the leaf's key must sign with a scheme the verifier takes.
+`ScChainAcceptance` holds the verdict for each role (`as_client`,
+`as_server`); a refusal is an `ScChainRefusal`, the library's
+`ScCertificateRejection` or `NoSignatureScheme`. The start-up check below
+looks at the kind of each key and verifies no signature, so a chain from
+another ML-DSA CA passes it and fails this. No host name is matched, and
+`policy` need not be the one the configuration runs.
+
+- **Not interoperable with other vendors, and never a default.** The one
+  signature of the required TLS profile is ECDSA on P-256, so a device that
+  implements that profile and nothing more cannot join an `ml-dsa-required`
+  site. Set it only where every BACnet/SC device is known to verify ML-DSA.
+  A hub, hub dialer and direct listener each warn once at start under it.
+- **Refused at configuration**, each with a typed `ScTlsConfigError` and
+  never by falling back to `AnySupported`: without `HybridRequired` in force
+  (`AuthenticationUnavailable`, reason `KeyExchange`; set the key exchange
+  first, and it cannot be changed away afterwards); on a build that runs the
+  TLS library's FIPS module (reason `FipsModule`); and when a trusted CA
+  certificate, a certificate of this end's chain or its private key is not
+  ML-DSA-65 or ML-DSA-87 (`AuthenticationPolicy`, naming the input and the
+  certificate's position). ML-DSA-44 is refused like a classical key.
+- **Refused on the wire** with `ScTlsFailure::Authentication(ScAuthenticationFailure)`,
+  which names the policy. `RefusedOffer` is a dial that ended with an alert
+  before any server certificate: a peer with no ML-DSA key sends the same
+  alert as a peer with no hybrid group, so it names both policies, and like
+  every alert that early it can be forged by a station on the path.
+  `PeerCertificate` carries what was wrong with the peer's chain (a
+  signature algorithm outside the policy, a key that cannot have made the
+  signature, an issuer that is not trusted), `HandshakeSignature` is a peer
+  that signed with a scheme this end did not offer, and `OutsidePolicy` is
+  the stack's own check of the leaf key after every handshake, resumed ones
+  included.
+- **Status.** `ScHubStatus::authentication_policy`, the hub's
+  `outcomes.authentication_refusals`, and `ScTlsSession::authentication_policy()`
+  on each session report. `ScTlsAlgorithms::authentication_policy()` is what
+  the PICS reads, and `bacnet_ops::sc_report::ScTlsReport` carries
+  `authentication_policy` and `authentication_policy_note` to every front
+  end.
+- **The pairing rule in one place.**
+  `ScAuthenticationPolicy::required_key_exchange()` returns the key-exchange
+  policy a policy needs (`Some(HybridRequired)` for `MlDsaRequired`), for
+  code that checks settings before it builds a configuration;
+  `bacnet_ops::sc_report::authentication_needs` applies it to a pair, and
+  `authentication_hint` is the text shown for a refusal.
+- **Changing a site over.** Trust both issuers (the old CA and the ML-DSA CA
+  in one bundle) under the default policy, reissue every device's
+  certificate from the ML-DSA CA, then set `MlDsaRequired` with the ML-DSA
+  CA alone: the policy refuses a bundle that still holds the old CA. While
+  both issuers are trusted a classical certificate is still accepted, so
+  keep that window short. A rebuilt configuration starts new session stores,
+  so no session made before the switch is resumed after it.
+- ML-DSA certificates are large (about 5.5 KB at ML-DSA-65 and 7.5 KB at
+  ML-DSA-87). A chain of four at ML-DSA-87 is within what the TLS library
+  takes in one Certificate message (64 KiB less one byte); nine are not, and
+  the end that receives them fails the handshake with
+  `ScTlsFailure::HandshakeMessageTooLarge`.
+
+Peer chain limit (#2891): `with_peer_chain_limit(ScPeerChainLimit)` on
+either configuration caps how many certificates the peer may present, its
+leaf included, for both roles the configuration plays: a hub checks its
+clients, a node the hub or direct peer it dials and the nodes its direct
+listener accepts. `ScPeerChainLimit::new(count)` takes 1 to 16 and refuses
+anything else with `Error::InvalidConfig`; the default, `ScPeerChainLimit::DEFAULT`,
+is 4. The setter rebuilds TLS like the policy's setter, and each keeps the
+other; either setter asked for the value already set rebuilds nothing, and
+the limit's setter does not run the FIPS guard again.
+
+```rust
+use bacnet_transport::sc::ScPeerChainLimit;
+use bacnet_transport::sc_tls::ScNodeTlsConfig;
+
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_peer_chain_limit(ScPeerChainLimit::new(3)?)?;
+```
+
+- The count is made in a wrapper around the TLS library's own certificate
+  verifier, before it runs; a chain within the limit reaches the verifier
+  unchanged. A refused chain is never verified, and the TLS library keeps no
+  session for it, so the peer's next attempt is a full handshake, counted
+  again.
+- A node's dial fails with
+  `ScTlsFailure::PeerCertificate(ScCertificateRejection::TooManyCertificates
+  { presented, limit })`; a hub counts the refusal in
+  `ScHubOutcomeCounts::peer_chain_refusals` and logs it; a direct listener
+  logs it. The refused dial's `untrusted_peer_info()` keeps only the first
+  limit + 1 certificates, the only ones it copies and parses.
+- Only the refusing end learns the count. A node whose own chain a hub
+  refuses finishes its TLS 1.3 handshake first and then reads the alert
+  during the WebSocket upgrade, as
+  `ScTlsFailure::AlertReceived(ScTlsAlert::BadCertificate)` (cause
+  `TLS_CLIENT_CERTIFICATE_ERROR`): no count, no limit, the same as any
+  other refusal of its certificate.
+- It counts certificates, not bytes. The TLS library (rustls 0.23) already
+  takes a handshake message of at most 64 KiB less one byte and has no
+  setting for it.
+
+Hub name check and key pins (#2855): a node's hub dials check, by default,
+that the hub's certificate names the host in the hub URL, a DNS SAN for a
+host name or an IP SAN for an address. That goes past the Annex AB.7.4
+default, which leaves name checks to the installation. Two settings on
+`ScNodeTlsConfig` change it, on dials to either hub URL only;
+direct dials, and a hub's own checks of its clients, keep theirs.
+
+- `with_hub_name_check(ScHubNameCheck)`: `Required` (the default) or `Off`.
+  With it off, a hub certificate that passes every other check (trusted
+  issuer, validity dates, a valid signature, server authentication when
+  extended key usages are listed) is accepted whatever host it names. The
+  TLS library's own verifier still runs; a wrapper around it turns only its
+  name-mismatch errors into success, so every other refusal stands. Each
+  hub connection made with it off logs a warning naming the host, whether
+  the certificate named it, and whether a pin matched.
+- `with_hub_key_pins(ScHubKeyPins)`: up to 8 `ScKeyPin`s, SHA-256 digests of
+  a certificate's DER `SubjectPublicKeyInfo`, written
+  `spki-sha256:` and 64 lowercase hex digits (`FromStr` and `Display`).
+  `ScHubKeyPins::new` refuses more than 8, or a pin given twice, with
+  `Error::InvalidConfig`. With pins set, the hub's leaf key must match one,
+  in addition to every chain check and, unless it is off, the name check; a
+  pin never replaces either. A miss fails the dial with
+  `ScTlsFailure::PeerCertificate(ScCertificateRejection::KeyNotPinned
+  { presented })`, the key's own pin (cause
+  `TLS_SERVER_AUTHENTICATION_FAILED`). Take a pin from the hub's
+  certificate file (`bacnet sc-check --sc-cert hub.pem` prints it as
+  `spki_sha256`), never from a dial that was refused.
+- A relaxed configuration (check off, or any pin) resumes no TLS session on
+  its hub dials, so each one runs every check. The default configuration
+  is shared by hub and direct dials as before.
+- The setters rebuild like the chain limit's: from what was already
+  checked, with a new session cache, keeping every other setting, in any
+  order; asked for the value already set, they rebuild nothing.
+  `hub_name_check()` and `hub_key_pins()` read them back, and
+  `ScTlsAlgorithms::hub_check()` (an `ScHubCheck`: the name check and the
+  pin count) carries them to the PICS, which lists them as "Hub host-name
+  check" and "Hub key pins" and adds a note when the check is off.
+- A refused name, with the check required, reads "... (this node's hub
+  name check is required)" in the dial's error text.
+- `ScTlsSession::peer_name()` (an `ScPeerNameOutcome`: `Matched`,
+  `NotMatched` when accepted with the check off, `NotObserved` on a resumed
+  session, `NotChecked` on the accepting side) and `key_pin()` (an
+  `ScKeyPinOutcome`: `NoneSet` or `Matched`) say what the connection
+  learned.
+- The types build without `sc-tls`; the setters need it. `bacnet-ops`
+  re-exports them.
+
+```rust
+use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+use bacnet_transport::sc_tls::ScNodeTlsConfig;
+
+let pin: ScKeyPin =
+    "spki-sha256:3b1f6c2e9a0d4f5b8c7e1a2d3f4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b".parse()?;
+let tls_config = ScNodeTlsConfig::from_pem_files("site-ca.pem", "node.pem", "node.key")?
+    .with_hub_name_check(ScHubNameCheck::Off)?
+    .with_hub_key_pins(ScHubKeyPins::new([pin])?)?;
+```
+
+With the check off and no pin, any holder of a certificate from a trusted
+CA who can take the hub's address could pose as the hub. Turn it off only
+where the hub's certificate cannot carry the name the nodes dial, and pin
+the hub's key with it.
+
+The session report (#2871): each TLS connection captures one `ScTlsSession`
+when its handshake finishes, from the TLS library's own connection state.
+
+| Where | How |
+|---|---|
+| a node's hub link | `ScTransport::tls_session()`, `ScLinkMonitor::tls_session()`, `ScTlsPeerInfo::session()`, and `ScLinkTls::session()` from a port |
+| a hub's clients | `ScHub::sessions()` (`ScHubSession`: VMAC, device UUID, peer address, `tls`), at most one per registered client; `ScHubStatus::hybrid_sessions` and `classical_sessions` |
+| a direct listener's peers | `DirectListener::sessions()` (`DirectListenerSession`: VMAC, device UUID, peer address, `tls`), ordered by VMAC, at most one per established accepted peer, so at most its accepted-peer limit; peers the node dialled are not listed |
+
+- `ScTlsSession` gives `side()`, `key_exchange_policy()`,
+  `key_exchange_fips_fallback()` (true when that policy is `ClassicalOnly`
+  only because a configured `PreferHybrid` fell back: the TLS library's
+  FIPS module cannot run ML-KEM on this CPU), `handshake()`,
+  `hello_retry()` (`None` when resumed: the library does not say),
+  `version()`, `cipher_suite()`, `key_exchange()`, `leaf()`, `presented()`,
+  `presented_omitted()`, the summaries `key_exchange_kind()` and
+  `leaf_authentication_kind()`, the identity outcomes `peer_name()` and
+  `key_pin()` (#2855), `peer_chain_limit()` and `peer_signature_scheme()`.
+- `peer_chain_limit()` (#2902) is the `ScPeerChainLimit` of the
+  configuration that made the connection, recorded with the session as
+  `key_exchange_policy()` is. A configuration built later with another
+  limit changes nothing a session made before reports; each configuration
+  keeps its own session cache, so a resumed session was counted under the
+  same limit.
+- `peer_signature_scheme()` (#2904) is the `ScSignatureScheme` of the
+  peer's TLS 1.3 CertificateVerify, the handshake signature made with its
+  leaf's key. The TLS library offers no accessor for it, so the wrapper
+  around its certificate verifier notes the scheme once the library's own
+  check of that signature has passed, and hands the library's answer back
+  unchanged: on a node's dials, the wrapper that observes each attempt;
+  on a hub's and a direct listener's accepts, the peer chain limit's.
+  `None` on a resumed session, which carries no such signature (the peer
+  signed when the session began), as `peer_name()` reads `NotObserved`.
+- Only `leaf()` describes authentication. The library hands over the peer's
+  certificates as sent, not the validated path, so `presented()` is labelled
+  as presented and feeds no summary.
+- `leaf_authentication_kind()` returns an `ScLeafAuthenticationKind`
+  (`LeafPostQuantum`, `LeafClassical`, `Unknown`) from the leaf's key and
+  the signature on the leaf alone. The path above the leaf is not judged: an
+  ML-DSA leaf under a classical issuer or root reads `LeafPostQuantum`, so
+  the value is never a statement that authentication is post-quantum. A key
+  or signature algorithm without a name (`Other`) gives `Unknown`.
+- Bounds: the leaf plus at most `MAX_PRESENTED` (4) certificates are decoded,
+  the rest counted; an unnamed object identifier is kept as at most
+  `MAX_OID_TEXT` (64) characters; a certificate that does not decode is
+  `Unknown`. One report is under 1.5 KiB and holds no certificate bytes.
+  That bounds the report, not the process: the TLS library keeps the chain a
+  peer presented (at most 64 KiB, its limit for a certificate message) for
+  the life of the connection and in each resumption state of a hub's session
+  cache.
+- `ScTlsVersion`, `ScCipherSuite` and `ScSignatureScheme` are made with
+  `from_code_point`; their `Other` variant holds a value only that function
+  makes, never for a code point that has a named variant, so equal code
+  points compare equal. `ScCertificateAlgorithms::new` builds one (the
+  struct is `#[non_exhaustive]`, as is `ScHandshakeKind`).
+- `ScCertificateMetadata` gains the typed `public_key_algorithm()` and
+  `signature_algorithm()`. `ScTlsPeerInfo::protocol_version()` and
+  `cipher_suite()` are gone: read `session().version()` and
+  `session().cipher_suite()`, whose `name()` is the registry name.
+- `ScNodeTlsConfig::algorithms()` and `ScHubTlsConfig::algorithms()` return
+  an `ScTlsAlgorithms` read back from the built configuration's provider and
+  key: versions, suites, groups, the schemes it `verifies()` and the one it
+  `signs_with()`, with `offers_and_verifies_required_profile()`,
+  `signs_with_required_scheme()` (`None` without a key) and
+  `beyond_required_profile()`. `ScTlsAlgorithms::for_policy` reads the same
+  without a key.
+- `PicsConfig::sc_tls` is a `PicsScTls`: one `ScTlsAlgorithms` for each role
+  the device has (`node`, `hub`), and `generates_own_keys` for a product
+  that makes its own keys and signing requests (the stack does not). The
+  PICS prints a "BACnet/SC TLS (Annex AB.7.4)" block per role, labelled.
+  `BACnetServer::generate_pics` now returns a `Result`: a server over
+  BACnet/SC always declares its own node configuration, and a different
+  `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
+  message and `differences()` name what differs (policy, versions, suites,
+  groups, schemes verified, signing scheme), from
+  `ScTlsAlgorithms::differing_parts`. `PicsConfig::check_claim` counts a
+  declared role as a BACnet/SC link.
+- `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
+  `from_code_point` alone, as for the version, suite and scheme types.
 
 Private-key memory: the `ScNodeTlsConfig` and `ScHubTlsConfig` constructors
 clear the key file's text and every decoded key when they finish, error paths
@@ -1948,6 +2481,11 @@ nothing. `WebSocketPort::awaits_disconnect_ack()` turns on the ACK wait; it is
 `false` by default, which keeps a custom port's behaviour from before #2520:
 no wait and, unless it implements `close`, no close frame. A custom port that
 implements `close` usually returns `true` there too.
+`WebSocketPort::link_tls()` is the third hook (#2871): a port over TLS returns
+an `ScLinkTls` (the key-exchange policy and the negotiated group, built with
+`ScLinkTls::new` and read with `key_exchange_policy()`, `key_exchange()` and
+`session()`), which the link status below reports. The default is `None`,
+for a port with no TLS session of this stack.
 
 `ScTransport::connection_status()` returns an `ScLinkStatus` snapshot: the
 connection state, the active hub, the hub VMAC from Connect-Accept, the
@@ -1999,6 +2537,48 @@ responses after transport teardown. A standalone listener retains its own lifeti
 Changing discovery does not erase accepted membership. Accepted and outbound
 peers share identity uniqueness while retaining separate numeric quotas.
 
+**Same holder (#2954).** A connection's device UUID and VMAC are its peer's
+claims; its holder is the certificate the TLS handshake verified, the
+`ScPrincipal` (SHA-256 of the leaf certificate) that request admission and
+policy contexts use. A connection that claims an established member's device
+UUID replaces that member only when its holder is the same, with the same or
+another VMAC; that is how a restarted node returns. Any other holder is refused
+and the member stays: an accepted peer reads the duplicate-VMAC NAK
+(`COMMUNICATION/NODE_DUPLICATE_VMAC`) and a close with 1000, with a throttled
+warning in the listener's log, and a dial ends with a Disconnect-Request and
+its NPDU goes through the hub. A VMAC an established member holds under
+another UUID is refused as before, for every holder. The check is always on,
+has no setting, and covers both roles, because accepted and dialled members
+share one table and its VMAC routes: an accepted peer cannot displace or
+stand in for a connection this node dialled to another certificate, nor a
+dialled peer for an accepted one.
+
+- A renewed certificate is a new holder. Where the old connection did not end
+  in order, the renewed certificate is refused until the member is dropped. An
+  accepted member is dropped when the listener's idle bound
+  (`DIRECT_ACCEPT_IDLE_TIMEOUT`, 360 seconds by default) has passed since the
+  last frame it sent, whether or not the listener still writes to it. A dialled
+  member is dropped by its unanswered heartbeat, within the heartbeat timeout
+  of the last frame received (60 seconds by default).
+- The comparison is made when the claim is reserved, before the
+  Connect-Accept. A reservation retires nothing; it only makes other claims
+  on its own UUID and VMAC wait (`RESOURCES/OTHER`) until it commits or its
+  connect wait ends. When two certificates race for a UUID no member holds,
+  the first to reserve gets it, and keeps it until its connection ends: the
+  rule protects an established member and does not bind a UUID to a
+  certificate.
+- So a trusted certificate that claims a free device UUID first keeps it while
+  it stays connected, and the UUID's owner gets no direct connection in either
+  role: its incoming connection is refused, and so is this node's own dial to
+  it. The owner's traffic still travels through the hub, except that a first
+  holder which also claims the owner's VMAC receives what this node sends
+  directly to that VMAC (a free VMAC was first come, first served before
+  #2954 too). A binding of a device UUID to a certificate on direct listeners,
+  like the hub's, is planned.
+- A dial through `with_custom_direct_dialer` has no holder. Such dials
+  replace one another as before, and neither replace nor are replaced by a
+  connection with a certificate.
+
 `DirectAcceptConfig::with_max_established_peers(M)` sets the established accepted
 peer limit; its default is `DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS` (16). Zero
 normalizes to one. At most M handshakes may be pending and at most 2M accepted
@@ -2007,6 +2587,17 @@ physical sockets may exist, including retiring replacements. Values above
 sockets and can therefore reach 2M. Pending/physical saturation drops TCP;
 otherwise a distinct valid Connect at accepted capacity receives the local
 `RESOURCES/OTHER` NAK. Saturation does not guarantee reconnect admission.
+`DirectAcceptConfig::with_max_handshakes_per_source(n)` caps the pending
+handshakes from one source address (#2914), checked before the two bounds above;
+its default is `DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE` (4) and zero fails
+before binding. Unlike the hub's, this cap applies always: the listener's
+pending total is small, and a node's direct peers rarely share an address. A
+connection is pending from accept until its Connect exchange completes or it
+ends. A source is an IPv4 address (an IPv4-mapped IPv6 address counts as its
+IPv4 address), the /64 of an off-link IPv6 address, or the whole address of an
+on-link IPv6 peer: link-local, or in the /64 of the listener address it reached.
+A refused source holds nothing; its connection is dropped at accept with a
+throttled warning. The TLS budget runs from admission, as at the hub.
 
 Direct links close as hub connections do (#2520). An outbound link closes
 with 1000 after its Disconnect-Request, which `stop()` sends too, once the
@@ -2024,8 +2615,16 @@ dropped. A data frame that is not binary ends a direct link, either side and
 during the Connect exchange too, with 1003 (AB.7.5.3).
 
 An established accepted link closes after `DIRECT_ACCEPT_IDLE_TIMEOUT` (360
-seconds) without a binary (BVLC) frame in either direction; WebSocket Ping and
-Pong don't count. Keeping the link alive is the initiator's job (Annex AB.6.3).
+seconds) without a binary (BVLC) frame from the peer. The peer's own WebSocket
+Pings, and Pongs it was not asked for, don't count, and neither does what the
+listener writes (#2954), so a dead peer
+is dropped on time even while the listener keeps sending to it. A peer the
+listener keeps sending to has no reason to probe. So the listener asks a peer
+it has written to and not heard from since, once, at half the bound or at the
+first write after that: it sends a Heartbeat-Request and a WebSocket Ping, and
+a peer that answers either stays connected. Any BVLC frame restarts the bound,
+and so does a Pong while that Ping is unanswered, whatever its payload.
+Keeping the link alive is otherwise the initiator's job (Annex AB.6.3).
 That clause caps a fixed heartbeat timeout at 300 seconds and asks a
 configurable one to support 3 to 300 seconds, so the default covers every fixed
 value and the range a configurable timer must offer, with a minute of margin.
@@ -2415,17 +3014,88 @@ For a connector whose heartbeat timeout is above 300 seconds, raise the bound;
 a bound no larger than the ACK age retires on the first unanswered probe,
 unless the connector sends something first.
 
+`ScHubAdmissionLimits` holds three accept-time bounds: `max_clients`
+registrations, `max_handshakes` connections that have not registered yet, and
+`max_handshakes_per_source` of those from one source address (#2914; default
+`DEFAULT_MAX_HANDSHAKES_PER_SOURCE`, 8). A connection counts from accept,
+through TLS, the WebSocket upgrade and the Connect-Request, until it registers
+or ends, however it ends. The per-source cap is soft: it applies only while
+the hub holds at least `max_handshakes / 2` unregistered connections (128 of
+the default 256). Below that a burst from one source is admitted, because a
+refusal at accept looks to a client like a dead hub and costs it a whole
+reconnect round. One source holds at most the larger of `max_handshakes / 2`
+and `max_handshakes_per_source` (128 with the defaults), and k sources together
+at most `max_handshakes / 2` plus k times the share; when
+`max_handshakes_per_source` is below `max_handshakes`, one host without a
+certificate never holds every slot, and a value at or above it leaves only the
+hub-wide cap. A source is an IPv4 address (an IPv4-mapped IPv6 address counts
+as its IPv4 address), the /64 of an off-link IPv6 address, or the whole address
+of an on-link IPv6 peer: link-local, or in the /64 of the hub address it
+reached. Peers translated through NAT64 (`64:ff9b::/96`) share one source. On
+the listener's own /64 or link-local, at a hub or on direct accept, each
+address is its own source, so a host on that link that can claim many
+addresses gets no per-source limit there; the hub-wide cap, or a direct
+listener's pending total (16 by default), still holds. That is the same
+exposure an IPv4 LAN has to ARP spoofing. The per-source check
+runs first, so a refused source takes nothing, and the accept loop reads no
+registry lock. Refusals count in
+`ScHubOutcomeCounts::source_handshake_accept_drops`, apart from the hub-wide
+`handshake_accept_drops`. Clients behind one NAT address, or in one off-link
+/64, share the cap; raise it where many reconnect at once to a busy hub.
+
 `ScHubBroadcastRatePolicy::new(sender_burst, sender_per_second, global_burst,
 global_per_second)` checks the existing continuously refilled broadcast policy
 before I/O. `with_broadcast_rate_policy` applies it unchanged; rates and bursts
 must be in `1..=u64::MAX / 1_000_000_000`. Existing sender/global exhaustion
-counters and silent-drop semantics remain.
+counters and silent-drop semantics remain. The sender budget belongs to the
+client's verified certificate (#2900), as the control-message budget below does:
+reconnects and parallel connections under one certificate share one sender
+budget, and so do clients that share a certificate. The hub keeps the sender
+buckets in the same kind of bounded table, with room for one per client it
+admits (`ScHubAdmissionLimits::max_clients`) and never fewer than 256; it drops
+buckets that have refilled when it needs room, and otherwise gives new
+certificates one shared overflow bucket, which happens only while buckets of
+certificates no longer connected, not yet refilled, hold the room. The memory
+is one small bucket per certificate in the table. The sender check runs first; a
+broadcast it refuses spends nothing from the hub-wide budget.
+
+The hub's relay also limits the network-layer messages each client
+certificate may have relayed (#2034), with the transports' `ScControlRateLimit`
+(see the BACnet/SC ingress limit under routing below): on by default with a
+burst of 256 refilling at 32 a second, set with
+`ScHubTlsConfig::with_control_rate_limit(limit)` and validated at every startup
+before bind. The budget belongs to the verified leaf certificate, as on the
+direct listener, so reconnects and parallel connections under one certificate
+share it, and so do clients that share a certificate. A certificate's bucket is
+created full on its first network-layer message and outlives its connections;
+the hub keeps them in a table sized as the broadcast sender table is (one per
+admitted client, never fewer than 256), which drops buckets that have refilled
+when it needs room and otherwise gives new certificates one shared overflow
+bucket. The relay charges a network-layer message once, unicast
+or broadcast, before the broadcast budget and before any fan-out: one over its
+certificate's budget is dropped silently, counted in
+`ScHubOutcomeCounts::control_rate_drops`, spends no broadcast budget and counts
+in no other outcome. APDUs are never charged. A BACnet/SC node behind the hub
+still applies its own limit, keyed by the originating VMAC the hub stamps.
 
 `ScHub::status().await.outcomes` is a fixed `ScHubOutcomeCounts` snapshot:
 committed UUID replacements, selected VMAC/capacity refusals, ordered accept
-limit drops, TLS/WebSocket/Connect timeouts, eligible NPDU/opaque unicast
+limit drops, TLS/WebSocket/Connect timeouts, refused WebSocket upgrades,
+eligible NPDU/opaque unicast
 missing-target/length-limit/send-timeout/send-error outcomes, and actual
-matching-generation heartbeat retirements. Each `u64` saturates, starts at zero
+matching-generation heartbeat retirements, and network-layer messages dropped
+by the control-message rate limit (`control_rate_drops`). `websocket_upgrade_refusals`
+(#2888) counts an upgrade request that offers no BACnet/SC hub subprotocol
+or is not a valid upgrade: the wrong method or HTTP version, a missing or
+malformed `Connection`, `Upgrade`, `Sec-WebSocket-Version` or
+`Sec-WebSocket-Key`, or a request the hub cannot parse, with too many headers,
+over 64 KiB, or split across many small reads. The hub answers a missing
+subprotocol with 400 and counts it once that answer is written; a peer that
+resets the connection first shows as an I/O failure and is not counted. It
+closes the other refusals without an answer. The log line names the reason. A
+peer that ends the connection before its request is complete is not a
+refusal, and an expired upgrade budget counts only in `websocket_timeouts`,
+so a misconfigured client can be told from a slow or vanished one. Each `u64` saturates, starts at zero
 for each Hub, and never controls policy. Refusals count decisions, not delivered
 NAKs; a later Connect timeout can also count. Snapshots are not transactional.
 Malformed, pre-registration, stale-source, self/local, broadcast, and forwarded
@@ -2517,8 +3187,9 @@ let ws = TlsWebSocket::connect(hub_url, tls.clone()).await?;
 
 The factory accepts nonempty explicit CA and leaf-first operational chains plus a
 matching usable key. It checks every DER entry before any I/O, uses the fixed
-built-in aws-lc provider, normal WebPKI server CA/name verification, and TLS 1.3
-only. It does not preflight local certificate dates, issuer relationships, EKU,
+built-in aws-lc provider, normal WebPKI server CA/name verification (a hub
+dial's name check can be turned off, and key pins added: "Hub name check and
+key pins" above), and TLS 1.3 only. It does not preflight local certificate dates, issuer relationships, EKU,
 or authorization. No raw constructor, getter, mutable access, or unchecked
 conversion exposes the underlying configuration. Clones share one configuration,
 including its verifier, identity resolver and normal resumption cache; reconnects
@@ -2630,9 +3301,9 @@ formed throughout, for `bacnet sc-check` and the inspection API too
 
 MS/TP is a token-passing protocol over RS-485 serial, commonly used for field-level BACnet devices. The serial I/O is abstracted behind the `SerialPort` trait, with three RS-485 direction control modes. The master node state machine is the portable `bacnet-mstp-core`, driven by the transport's Tokio task, and frames come from `bacnet-mstp-codec`, re-exported as `bacnet_transport::mstp::codec` for code that builds or reads frames (see [the architecture notes](architecture.md#the-mstp-transport-and-the-portable-core)). Firmware can drive the core directly. Its time is `bacnet-time`'s `Instant` and `Duration`, in nanoseconds from an epoch the caller picks, the same types `bacnet-bip-core` takes, so one clock feeds both.
 
-`MstpConfig` holds the station address, Max_Master, Max_Info_Frames and the baud rate, from which the Clause 9 timers are derived, and the transmit-latency pad for a port without a drain (see [Auto-Direction](#auto-direction-usb-rs-485-adapters) below). Three timers that Clause 9.5.3 lets a station lengthen are lengthened on every host port, since a USB adapter delivers what it receives late (16 ms by default on FTDI parts) and can't be told from a native UART on every platform: T_frame_abort is fixed at its 100 ms maximum (`HOST_FRAME_ABORT_MS`), and `usage_timeout` (T_usage_timeout, 20 to 35 ms) and `reply_timeout` (T_reply_timeout, 255 to 300 ms) default to their maxima, `HOST_USAGE_TIMEOUT` and `HOST_REPLY_TIMEOUT`. With the minimums, a successor that used the token or answered a poll as late as T_usage_delay lets it, or a peer that answered a request as late as T_reply_delay lets it, could still be in the adapter when the station gave up: it would send the token again, poll the next address, or pass the token, over an answer already on the wire. `start()` refuses a configuration the core refuses, and `MstpConfig::validate()` runs the same checks beforehand: `max_master` at most 127, `this_station` at most `max_master`, `max_info_frames` at least 1, a baud rate of at least 2667 (so 40 bit times of turnaround fit in T_usage_delay), the two timeouts within their ranges, and a pad of at most T_usage_delay (15 ms): what the station hears while the pad runs reaches the core only after it, so a longer pad would make it answer a token or poll late. The core's transmit watchdog is lengthened by the pad where it would not otherwise cover the longest padded frame. The Python bindings take all three as `mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and `mstp_reply_timeout_ms`, and `MstpEndpointBuilder` as `transmit_latency_pad`, `usage_timeout` and `reply_timeout`; the client and server builders take the whole `MstpConfig` with the transport. Sends go to the core's queues, 256 unicast and 256 broadcast NPDUs, served by network priority; a full queue (`WouldBlock`) or an NPDU longer than the port sends (`Error::SendTooLong`) is refused at once.
+`MstpConfig` holds the station address, Max_Master, Max_Info_Frames and the baud rate, from which the Clause 9 timers are derived, and the transmit-latency pad for a port without a drain (see [Auto-Direction](#auto-direction-usb-rs-485-adapters) below). Three timers that Clause 9.5.3 lets a station lengthen are lengthened on every host port, since a USB adapter delivers what it receives late (16 ms by default on FTDI parts) and can't be told from a native UART on every platform: T_frame_abort is fixed at its 100 ms maximum (`HOST_FRAME_ABORT_MS`), and `usage_timeout` (T_usage_timeout, 20 to 35 ms) and `reply_timeout` (T_reply_timeout, 255 to 300 ms) default to their maxima, `HOST_USAGE_TIMEOUT` and `HOST_REPLY_TIMEOUT`. With the minimums, a successor that used the token or answered a poll as late as T_usage_delay lets it, or a peer that answered a request as late as T_reply_delay lets it, could still be in the adapter when the station gave up: it would send the token again, poll the next address, or pass the token, over an answer already on the wire. `start()` refuses a configuration the core refuses, and `MstpConfig::validate()` runs the same checks beforehand: `max_master` at most 127, `this_station` at most `max_master`, `max_info_frames` at least 1, a baud rate of at least 2667 (so 40 bit times of turnaround fit in T_usage_delay), the two timeouts within their ranges, and a pad of at most T_usage_delay (15 ms): what the station hears while the pad runs reaches the core only after it, so a longer pad would make it answer a token or poll late. The core's transmit watchdog is lengthened by the pad where it would not otherwise cover the longest padded frame. The Python bindings take all three as `mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and `mstp_reply_timeout_ms`, and `MstpLink` as `transmit_latency_pad`, `usage_timeout` and `reply_timeout`; the client and server builders take the whole `MstpConfig` with the transport. Sends go to the core's queues, 256 unicast and 256 broadcast NPDUs, served by network priority; a full queue (`WouldBlock`) or an NPDU longer than the port sends (`Error::SendTooLong`) is refused at once.
 
-`MstpConfig::extended_frames` (off by default) turns on the extended frame types, 32 and 33, which carry NPDUs of 502 to 1497 octets COBS-encoded. Clause 9.3 requires them of a routing node and leaves them optional for others, so `BACnetRouter::start` turns the flag on for every MS/TP port it routes, through `TransportPort::prepare_for_routing`, and a device keeps it off unless it sets it. With the flag on the port sends and takes NPDUs of up to 1497 octets (`MstpTransport::max_npdu_length`) and declares an APDU limit of 1476 instead of 480; an answer over 501 octets goes back as a Type 33. Without it, an extended frame the port hears counts as an invalid frame, as on a node without COBS support. On firmware, `MstpCoreConfig::with_extended_frames` sets the flag for `bacnet-mstp-core`, which then needs buffers sized for extended frames, as an `ExtendedStorage` bundle holds them (1497-octet delivery and queue slots and 1516 octets of receive storage). On a host each port's queues reserve 512 slots, 768 KiB with the flag on (1536-octet slots) against 272 KiB without (544-octet slots), resident as the queues fill, and the core's action buffers take about 13 KiB either way. `MstpEndpointBuilder::extended_frames(true)` turns the flag on for an endpoint, whose identity may then advertise a Max_APDU_Length_Accepted of up to 1476.
+`MstpConfig::extended_frames` (off by default) turns on the extended frame types, 32 and 33, which carry NPDUs of 502 to 1497 octets COBS-encoded. Clause 9.3 requires them of a routing node and leaves them optional for others, so `BACnetRouter::start` turns the flag on for every MS/TP port it routes, through `TransportPort::prepare_for_routing`, and a device keeps it off unless it sets it. With the flag on the port sends and takes NPDUs of up to 1497 octets (`MstpTransport::max_npdu_length`) and declares an APDU limit of 1476 instead of 480; an answer over 501 octets goes back as a Type 33. Without it, an extended frame the port hears counts as an invalid frame, as on a node without COBS support. On firmware, `MstpCoreConfig::with_extended_frames` sets the flag for `bacnet-mstp-core`, which then needs buffers sized for extended frames, as an `ExtendedStorage` bundle holds them (1497-octet delivery and queue slots and 1516 octets of receive storage). On a host each port's queues reserve 512 slots, 768 KiB with the flag on (1536-octet slots) against 272 KiB without (544-octet slots), resident as the queues fill, and the core's action buffers take about 13 KiB either way. `MstpLink::extended_frames(true)` turns the flag on for an endpoint, whose identity may then advertise a Max_APDU_Length_Accepted of up to 1476.
 
 #### Host Diagnostics and Qualification
 
@@ -2870,32 +3541,38 @@ zero is valid, and `1000` requests one millisecond. The Linux ABI stores whole
 milliseconds, so fractional-millisecond requests return an error before any ioctl
 instead of being rounded.
 
-After applying the configuration, the method reads it back with `TIOCGRS485` and
-checks that RS-485 is enabled with the requested RTS polarity and delays. Drivers
-may reject or sanitize unsupported settings; set/readback failures and mismatches
-return an error. A mismatch reports the effective flags and millisecond delays.
-A readback or verification error can occur after the hardware configuration has
-changed; the method does not roll back or retry. Success logs the verified effective
-settings. See the [Linux RS-485 userspace ABI](https://cdn.kernel.org/doc/html/latest/driver-api/serial/serial-rs485.html).
+The method first reads the port's current settings with `TIOCGRS485`; if that
+fails it returns an error having changed nothing. After applying the
+configuration, it reads it back and checks that RS-485 is enabled with the
+requested RTS polarity and delays. Drivers may reject or sanitize unsupported
+settings; set/readback failures and mismatches return an error, and a mismatch
+reports the effective flags and millisecond delays. On any of these the method
+writes the earlier settings back, and the error says whether that worked; nothing
+is retried. Success logs the verified effective settings. See the
+[Linux RS-485 userspace ABI](https://cdn.kernel.org/doc/html/latest/driver-api/serial/serial-rs485.html).
 
 #### GPIO Direction Control (RS-485 Hats)
 
-For RS-485 hats where DE/RE is wired to a GPIO pin (e.g., Seeed Studio RS-485 Shield on Raspberry Pi with GPIO18), use `GpioDirectionPort` to wrap a `SerialPort` that implements transmit-complete `drain()`. Requires the `serial-gpio` feature.
+For RS-485 hats where DE/RE is wired to a GPIO pin (e.g., Seeed Studio RS-485 Shield on Raspberry Pi with GPIO18), use `GpioDirectionPort` to wrap a `SerialPort`, ideally one that implements transmit-complete `drain()`. Requires the `serial-gpio` feature.
 
 ```rust
 use bacnet_transport::mstp_serial::{GpioDirectionPort, TokioSerialPort, SerialConfig};
 
-let serial = TokioSerialPort::open(&SerialConfig {
+let config = SerialConfig {
     port_name: "/dev/ttyS0".into(),
     baud_rate: 76800,
-})?;
+};
+let serial = TokioSerialPort::open(&config)?;
 
-// Wrap with GPIO direction control: gpiochip0, line 18, active-high
-let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true)?;
+// Wrap with GPIO direction control: gpiochip0, line 18, active-high, and
+// the line's baud rate, which times frames whose end the port can't
+// confirm. It must be the rate the port was opened at; nothing checks
+// that yet (#2989).
+let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate)?;
 
 // Or with an additional guard interval after drain (microseconds):
 let port = GpioDirectionPort::with_post_tx_delay(
-    serial, "/dev/gpiochip0", 18, true, 200,
+    serial, "/dev/gpiochip0", 18, true, config.baud_rate, 200,
 )?;
 ```
 
@@ -2905,12 +3582,17 @@ The `GpioDirectionPort` wrapper:
 - Waits for transmit-complete drain, including after a partial write error
 - Starts the optional transceiver guard interval only after drain succeeds; the delay is not a substitute for drain and must fit the link's driver-release timing budget
 - Switches back to RX only after completion and the guard interval
-- Serializes I/O with direction changes; after a failed drain or cancelled write, the next read/write must finish draining before restoring RX
+- After a failed drain, or over a port without one, switches back to RX once the frame's time on the wire at the baud rate, plus 4 ms and the guard interval, has passed since its write ended, then returns the drain's error (a port without a drain is not an error)
+- Gives a write or a drain the frame's wire time plus 4 ms plus 100 ms; one that takes longer is given up: RX at once, an `Error::Transport` of kind `TimedOut` (the MS/TP transport counts it as a write error), and the next frame waits, DE off, until a drain says the given-up octets have left the OS's buffer, so they don't go out at its start
+- Switches back to RX at once when it is dropped with a frame pending, as the MS/TP transport's stop, abort or drop does, or the end of its task on an error or a panic: the frame may be cut short, but the trunk is not held
+- Serializes I/O with direction changes; after a cancelled write, the next read, write or drain finishes the frame before restoring RX
 - Uses the Linux GPIO character device (`/dev/gpiochipN`) via `gpiocdev` — not deprecated sysfs
 
-A drain error leaves transmit completion unknown and DE asserted. If recovery is
-not possible, the caller must handle the failed port; dropping the wrapper is not
-an asynchronous drain. Unix `TokioSerialPort` uses the native serial backend's
+The baud rate must be one the MS/TP transport accepts, or the constructors
+return `Error::InvalidConfig` before requesting the GPIO line. It must also
+be the rate the inner port was opened at, which nothing checks yet (#2989):
+a rate above the port's shortens the time limit and can cut long frames
+short. Unix `TokioSerialPort` uses the native serial backend's
 `tcdrain`-backed synchronous flush on a blocking worker, keeping the stream alive
 and exclusive until the syscall returns. This does not qualify adapter or driver
 on-wire timing.
@@ -3094,6 +3776,17 @@ from the core's frame buffer copies nothing. The `inspect` feature adds a
 hidden view of the frame before its start, a test and fuzz hook outside
 the crate's semver.
 
+`EchoFilter<FRAME>` (#2933) strips the station's own echo for an adapter
+that can't tell when it has all come back, such as a host serial port read
+in chunks: after a frame, `start(frame, ended, grace)` hunts for its copy,
+`push(octet, now)` says what to pass on to the core, and `timer`,
+`before_start` and `confirmed_start` move the hunt along. It keeps the
+frame in an array of `FRAME` octets, sized as the core's frame buffer
+(a standard frame's by default, which applies where the type is written:
+`let filter: EchoFilter = EchoFilter::new(..)`), and `start` refuses a
+longer one with `EchoFrameTooLong`; `new` is a `const fn`. The Tokio
+transport above and `bacnet-mstp-sim` run it.
+
 The types that may grow are `#[non_exhaustive]` (#1684), so code outside the
 crate builds them like this:
 
@@ -3108,8 +3801,9 @@ crate builds them like this:
 
 `QueueStorage` is an extension point, and its methods are part of the
 crate's semver. The core builds the rest, which a caller reads but can't
-build, or match without `..`: `MstpCounters`, `QueueCounters` and
-`MasterSnapshot`. A `match` on these enums needs a wildcard arm:
+build, or match without `..`: `MstpCounters`, `QueueCounters`,
+`MasterSnapshot`, and the echo filter's `EchoPushed`, `EchoEnded` and
+`EchoFrameTooLong`. A `match` on these enums needs a wildcard arm:
 `ConfigError`, `TransmitError`, `RequestError`, `QueueRefusal`, `CoreBuffer`,
 `LocalDurationField`, `LocalLimitField`, `TransmitFailure` and
 `ReceiveError`. The enums an adapter acts on case by case, and the closed
@@ -3355,7 +4049,8 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bacnet_client::client::BACnetClient;
-use bacnet_endpoint::bip::BipEndpointBuilder;
+use bacnet_endpoint::Node;
+use bacnet_endpoint::link::BipLink;
 use bacnet_server::server::BACnetServer;
 use bacnet_transport::bbmd::{BdtEntry, ForeignDevicePolicy};
 use bacnet_transport::bip::{BbmdOptions, BipMode, ForeignDeviceConfig};
@@ -3389,10 +4084,10 @@ let client = BACnetClient::bip_builder()
     .build()
     .await?;
 
-// The endpoint takes the same modes.
-let session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-    .mode(BipMode::Bbmd(BbmdOptions::default()))
-    .build_session()?;
+// The endpoint's B/IP link takes the same modes.
+let link = BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+    .mode(BipMode::Bbmd(BbmdOptions::default()));
+let session = Node::builder(link).silent_client().build().await?;
 ```
 
 How a foreign device's registration goes, a BBMD's refusal included, is
@@ -3401,10 +4096,11 @@ How a foreign device's registration goes, a BBMD's refusal included, is
 totals. `BACnetClient::foreign_registration()` and
 `BACnetServer::foreign_registration()` read it from a B/IP transport (any
 transport that reports a B/IP link; the server's fails once it has stopped), and
-`EndpointSession::foreign_registration()` from a session `BipEndpointBuilder`
-built. They read the transport's `bvlc_client_snapshot()` and send nothing. An
-endpoint keeps its transport out of reach, so the builder takes a
-`BipTransport::bvlc_client_status()` handle first; take one yourself before
+a node over a `BipLink` from `link().bip`'s `status`
+(`status.snapshot().foreign_registration`). They read the transport's
+`bvlc_client_snapshot()` and send nothing. A node keeps its transport out
+of reach, so the link takes a `BipTransport::bvlc_client_status()` handle
+first; take one yourself before
 handing a transport to another owner. A registered Network Port reports the
 mode in `BACnet_IP_Mode`.
 
@@ -3663,6 +4359,16 @@ passed to each call (see
 It re-exports the BVLL codec as `bacnet_bip_core::codec`. A `now` earlier than
 the latest one passed in is taken as that latest one, so a clock that steps
 back holds the node's timers still instead of failing.
+
+Its `alloc` feature, off by default, adds `bacnet_bip_core::bip6`: a B/IPv6
+node's neighbour state (Annex U.5), which the hosted B/IPv6 transport runs on
+(#2995). `bip6::Neighbours` holds the table of peers' VMACs and addresses,
+the resolutions of the VMACs it lacks and the checks of contested bindings,
+with the bounds and counts the transport documents above. It names each
+waiting send by a `ResolutionId`, reports how the wait ended through
+`poll_action()`, and says what to send and when to come back from
+`poll(now)`. It is still `no_std`, and takes its random VMAC octets from the
+caller (`bip6::random_vmac`).
 
 The types that may grow are `#[non_exhaustive]` (#1684), so code outside the
 crate builds them like this:
@@ -4022,9 +4728,13 @@ while a guard lives on the same thread, or from the control authorizer,
 never returns. `counters()`, the four drop counts, `now()` and
 `control_snapshot()` take no lock, so they are safe to call meanwhile: the
 engine's counts are taken and added to the router's `u64` totals before
-each lock is let go. `bacnet_network::router::Counters` holds those totals
-since start, as before #1767; it is the hosted router's own type now, no
-longer a re-export of the engine's, whose counts are drained `u32`s.
+each lock is let go. Read apart, though, `counters()` and
+`control_snapshot()` can split one frame, a policy denial showing without
+its `denied`; `counters_and_decisions()` reads both under the lock, as of
+one moment, and so waits for it as `table()` does (#2843).
+`bacnet_network::router::Counters` holds those totals since start, as
+before #1767; it is the hosted router's own type now, no longer a
+re-export of the engine's, whose counts are drained `u32`s.
 
 ```rust
 use bacnet_network::router_table::{Convergence, Reachability};
@@ -4159,12 +4869,14 @@ that DNET, as it does a DNET it cannot reach. A global broadcast or an NPDU
 without a DNET is dropped without a reject.
 
 Both also drop a frame whose link-layer source MAC, as the transport reports
-it, is longer than `bacnet_npdu::MAX_MAC_LEN`, before decoding it, and count it
-in the same `address_length_drops()` (#1198). Nothing answers such a frame, and
-a router learns no route from it. No built-in transport reports a MAC that long
-(B/IP, BACnet/SC and Ethernet use 6 octets, B/IPv6 3, MS/TP 1), so only a
-custom `TransportPort` can, and every address the stack learns off the network
-fits a `BACnetAddress`.
+it, is longer than `bacnet_npdu::MAX_MAC_LEN` (#1198) or empty (#2851), before
+decoding it, and count it in the same `address_length_drops()`. Nothing answers
+such a frame, since an empty MAC names no station to answer, and a router
+learns no route from it. The router core reports it as
+`Discard::LinkSourceLength`. No built-in transport reports a MAC that long or
+an empty one (B/IP, BACnet/SC and Ethernet use 6 octets, B/IPv6 3, MS/TP 1),
+so only a custom `TransportPort` can, and every address the stack learns off
+the network fits a `BACnetAddress`.
 
 Both also drop an NPDU whose DNET is 0xFFFF and that carries a DADR (#1379).
 DNET 0xFFFF already names every device on every network (Clauses 6.2.2 and
@@ -4332,13 +5044,13 @@ goes to the one octet `0xFF` and to two octets starting `0x00` or `0xFF`, but
 not to `0x0000` or `0xFFFF`; three and six octets are judged as unmarked.
 The mark only lifts, never refuses: the one octet `0x00` takes confirmed
 requests marked or not, so an ARCNET network's broadcast there is not
-caught. `bacnet_npdu::RemoteBroadcast` has the table, and an endpoint
-session's source Audit binding takes the same mark
-(`with_source_audit_routed_one_station_binding`). Without the mark nothing
+caught. `bacnet_npdu::RemoteBroadcast` has the table, and a node's source
+Audit binding takes the same mark
+(`NodeBuilder::source_audit_routed_one_station_binding`). Without the mark nothing
 changes. Three addresses can't carry it and stay unconfirmed-only at those
 forms: a Recipient_List or Audit recipient Address (name the Device and bind
 it marked instead), a COV subscriber's address, taken from its request, and a
-binding observed from an I-Am.
+binding found by the server's own Who-Is.
 
 A reply goes back to the link-layer MAC its request came from, so a
 confirmed request from a group address would get its answer, any segment
@@ -4371,6 +5083,25 @@ counted too. A group DADR on a network behind another router, which that
 router judges, is not affected. A routed request's SADR names a node on
 another network, which the ingress rule above can't judge, so a reply to a
 group SADR is dropped only where the final router is a `BACnetRouter`.
+
+### The router rule
+
+`router_checks` holds, without I/O, the one rule the stack changes a
+network's router by (#2823, #2831): what one router query
+(Who-Is-Router-To-Network, Clause 6.4.1) found (`Routers`, `Answer`), the
+two strikes a known router is replaced on (`Strike`, `Step`), and the
+pacing of the checks (`Pacing`: at once on the first cue, then at most once
+per hold of one to ten minutes, a second strike's check a minute after the
+first, in a bounded store the owner ranks). The client drives it for its
+discovery table's routed paths. `router_learning::RouterLearning` drives it
+for the routers a server's or an endpoint session's own requests to other
+networks go through, and `RouterReports` hands the learners the router
+announcements (I-Am-Router-To-Network) a link receives, with the count of
+controls its queue turned away. Each replaces a router only from answers to
+its own queries; the learner also learns a first one only that way, from
+the same router alone answering two queries a minute apart, where the
+client takes a device's first router from its first I-Am. See
+[Handled Services](#handled-services) for the server's use.
 
 ### A client on the router itself
 
@@ -5176,10 +5907,9 @@ and COV-multiple contexts in the Device's Active_COV_Subscriptions and
 Active_COV_Multiple_Subscriptions. A running
 server pages those two Device lists from the live COV table, through the same
 Device view as ReadProperty and from one snapshot per request, so a page's
-items joined in order are a run of the ReadProperty value. The standalone
-`handle_read_range` pages the Device object's empty lists, as a
-`bacnet-device-core` read with no overlay reads them. A list it cannot split (a framed list with
-no element codec, such as a vendor list, or a value of another shape) returns
+items joined in order are a run of the ReadProperty value. A list ReadRange
+cannot split (a framed list with no element codec, such as a vendor list, or a
+value of another shape) returns
 `SERVICES/OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED`; ReadProperty still reads it
 whole. Custom objects that hold a vendor list should return
 `PropertyValue::List`, one value per item.
@@ -5535,7 +6265,7 @@ writes in the same file, with the same rules:
 - Timer and Channel, through `TimerObject::with_persistence` and
   `ChannelObject::with_persistence`;
 - the Trend Log, Trend Log Multiple and Event Log, beside their written
-  reporting settings, through their `with_persistence`;
+  reporting settings, through their `with_storage`;
 - Notification Class, Notification Forwarder and Access Rights, through
   their `with_persistence`;
 - Device and the two lighting outputs (Lighting Output, Binary Lighting
@@ -5591,9 +6321,10 @@ The other formats take a new version for it, written only for a snapshot
 holding a Description, so a file without one keeps its octets and an older
 build refuses one with it as an unknown version:
 
-- the logs' slot, schema version 3 of `RBLOGS01`
-  (`snapshot::log::VERSION_WITH_DESCRIPTION`): the Description follows the
-  written reporting settings;
+- the logs' slot: 0.16 wrote schema version 3 of `RBLOGS01` for a snapshot
+  with a Description; this build writes version 4
+  (`snapshot::log::VERSION`) for every image, with a presence octet before
+  the Description, and reads versions 1 to 4;
 - `RBNNCL02`, `RBNFWD02` and `RBNACR02` (each module's
   `MAGIC_WITH_DESCRIPTION`): the Description, its length in four octets and
   its UTF-8, between the header and version 1's body;
@@ -5695,7 +6426,7 @@ lend `#[doc(hidden)]` capabilities that aren't public API yet.
 | `start_output_internal` | `Timed::start_output` |
 | `cov_snapshot_internal` | `Timed::cov_snapshot` |
 | `advance_time_internal` | removed: it was test-only |
-| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count_internal` |
+| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count_internal`, which only test builds and the `test-support` feature have (#2924) |
 | `durable_writes_internal` | `durable_writes()`; staged-write expiry moved to `DurableWrites::expire_staged` |
 
 **Property lists, writability and shapes (#2181, #2197, #2177)**
@@ -6321,13 +7052,13 @@ is not damage, and an OS I/O failure as `Error::Transport`, as the file
 backends do.
 `is_damage()` says whether a two-slot backend should pass over that copy
 for the other one, and `snapshot::log::newest(object, [slot0, slot1])`
-makes `FileLogPersistence`'s whole choice between two slots, as
+makes a log's whole choice between two slots, as
 `snapshot::audit_log::newest` does for `FileAuditLogPersistence`. `Error`
 implements `From<PersistenceError>`, the mapping the file backends use.
 
 | Module | Snapshot | Tag and versions | File backend |
 | --- | --- | --- | --- |
-| `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 2; version 1 still loads | `FileLogPersistence` (one slot of the two) |
+| `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 4; versions 1 to 3 still load | `FileLogStorage` (one slot of the two, beside the journal) |
 | `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, version 3; versions 1 and 2 still load | `FileAuditLogPersistence` (one slot of the two) |
 | `snapshot::write_config` | `WriteConfigSnapshot` (Timer, Channel, an intrinsic reporter's reporting settings and an analog, binary or multi-state object's, an Access Door's or an Access Zone's event algorithm parameters, each with a written Description) | `RBNWCF01`, kinds 2 to 6; kind 1 still loads | `FileWriteConfigPersistence` |
 | `snapshot::notification_class` | `NotificationClassSnapshot` | `RBNNCL01`; `RBNNCL02` with a written Description | `FileNotificationClassPersistence` |
@@ -6614,7 +7345,7 @@ it as `bacnet_types::points::Binary::with_polarity` (#2595), which
 `points::build_database` sets on an Input or Output and refuses on a Binary
 Value, a type with no Polarity, as `Refusal::PropertyNotInType`. On a
 running server, an endpoint session's server included
-(`EndpointSession::server`, a full server since #2617; #2594), the routes
+(`Node::server`, a full server since #2617; #2594), the routes
 are:
 
 | Route | Object | What it does |
@@ -6730,7 +7461,21 @@ references, retry, relinquish; built with `ScheduleWrite::new` and the
 `with_retry` and `with_relinquish` builders, since the struct is
 `#[non_exhaustive]`): a changed value, or any value on entering the
 Effective_Period (start-up included); with neither, the current value for the
-references that refused their last write, flagged `retry` (#1436). The server writes it to every reference at
+references that refused their last write, flagged `retry` (#1436). With
+Write_Every_Scheduled_Action TRUE (#2853; served from a claim of 24, set with
+`set_write_every_scheduled_action`) it also returns the value whenever another
+time-value or Schedule_Default has come into effect since the last tick, the
+same value or not: an entry's start passing (a NULL entry's too, so a NULL
+that hands control to Schedule_Default writes it even when it was in effect
+already, and an exception's NULL that hands control back to a weekly entry
+already in effect writes that entry's value again: an exception made only of
+NULLs rewrites the weekly value at each of its entries), an exception taking
+over, the next day's midnight, or a clock
+change that brings an entry into effect. An action is known by its content,
+so a write of Exception_Schedule that only moves the event in effect to
+another index starts none. The
+bundled server ticks every 60 seconds and learns of a clock change only
+through that pass. The server writes it to every reference at
 `Priority_For_Writing`, set with `set_priority_for_writing` (1 to 16, default
 16); a NULL relinquishes that slot, and leaves a target property that isn't
 commandable and has no NULL in its datatype as it is, the target counting as
@@ -6865,9 +7610,9 @@ covered by [the external-crate tests](../crates/bacnet-server/tests/event_enroll
 
 | Type | Constructor |
 |------|-------------|
-| `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
-| `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
-| `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
+| `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
+| `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
+| `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `AuditLogObject` | `::new(instance, name, buffer_size, persistence)` |
 | `AuditReporterObject` | `::new(instance, name)` |
 
@@ -6915,26 +7660,35 @@ buffer). No clock is bound before the log joins a database, so the caller
 gives the time; one that isn't an actual moment fails with
 `Error::Range`.
 
-##### Durable logs (#1541)
+##### Durable logs (#1541, #2921)
 
-Each of the three logs can keep itself in application-owned storage, as the
-Audit Log does. `bacnet_objects::log_persistence` holds the port:
+Each of the three logs can keep itself in application-owned storage: two
+image slots and a journal. An image is the whole log at one moment
+(`snapshot::log`); the journal is every change since, one small transaction
+each (`snapshot::journal`), so a record costs its own octets and a few dozen
+more, whatever the log's size. `bacnet_objects::log_persistence` holds the
+port:
 
 | Item | What it is |
 |------|------------|
-| `LogPersistence<R>` | `load(oid)` and `commit(&snapshot)` for one log; `R` is the log's record type (`BACnetLogRecord`, `BACnetEventLogRecord` or `BACnetLogMultipleRecord`) |
-| `LogSnapshot<R>` | identity and generation, Buffer_Size, Enable, Stop_When_Full, Total_Record_Count and the records oldest first, Last_Notify_Record, the Records_Since_Notification base and Notification_Threshold, Start_Time and Stop_Time, on the trend logs a `LogAcquisitionSettings` (Logging_Type, Log_Interval, Align_Intervals, Interval_Offset) and Log_DeviceObjectProperty, and `reporting`, the `LogReportingSettings` a write set (#1952) |
+| `LogStorage` | the files of one log: `open`, `read`, `append` and `sync` for the journal, `begin_image`, `write_image`, `finish_image` and `abandon_image` for a slot, `cut_journal`, `empty_journal` and `keep_damaged`, and `close`, which gives up the lock for good whoever else holds the storage. The log decides what is written and in which order; the storage only stores |
+| `FileLogStorage` | `<base>.slot0`, `<base>.slot1`, `<base>.journal` and `<base>.lock`, with `<base>.journal.damaged.<n>` copies; `FileLogStorage::new(base, LockPolicy)`, `paths()` |
+| `LockPolicy` | what to do where the file system has no locks: `WarnIfUnsupported` (the choice for these three logs) or `Require` |
+| `MemoryLogStorage`, `MemoryLogFiles` | the same storage in memory, for tests and for hosts without files |
+| `LogSnapshot<R>` | an image's contents: identity and generation, Buffer_Size, Enable, Stop_When_Full, Total_Record_Count and the records oldest first, Last_Notify_Record, the Records_Since_Notification base and Notification_Threshold, Start_Time and Stop_Time, on the trend logs a `LogAcquisitionSettings` and Log_DeviceObjectProperty, and `reporting`, the `LogReportingSettings` a write set (#1952). `R` is the log's record type |
 | `LogReportingSettings` | one `Option` per reporting setting a write set: Notification_Class, Event_Enable, Notify_Type, Event_Detection_Enable, Event_Message_Texts_Config, Event_Algorithm_Inhibit_Ref and Event_Algorithm_Inhibit, plus Client_COV_Increment (`Some(None)` for NULL) and COV_Resubscription_Interval on a Trend Log |
-| `FileLogPersistence` | two-slot, versioned, checksummed files `<base>.slot0` and `<base>.slot1`, as `FileAuditLogPersistence` keeps them; implements the port for all three record types |
-| `LogCommitCadence` | `records` and `interval`; the default is 100 records or 60 seconds |
+| `LogCommitCadence` | `records` and `interval`: when the journal is synchronized; the default is 100 records or 60 seconds |
 
 ```rust
 use std::sync::Arc;
-use bacnet_objects::log_persistence::{FileLogPersistence, LogCommitCadence};
+use bacnet_objects::log_persistence::{FileLogStorage, LockPolicy, LogCommitCadence};
 use bacnet_objects::trend::TrendLogObject;
 
-let storage = Arc::new(FileLogPersistence::new("/var/lib/app/trend-log-1")?);
-let mut log = TrendLogObject::with_persistence(1, "Zone temp", 1000, storage)?;
+let storage = Arc::new(FileLogStorage::new(
+    "/var/lib/app/trend-log-1",
+    LockPolicy::WarnIfUnsupported,
+)?);
+let mut log = TrendLogObject::with_storage(1, "Zone temp", 1000, storage)?;
 if !log.reopened() {
     // First start only: a reopened log keeps the settings it saved.
     log.set_log_interval(6_000)?;
@@ -6942,36 +7696,70 @@ if !log.reopened() {
 log.set_commit_cadence(LogCommitCadence {
     records: 500,
     interval: std::time::Duration::from_secs(300),
-});
+})?;
 ```
 
-`TrendLogObject::with_persistence`, `TrendLogMultipleObject::with_persistence`
-and `EventLogObject::with_persistence` take `(instance, name, buffer_size,
-persistence)`.
+`TrendLogObject::with_storage`, `TrendLogMultipleObject::with_storage` and
+`EventLogObject::with_storage` take `(instance, name, buffer_size, storage)`.
 
-- **Opening.** A log storage holds comes back as it was saved, except
-  Buffer_Size: peers can't write it, so `buffer_size` wins. A larger size
-  keeps every record; a smaller one keeps the newest records that fit (one
-  slot fewer while Stop_When_Full and Enable are both TRUE, so the next record
-  stops the log as usual) and logs a warning naming both sizes. Sequence
-  numbers, Total_Record_Count and the BUFFER_READY counts don't change.
-- **Size limit.** A slot holds at most 256 MiB, so `with_persistence` refuses
-  with `Error::Range` a `buffer_size` whose full buffer of the family's
-  largest records couldn't fit: 828,251 records for a Trend Log, 178,426 for
-  an Event Log and 15,848 for a Trend Log Multiple (sized for 64 references
-  of 256-octet values, beside the written reporting settings and a written
-  Description, #2364). A record an application adds that is larger than the
-  stack's own can still make a commit fail; the log warns and retries.
-- **Checks.** `FileLogPersistence` checks each slot as it reads it, as
-  `restore_log_buffer` checks its arguments plus the snapshot's own rules:
-  the log's identity, a nonzero generation, at most one reference on a Trend
-  Log and 64 on a Trend Log Multiple, a Logging_Type the object can take, and
-  window ends that are actual moments or wholly unspecified. A slot that is
-  damaged or fails those checks is passed over for the other slot; with no
-  usable slot, or a slot naming another object or an unknown schema,
-  `with_persistence` fails. `with_persistence` checks the loaded snapshot
-  once more, as a guard for other `LogPersistence` backends: one that fails
-  then fails the open. `reopened()` says whether the log came back.
+- **Opening.** A log storage holds comes back as it was saved (the newer
+  image that verifies, then the journal's transactions that follow on from
+  it), except Buffer_Size: peers can't write it, so `buffer_size` wins. A
+  larger size keeps every record; a smaller one keeps the newest records
+  that fit (one slot fewer while Stop_When_Full and Enable are both TRUE,
+  so the next record stops the log as usual) and logs a warning naming both
+  sizes. Sequence numbers, Total_Record_Count and the BUFFER_READY counts
+  don't change. One process opens a log at a time: a second opener is
+  refused while the first log lives. `reopened()` says whether the log came
+  back.
+- **Size limit.** A slot holds at most 256 MiB, so `with_storage` refuses
+  with `Error::Range`, before it opens the storage, a `buffer_size` whose
+  full buffer of the family's largest records couldn't fit: 828,251 records
+  for a Trend Log, 178,426 for an Event Log and 15,848 for a Trend Log
+  Multiple (sized for 64 references of 256-octet values, beside the written
+  reporting settings and a written Description, #2364). A record an
+  application adds that is larger than the stack's own can still make an
+  image too long to write; the log warns and tries again.
+- **Checks.** A start checks each slot and each transaction as it reads
+  it, as `restore_log_buffer` checks its arguments plus the snapshot's own
+  rules: the log's identity, a nonzero generation, at most one reference on
+  a Trend Log and 64 on a Trend Log Multiple, a Logging_Type the object can
+  take, and window ends that are actual moments or wholly unspecified. A
+  slot that is damaged is passed over for the other; with no usable image
+  where one was written, or a slot naming another object or an unknown
+  schema, `with_storage` fails and changes nothing the files held.
+- **Synchronizing.** The log hands each change to its own writer thread
+  (`bacnet_objects::durable`), which appends it to the journal, so no file
+  I/O runs under the database guard. The journal is synchronized once
+  `records` records have been journaled since the last sync, as a record
+  lands, and once `interval` has passed since the server's once-a-second
+  operation pass first saw a change no sync had covered (a zero turns
+  either trigger off), and once more at the server's `stop()`, which waits
+  for it, and when the log is dropped. A log no server drives synchronizes
+  by count and when dropped. A power loss keeps a prefix of the changes
+  since the last sync; a process that dies loses only what its writer had
+  not yet written.
+- **Checkpoints.** When the journal reaches the size of the last image
+  (never under 64 KiB), the writer folds it into a new image in the slot
+  that doesn't hold the newest one, synchronizes that, and empties the
+  journal. At twice that size a record waits for the checkpoint. A log's
+  files hold at most two images and a journal of twice an image.
+- **Failing storage.** After a storage call fails nothing more is
+  appended. The log goes on taking records in memory and writes itself
+  whole, as an image under a new number, at once and then on a backoff
+  from one second to a minute counted by the server's pass, and at a stop
+  or drop.
+- **Damage.** A journal cut short by a power loss is cut back to its last
+  whole transaction, with no report. One that fails a checksum in octets a
+  sync had covered, or whose transactions don't follow on, is copied to
+  `<base>.journal.damaged.<n>` (the first copy and the seven most recent
+  stay) with a warning; the log starts from what verified before the
+  damage, and Total_Record_Count moves past every record number the journal
+  shows was given out.
+- **Upgrading from 0.16.** The first open reads a 0.16 log's slots in
+  place and writes the log again as an image of schema version 4
+  (`snapshot::log::VERSION`), which 0.16 refuses to load. Back the slots
+  and the journal up together, with the server stopped.
 - **LOG_INTERRUPTED.** A reopened log owes one LOG_INTERRUPTED status record
   (Clauses 12.25.14, 12.27.13 and 12.30.19). It appends it the first time it
   reads a valid clock, normally as it joins an `ObjectDatabase`; a record that
@@ -6989,41 +7777,32 @@ persistence)`.
   Event_Message_Texts_Config, Event_Algorithm_Inhibit_Ref or
   Event_Algorithm_Inhibit, and on a Trend Log of Client_COV_Increment or
   COV_Resubscription_Interval (a Trend Log Multiple has neither, Table
-  12-35), commits a snapshot holding it before the log serves it, and is
-  refused with DEVICE / OPERATIONAL_PROBLEM, the old value kept, when that
-  commit fails. The server stages the commit, so it runs with the database
-  guard dropped, and the cadence's commits wait while it is staged; a write
-  nobody staged commits in place. Only the settings a write set are saved:
-  until then the setters govern each one. Once saved, a setting wins over
-  its setter (`set_notification_class`, `set_event_enable`,
-  `set_notify_type`, `set_client_cov_increment`,
+  12-35), is journaled and the journal synchronized before the log serves
+  it, and is refused with DEVICE / OPERATIONAL_PROBLEM, the old value kept,
+  when that fails. The server stages it, so the sync runs with the database
+  guard dropped, and nothing else is handed to the writer while it is
+  staged; a write nobody staged waits for its sync in place. Only the
+  settings a write set are saved: until then the setters govern each one.
+  Once saved, a setting wins over its setter (`set_notification_class`,
+  `set_event_enable`, `set_notify_type`, `set_client_cov_increment`,
   `set_cov_resubscription_interval`), which checks its argument without
   taking it, so an application that configures its logs at every start keeps
   a peer's write. `written_reporting()` lists what is saved, and
-  `clear_written_reporting()` drops it all, committing before it returns, so
-  the setters apply again; call it before the log joins a database.
-  Snapshots are schema version 2; a version 1 file still loads, with nothing
-  written. Each Event_Message_Texts_Config string a log keeps is at most
-  16 KiB; a durable log refuses a longer one with RESOURCES /
+  `clear_written_reporting()` drops it all, synchronized before it returns,
+  so the setters apply again; call it before the log joins a database.
+  Each Event_Message_Texts_Config string a log keeps is at most 16 KiB; a
+  durable log refuses a longer one with RESOURCES /
   NO_SPACE_TO_WRITE_PROPERTY, whatever its storage.
-- **Committing.** The log copies its state and queues it on its own writer
-  thread (`bacnet_objects::durable`), so the copy is
-  taken under the database guard and the file I/O runs outside it. It commits
-  once Total_Record_Count has moved `records` past the last commit, as a
-  record lands, and once `interval` has passed with a change, which the
-  server's once-a-second operation pass checks (a zero turns either trigger
-  off). Whichever trigger comes first wins, so after a quiet spell longer
-  than `interval` the first change commits at the next pass. A queued commit
-  not yet started is replaced by a newer one. A commit that fails is logged
-  and leaves the log counted as changed, so the next interval pass, or stop,
-  tries again with no new change. The server's `stop()` commits each changed
-  log once more and waits for it, and so does dropping the log. A log no
-  server drives commits by count and when dropped.
 - **Deleting.** Storage outlives the object: a log removed from the database
-  leaves its slots on disk, and one built again on the same base path
-  reopens from them. Delete the slot files to start afresh.
+  leaves its files, and one built again on the same base path reopens from
+  them. Delete the slots and the journal together to start afresh.
 - `commit_cadence()`, `set_commit_cadence()` and `storage_generation()` read
-  and set the cadence and give the generation storage last took.
+  and set the cadence and give the generation of the newest image.
+  `set_commit_cadence` on a log without storage is refused with
+  `Error::InvalidConfig`.
+- `snapshot::log::recover(object, [slot0, slot1], journal)` reads, without
+  writing, what a start would serve from those octets: the snapshot, the
+  Total_Record_Count and whether the journal was damaged.
 
 Log_DeviceObjectProperty reads as the context-tagged
 `BACnetDeviceObjectPropertyReference` (#1234): one
@@ -7585,8 +8364,12 @@ follow In_Process.
 
 A command whose `device_identifier` names another device goes there as a
 confirmed WriteProperty (#1180). The address comes from the server's device
-bindings: a `DeviceBinding` registered on the builder, or an I-Am the server
-heard in the last ten minutes. A binding never takes a group address of the
+bindings: a `DeviceBinding` registered on the builder, or the answer to the
+server's own Who-Is for the device in the last ten minutes; an I-Am the server
+did not ask for binds nothing, and one naming a bound device from another
+address only starts a check ([Device bindings the server
+finds](#device-bindings-the-server-finds), #2825). A binding never takes a
+group address of the
 link (`TransportPort::is_group_destination`), as the device's own MAC or as its
 router's: one registered so stops the server from starting, with an error
 naming the device and the address, and an I-Am from one binds nothing (#1493).
@@ -7595,15 +8378,17 @@ binds, but no write or read goes to it, and the command fails as for an
 unbound device (#2732). For a device with neither, the server first
 broadcasts one Who-Is whose low and high limits are both that device's
 instance (#1322). A device it has never heard from is asked on every network
-(a global broadcast, DNET 65535). One whose stale I-Am is still held is asked
-where that I-Am came from: the local network, or the remote network it was
-routed from, where a remote network numbered as this device's own counts as
-local. If that Who-Is draws nothing, the stale I-Am is dropped, so the
-device's next Who-Is goes global. The server then waits
+(a global broadcast, DNET 65535). One whose stale binding is still held is
+asked where that binding came from: the local network, or the remote network
+it was routed from, where a remote network numbered as this device's own
+counts as local. If that Who-Is draws nothing, the stale binding is dropped,
+so the device's next Who-Is goes global. The server then waits
 `ServerConfig::cov_retry_timeout_ms`, but never more than a minute (#1368),
-counted from the send, for the I-Am, which binds the device as any I-Am does,
-and the write goes ahead; with no I-Am by then the command fails and no
-WriteProperty is sent. Writes that miss
+counted from the send, for the answers, and decides when the wait ends: one
+station answered, and it is bound and the write goes ahead; two or more
+answered, and none is bound, as with no answer. For a stale binding, an answer
+from its old address binds at once. With no single answer the command fails
+and no WriteProperty is sent. Writes that miss
 while that Who-Is is out share it and its wait. A device gets at most one
 Who-Is a minute, counted from when it went out, so a command naming it within
 a minute of one that drew nothing fails at once. At most 256 devices with a
@@ -7623,6 +8408,93 @@ or Abort fails the command at once. Nothing is sent while
 DeviceCommunicationControl restricts initiation, a Who-Is included, and the
 run holds no database guard while the write is outstanding or waits for an
 I-Am. Naming this server's own Device is the same as naming none.
+
+#### Device bindings the server finds
+
+Any station on a link can send an I-Am naming any device, so the server takes
+no I-Am it did not ask for as a device's address (#2825). Its bindings
+address Command and Channel writes and reads in other devices and event
+notifications to Device recipients, and name the device a write came from
+(Value_Source, an Audit record's source device). The rules (decisions,
+maintainer, 2026-11-26):
+
+- **First contact.** A device with no binding, or a lapsed one, is asked with
+  the targeted Who-Is above, and the answers are counted when its wait ends.
+  One station answered: it is bound. Two or more: none is, a warning names the
+  device and the stations, `BACnetServer::device_binding_conflicts` counts
+  it, and the device is asked again after a minute. A late answer still binds
+  within that minute if no other station answered. A lapsed binding's old
+  address answering binds at once. So a first write or notification to a
+  device waits the whole wait; notifications that waited are dropped and
+  counted in `device_recipient_unbound` when no single station answered.
+- **Freshness.** An I-Am from a device's bound address, or the device naming
+  itself in a check's read, keeps its binding for another ten minutes.
+- **Moves.** An I-Am naming a bound device from another address is a cue for
+  a pair of checks, run on a task of the server's. Each reads the Device
+  object's Object_Identifier at the bound address with a confirmed
+  ReadProperty: by the wildcard instance 4194303, or, for a device that
+  refuses that, by the bound instance. The read leases an invoke ID and is
+  retried as a write is, and only the bound station's answer, through its
+  router for a routed binding, ends it. Each check also sends a Who-Is
+  limited to the device's instance: the first straight to the claimant, the
+  second as a broadcast on the bound address's network (on every network
+  when the claimant is on another), so the device answering anywhere else is
+  heard. A check fails when the read times out after its retries, names
+  another instance, or finds no Device object of the bound instance there.
+  A failed check is a strike only when the claimant answered the Who-Is, no
+  other address claimed the device during the check, and nothing was heard
+  from the bound address since the first check began: no answer to a request
+  of the server's (a write, a read, a notification) and no I-Am of its own,
+  asked or not. A strike schedules the second check a minute later, and when
+  that strikes too, the binding moves to the claimant, with a warning naming
+  the device and both addresses. Another address answering the second
+  check's broadcast is a contest: nothing moves, a warning names the
+  stations, and `BACnetServer::device_binding_conflicts` counts it. Anything
+  else ends the checks with the binding where it was: the bound address
+  naming the device, or answering with something that says neither (a
+  Reject, an Abort, another Error), a request the link failed to send, no
+  free invoke ID, the binding changing or lapsing, DCC, the server stopping.
+  A device that really moved is followed 2 x (retries + 1) x timeout + 60 s
+  after its first I-Am from the new address: 84 seconds at the server's 3
+  second timeout with three retries, 108 seconds at 6 seconds. Until then
+  every write and notification goes to the old address.
+- **Pacing.** A cue starts at most one check of a device a minute. At most 64
+  devices hold a check, each while its task runs and for a minute after, and
+  a cue that finds them all held starts nothing: none is given up for it. At
+  most 16 of the checks' reads are out at once, so they hold at most 16 of the
+  server's invoke IDs, and none runs while DeviceCommunicationControl
+  restricts initiation. The broadcast only ever follows a first strike.
+  Forged I-Ams naming one device that keeps answering cost a Who-Is and a
+  read a minute, and naming any number of such devices 128 frames a minute; a
+  silent bound address costs a read's retries too.
+- **Configured bindings** (`DeviceBinding` on the builder) never move. They
+  are the path for a device that only announces itself and never answers a
+  Who-Is, and for alarm recipients whose notifications must not wait for one.
+- **Listing and attribution.** Device_Address_Binding lists configured
+  bindings and the devices that answered the server. A write from a station
+  the server never asked about names its address as the source, not a Device.
+
+What remains, as classes:
+
+- A station that alone answers the server's question while the device is
+  absent or silent is bound, at first contact or after two checks, and keeps
+  the binding while it answers as the device. A device silent at its bound
+  address but alive elsewhere is a contest when it answers the second
+  check's broadcast, and is still taken for gone when it does not.
+- A slow device loses to a station that answers alone inside the first
+  contact's wait: its late answer contests nothing once that station is
+  bound, and is only a cue for checks that station then answers.
+- A routed binding's identity read is answered through its router, so a
+  station that can have frames relayed through that router can answer for
+  the device (#2837).
+- A frame relayed with this network's own number as its source network
+  names its station by the address it carries, whatever station sent it:
+  it can refresh a binding, count as the bound station heard, or be taken
+  for a device's write source.
+- An I-Am inside a forwarded B/IP frame is credited to the origin the
+  forwarding names, so a forged one naming the bound address keeps a
+  binding fresh and calls off a legitimate move; a B/IPv6 virtual address is
+  likewise the sender's own claim (#2837).
 
 A run that `stop()` cuts short isn't resumed. It ends where it stood
 (#1252): In_Process returns to FALSE, each command it hadn't made reads
@@ -8450,7 +9322,7 @@ Reject of INVALID_PARAMETER_DATA_TYPE. A value the member itself refuses as
 out of range (VALUE_OUT_OF_RANGE) is PROCESS_ERROR: the clause leaves the
 choice open, and here only the Channel's own conversion counts against its
 configuration. COMMUNICATION_FAILURE means a remote member's device had no
-fresh binding and no I-Am answered the Who-Is for it (or none was sent, under
+fresh binding and no single station answered the Who-Is for it (or none was sent, under
 the one-a-minute limit), DCC restricted initiation, or no attempt was
 answered; an
 attempt the transport failed to send waits like a silent one, so a send
@@ -10122,7 +10994,7 @@ and `add_routed_device` refuses such a peer. Unconfirmed sends keep remote and g
 for example `broadcast_network_unconfirmed`.
 
 A routed destination whose DNET is the client's own network number, once the
-client has learned it from Network-Number-Is (see
+client has learned it from the answers to its What-Is-Network-Number (see
 [Local Network Number controls](#local-network-number-controls)), is on the
 client's own network (#1358). A routed confirmed request to it, from any of
 the methods above or for a device added with `add_routed_device`, passes the
@@ -10370,9 +11242,9 @@ that rule, for an application matching its own. A station named by its
 address goes through the router its discovery-table row names when the
 subscription starts, and every renewal keeps that router, so a row the
 purge takes later doesn't end the subscription. The helpers only renew: to
-end a subscription, keep a clone of `ManagedCOVSubscription::station()` (the
+end a subscription, keep a clone of `ManagedCovSubscription::station()` (the
 station with that route, `Local` or `Routed`), call
-`ManagedCOVSubscription::stop`, then cancel to that station with
+`ManagedCovSubscription::stop`, then cancel to that station with
 `unsubscribe_cov` or `unsubscribe_cov_property`. A cancel to the bare
 address looks the row up again and fails once the purge has taken it.
 
@@ -10382,8 +11254,10 @@ existing clock-dependent time-service filter. Both `Active_COV_Subscriptions`
 and `Active_COV_Multiple_Subscriptions` are present: the identity's Device
 gets live lists and other Devices get empty lists (#2227). Its `Device_Address_Binding`
 lists the server's device bindings at the time of the read (#1369): each
-configured `DeviceBinding` and each device whose I-Am arrived in the last ten
-minutes (a targeted Who-Is's answer included), in instance order, with network
+configured `DeviceBinding` and each device that answered the server's own
+targeted Who-Is, while heard from in the last ten minutes (an I-Am it did not
+ask for lists nothing, and a device a check moved is listed at its new
+address, #2825), in instance order, with network
 number 0 for a device on this network and the device's own MAC, not its
 router's, for one elsewhere. Other Devices read an empty list. Network RP,
 budgeted RPM, `read_local` and `generate_pics` share effective Device
@@ -10927,9 +11801,9 @@ client.unsubscribe_cov_property(&mac, process_id, oid,
 client.subscribe_cov(&mac, process_id, oid, true, Some(300)).await?;
 
 // Subscribe to multiple properties at once
-let cov_specs = vec![COVSubscriptionSpecification {
+let cov_specs = vec![CovSubscriptionSpecification {
     monitored_object_identifier: oid,
-    list_of_cov_references: vec![COVReference {
+    list_of_cov_references: vec![CovReference {
         monitored_property: PropertyReference {
             property_identifier: PropertyIdentifier::PRESENT_VALUE,
             property_array_index: None,
@@ -10951,11 +11825,11 @@ client.subscribe_cov_property_multiple(&mac, &request).await?;
 // (multiple consumers OK), in the order they arrive.
 let mut rx = client.cov_notifications();
 match rx.recv().await? {
-    COVEvent::Object(received) => {
+    CovEvent::Object(received) => {
         // ConfirmedCOVNotification or UnconfirmedCOVNotification.
         let _values = &received.notification.list_of_values;
     }
-    COVEvent::Multiple(received) => {
+    CovEvent::Multiple(received) => {
         // ConfirmedCOVNotificationMultiple or
         // UnconfirmedCOVNotificationMultiple: each object's changed values,
         // with their time of change when the subscription asked for it.
@@ -10969,24 +11843,24 @@ match rx.recv().await? {
 client.unsubscribe_cov(&mac, process_id, oid).await?;
 ```
 
-`cov_notifications()` yields a `COVEvent`: `Object(ReceivedCOVNotification)`
+`cov_notifications()` yields a `CovEvent`: `Object(ReceivedCOVNotification)`
 for the notifications SubscribeCOV and SubscribeCOVProperty subscriptions
 bring, or `Multiple(ReceivedCOVNotificationMultiple)` for those of a
 SubscribeCOVPropertyMultiple subscription (#2654). Both carry the same
-source fields and delivery, and `COVEvent` reads the fields they share
+source fields and delivery, and `CovEvent` reads the fields they share
 (`subscriber_process_identifier()`, `time_remaining()`, `source_mac()` and
 so on); `Station::is_source_of` matches either by its source. The client
 acknowledges a confirmed notification of either form whether or not it knows
 the subscription, and publishes it; `confirmed_cov_notification_ack_policy`
-sees the `COVEvent` and may answer otherwise. A notification sent again,
+sees the `CovEvent` and may answer otherwise. A notification sent again,
 its answer lost, is acknowledged and published again. A confirmed
 notification that comes in segments is reassembled first, when the client
 receives segments (`ClientConfig::segmentation`, both ways by default), then
 published and answered once (#2646); a client that takes none aborts its
-first segment. `ManagedCOVSubscription` renews
+first segment. `ManagedCovSubscription` renews
 SubscribeCOV and SubscribeCOVProperty subscriptions only.
 
-`COVNotificationMultipleRequest::decode` is lenient about times: the clause
+`CovNotificationMultipleRequest::decode` is lenient about times: the clause
 asks for a notification's top-level timestamp and its values' times of change
 to be present together or absent together, but a notification with one and
 not the other decodes, is acknowledged when confirmed, and is published with
@@ -11063,14 +11937,84 @@ routers hold the number, the answer can take up to ten seconds: each holds
 it for a random wait, and one answers for all (#2597, see
 [Local Network Number controls](#local-network-number-controls)).
 
+The client takes its number only from the answers to its own questions
+(#2826). Nothing in a Network-Number-Is shows who sent it, and taking one
+the client didn't ask for let any station on the link make every routed row
+on a network local, sending requests for those devices to link addresses
+where they are not.
+
+- A question opens a window: the APDU timeout or the ten seconds a node
+  that is not a router may hold its answer, whichever is longer, and two
+  seconds more. Every Network-Number-Is heard in it is an answer.
+- When the window closes, a number is taken only if every answer named it.
+  Two numbers decide nothing, whatever their flags: stricter than Clause
+  6.4.20, under which a configured announcement replaces a learned number.
+  The flags set only the quality of an agreed number, by that clause's
+  precedence. A window in which a control may have been lost (the network
+  layer's control queue or the Number owner's queue turned one away)
+  decides nothing either.
+- A number other than the one the client holds, none included, is
+  taken only after a router check: the client broadcasts
+  Who-Is-Router-To-Network for it and listens for an APDU timeout, three
+  seconds at least. A
+  router lists the networks it routes to, never the one its port is on
+  (Clause 6.6.3.2), so an answer that a router on this link routes there
+  refuses the number, and so does an answer that may have been lost. Only
+  when no router answers is it taken, and routed rows on it fold. An
+  honest number is so taken about 18 s after the question at the default
+  APDU timeout (a 12 s window and a 6 s check).
+- A window that decides nothing for two numbers, for an answer that may
+  have been lost, or because the check refuses it, keeps what the client
+  held and counts in `network_number_disagreements()`. One whose question
+  may not have gone (its send failed or was cut off after an answer came)
+  decides nothing either, and isn't counted.
+- A Network-Number-Is heard outside a window that names another number
+  than the client holds is a cue: the client asks, at once the first time,
+  then at most once per hold, which starts at a minute and doubles to ten
+  while cues keep coming. Only a question that went takes the hold.
+
+So a router announcing its number at its start draws one question, and
+its answer is taken a window and a check later. A router on the link that answers the
+question names the real number; one that routes to a claimed network
+refuses it in the check. A router that answers neither message, or whose
+answer comes late or is lost, leaves room: on a link where no station that knows the number
+answers the question and no router answers the check (no router, or only
+routers older than the messages), a station that answers alone still
+decides the number, and so does one whose rivals' answers were lost before
+the client's queues (in a socket buffer or on the link).
+
+The full server and the shared endpoint learn by this same rule (#2839),
+through one owner in `bacnet_network::network_number`. A client on an
+endpoint's seat holds its node's number: its first-need question is the
+node's, the node's owner judges the answers, and
+`network_number_disagreements()` there is the node's count. A registered
+Network Port with a configured number is never changed by anything heard,
+and its owner asks nothing.
+
+A known limit: after a link is renumbered, nodes that learned the old
+number and don't follow the router's new announcement keep answering with
+the old one until they restart, standalone clients under this rule among
+them. Until then the client hears two numbers in each window, keeps the
+number it held and counts the disagreement. Restart those nodes; servers
+and endpoints with a registered Network Port configured with the number
+never answer with a stale one. The standalone client has no setting for
+its own number.
+
+Another: a router that, against Clause 6.6.3.2, lists the network of the
+port a router query came in on keeps the client from taking that number,
+since the check refuses it each time. The client stays as it was, which is
+safe, and `network_number_disagreements()` shows it.
+
 Until the answer comes, the table is in an interim state. A relay heard then
 makes a routed row for the same device, so its instance is ambiguous, though
 both rows stay reachable by address. A request named by the device's local
 MAC is sized by its local row, or by the configured limits when only the
 routed row exists: while the number is unknown nothing says the routed row's
 network is this one, and the same MAC names other devices on other networks,
-so the client doesn't size by that row. Learning the number, from the answer
-or any later Network-Number-Is, folds the table in the same locked step: a
+so the client doesn't size by that row. Learning the number, when the window
+of answers closes and the router check after it finds no router routing
+there (a window and an APDU timeout after the question), folds the
+table in the same locked step: a
 routed row on this network whose station has a local row is removed and
 reported `Lost`; one without becomes the local row, keeping what its I-Am
 said, reported `Lost` and then `Discovered`; so does one whose station has
@@ -11121,9 +12065,10 @@ The standard lets a node learn a router from any frame a network sends it
 of a known row's router only from answers to its own requests. What this
 leaves to any station on the link: a row's first sight, which takes the
 station its I-Am came through, including after a row ages out of the
-table (ten silent minutes); the network number, learned from a
-Network-Number-Is, which folds routed rows on that network into local
-ones; and the router query itself, which any station can answer, so a
+table (ten silent minutes); the network number, which on a link where no
+station that knows it answers the client's question and no router answers
+its router check a station answering alone still decides, folding routed
+rows on that network into local ones (#2826); and the router query itself, which any station can answer, so a
 station that answers it alone in two checks a minute apart, while the old
 router and its devices stay silent through both, is taken (#2824 covers
 confirming a device before a write). A router's answer that the link or
@@ -11506,12 +12451,43 @@ save_checkpoint(cursor); // resume from it later for the records logged since
 
 The endpoint client has the same `read_log_page`, and
 `bacnet_client::log_reader::read_log_page` runs over any `LogRequester`. The
-endpoint session's `min_request_interval_ms` paces its pages as below.
+node's pacing interval (`NodeBuilder::requests`) paces its pages as below.
+
+### Request settings
+
+`RequestSettings` (`bacnet_types::request_settings`, re-exported by
+`bacnet_client::client` and `bacnet_endpoint`) holds how a requester waits:
+the APDU timeout, the retries, the segment timeout and the pacing interval,
+as `Duration`s (#2928). `ClientConfig::requests` and `NodeBuilder::requests`
+carry one. Its `validate()`, which a client's start and
+`NodeBuilder::build` call, refuses an APDU timeout (or a segment timeout
+that was set) that is zero, more than `u32::MAX` ms, or not whole
+milliseconds, and a pacing interval of more than an hour. A segment timeout
+that is not set follows the APDU timeout. On a node with a `device`, the
+segment timeout is the identity's APDU_Segment_Timeout; one set in the
+settings must equal it, or the build is refused.
+
+```rust,ignore
+use std::time::Duration;
+use bacnet_client::client::{ClientConfig, RequestSettings};
+
+let config = ClientConfig {
+    requests: RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(3))
+        .with_apdu_retries(1),
+    ..ClientConfig::default()
+};
+```
+
+The builders' millisecond setters (`apdu_timeout_ms`, `apdu_retries`,
+`apdu_segment_timeout_ms`, `min_request_interval_ms`) write into the same
+value.
 
 ### Pacing
 
-`min_request_interval_ms` on every `BACnetClient` builder (and in
-`ClientConfig`), default 0 and at most 3,600,000 (an hour), paces the
+`min_request_interval_ms` on every `BACnetClient` builder (the pacing
+interval of `ClientConfig::requests`, a `RequestSettings`), default 0 and at
+most 3,600,000 (an hour), paces the
 confirmed requests to each destination. A request goes once that long has
 passed since the latest request sent to that destination finished, by a reply,
 an error or its caller giving up, or since that request was sent while it is
@@ -11525,10 +12501,9 @@ request takes its path lease, which every device on that network behind that
 router shares, so there the pause after a reply holds for requests made one
 after another, not for concurrent ones.
 
-The endpoint client takes the same setting (#1542): `SessionConfig`'s
-`min_request_interval_ms`, or `min_request_interval_ms` on `BipEndpointBuilder`,
-`ScEndpointBuilder` and `MstpEndpointBuilder`, with the same default and cap
-(more than an hour fails `EndpointSession::new`). It uses the same pacer, so
+The endpoint client takes the same setting (#1542): the pacing interval of
+`NodeBuilder::requests`, with the same default and cap (more than an hour
+fails `NodeBuilder::build`). It uses the same pacer, so
 the interval is measured and a destination is keyed (network plus MAC) as
 above. A request waits before it reserves an invoke ID, so a waiting request
 holds none of the session's shared pool, and an audited request waits before
@@ -11540,9 +12515,11 @@ segment), and replies, notifications and unconfirmed requests go at once.
 
 ```rust
 let client = BACnetClient::bip_builder().min_request_interval_ms(50).build().await?;
-let session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-    .min_request_interval_ms(50)
-    .build_session()?;
+let session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+    .silent_client()
+    .requests(RequestSettings::new().with_min_request_interval(Duration::from_millis(50)))
+    .build()
+    .await?;
 ```
 
 ### List Manipulation
@@ -11913,6 +12890,18 @@ is free. An abort lands when a request's task
 next yields, so a request already running when `stop()` begins can still make
 its write; its answer is sealed, but the object serves that write and storage
 holds it (#1457).
+A log that keeps its records in storage (`with_storage`) then lets go of it:
+its last changes are synchronized and the storage is closed, so the same files
+can be opened again as soon as `stop()` returns, whoever still holds the
+server, the database or the storage object (#2921). `stop()` waits for a held
+database guard for that only when an object in the database holds storage
+through a lock, and then for what its wait for release tasks left of the one
+5 s bound, not 5 s more. When a log's storage failed and could not be written
+again by then, storage may hold less than the log served: `stop()` still does
+everything else and closes that storage, then returns `Error::Persistence`
+naming each such object, once (a second `stop()` returns `Ok`). A failure of
+the transport's cleanup is returned first, and the `stop()` that then succeeds
+returns this one.
 Call `stop()` before dropping the server. A server dropped without it in async
 code aborts its tasks and hands its object database to a task that drops it on
 Tokio's blocking pool once those tasks have let go (#1409), so the drop doesn't
@@ -12270,8 +13259,9 @@ The server automatically dispatches:
 - SubscribeCOV, SubscribeCOVProperty, SubscribeCOVPropertyMultiple (mutation-gated)
 - CreateObject, DeleteObject (mutation-gated). The Device's
   Protocol_Object_Types_Supported comes from
-  `bacnet_objects::device::SUPPORTED_OBJECT_TYPES`, every type the crate
-  builds, and CreateObject reads the same list. A request naming an
+  `bacnet_objects::device::supported_object_types(claim)`, every type the
+  crate builds that the device's claimed Protocol_Revision defines, and
+  CreateObject reads the same list. A request naming an
   identifier already in use is OBJECT / OBJECT_IDENTIFIER_ALREADY_EXISTS
   first, whatever its type. Then a type outside the list is OBJECT /
   UNSUPPORTED_OBJECT_TYPE whatever the instance, and a listed type the server
@@ -12287,8 +13277,8 @@ The server automatically dispatches:
   step): decoded and password-validated, then carried out by the
   `on_reinitialize` handler (see [The ReinitializeDevice handler](#the-reinitializedevice-handler));
   refused with `SERVICES / SERVICE_REQUEST_DENIED` when no handler is set or
-  the state is undefined, with password and decode errors keeping their
-  precedence
+  the state is undefined, before the password is compared (#2938), with
+  decode errors keeping their precedence
 - GetEventInformation, AcknowledgeAlarm
 - GetAlarmSummary, GetEnrollmentSummary
 - ConfirmedTextMessage
@@ -12314,10 +13304,58 @@ The server automatically dispatches:
 - Audit notifications (confirmed and unconfirmed, from Audit Reporters and Audit Log forwarding; one attempt each, and they keep going out under DISABLE_INITIATION, see [Confirmed notifications under DeviceCommunicationControl](#confirmed-notifications-under-devicecommunicationcontrol))
 
 Confirmed notification invoke IDs, terminal admission and retries belong to
-`NotificationTransactions`. A separate private learned-router cache stores up to
-64 DNET next hops from admitted, nonempty routed terminal responses. Routed Address
-recipients use a learned router on the first attempt and local broadcast on
-later retries; a configured Device binding keeps its fixed next hop. The former
+`NotificationTransactions`. A configured Device binding keeps its fixed next
+hop. The router an Address recipient on another network is sent through is
+learned and replaced only through the server's own router query
+(Who-Is-Router-To-Network, Clause 6.4.1), by the rule in
+`bacnet_network::router_learning` (#2831):
+
+- While no router is known for the recipient's network, every attempt goes
+  with DNET/DADR and the link's broadcast address (Clause 6.5.3), and the
+  server asks the query for that network: at once, then at most once per
+  hold, which starts at a minute and doubles to ten. A router is learned
+  when the same one router alone answers two of these queries a minute
+  apart, no answer possibly lost: one minute plus two query waits after the
+  first routed notification (66 s at the default timeout), the
+  notifications going by broadcast meanwhile. Another single router the
+  second time starts over; several, none or a possible loss teach nothing.
+- A known router carries each notification's first attempt, and its retries
+  go by local broadcast. A first attempt it leaves unanswered forgets
+  nothing: it starts a check, a Who-Is to the recipient through the router
+  and, only if nothing comes back through it, the query. The router changes
+  only after two checks a minute apart each find it silent and the same one
+  other router alone answering, with nothing carried back through it in
+  between: one minute plus five timeouts after the first unanswered attempt
+  was sent (its own timeout, then a Who-Is and a query wait in each check;
+  75 s at the default 3 s), the broadcast retries delivering meanwhile.
+- No answer to a notification, no request's source and no
+  I-Am-Router-To-Network the server did not ask for teaches a router; an
+  answer or an unconfirmed request (an I-Am among them) that the known
+  router carries from its network only keeps it.
+- The query is a network message, so it goes out under DISABLE_INITIATION;
+  a check's Who-Is does not, so no known router is replaced meanwhile. Each
+  wait is the notification timeout (`cov_retry_timeout_ms`), three seconds
+  at least. The server tracks up to 64 networks; when all are taken, a new
+  one takes the place of the one used least recently once that has gone an
+  hour without a notification, and otherwise stays on local broadcast with
+  nothing asked for it. The router announcements reach the learning as they
+  arrive, ahead of the Number controls' own work. On a link that doesn't
+  take the local Number controls the server hears no router answers, so it
+  asks nothing and learns no router.
+- On a node, the seated server and the session's routed source Audit
+  bindings each learn their routers this way, apart: two learners, each
+  asking its own queries, even for one network.
+
+A routed answer completes a request the server sent through a router only
+when it arrives from that router; any other counts in
+`BACnetServer::off_path_answer_drops()`. An answer to an attempt sent by
+local broadcast, every attempt while no router is known and every retry,
+may come through any station. Not covered: those broadcast attempts; a
+Device recipient bound from an I-Am, whose link source is its next hop
+(#2825); a station that is the only one to answer two of the server's
+queries a minute apart while no router is known, or while the known one
+carries nothing back; forwarded B/IP frames and B/IPv6 virtual addresses,
+whose link source is the sender's claim (#2837). The former
 public `ServerTsm` type and its unused transaction methods have been removed
 without a compatibility alias. `CovAckResult` remains available at its existing
 `bacnet_server::server` path. A refused confirmed request ends as
@@ -12386,7 +13424,8 @@ let server = BACnetServer::bip_builder()
 ```
 
 - **Which types.** A standard type the Device lists in
-  Protocol_Object_Types_Supported (`bacnet_objects::device::SUPPORTED_OBJECT_TYPES`)
+  Protocol_Object_Types_Supported (`bacnet_objects::device::supported_object_types`
+  of its claimed Protocol_Revision)
   other than Device and Network Port, which model the node itself, or a
   proprietary type from 128 to 1023. Anything else, and a second
   registration for the same type, is refused with `Error::InvalidConfig` when it
@@ -12531,8 +13570,8 @@ bit. A reset the application performs for its own reasons is reported with
 device with no invoke ID. Call it before restarting, and don't call it for a
 peer's accepted restart, which is recorded already.
 
-An endpoint session's server takes the same handler, on the builder given
-to `with_server` (#2617).
+A node's server takes the same handler, on the builder given to
+`NodeBuilder::server` (#2617).
 
 ### The DeviceCommunicationControl state
 
@@ -12647,6 +13686,150 @@ on the wire, refused with WRITE_ACCESS_DENIED as before.
   built without it keeps both properties read-only and leaves the path out
   of its flash; a Tags file holding a written half still loads, unapplied.
 
+### The claimed Protocol_Revision (#2846)
+
+A device claims one Protocol_Revision, and may hold nothing a later
+revision introduced. The claim is a setting on the Device identity, taken
+from the short ladder the stack supports in full:
+`bacnet_types::protocol_revision::ProtocolRevision::R22` (the default),
+`R23` and `R24`. `ProtocolRevision::new(n)` refuses any other number with
+`RevisionError::OutsideLadder`.
+
+```rust
+use bacnet_objects::DeviceIdentity;
+use bacnet_types::protocol_revision::ProtocolRevision;
+
+let identity = DeviceIdentity::new(1234, 42)?.with_protocol_revision(ProtocolRevision::R24);
+let mut db = identity.build_database()?; // claims 24, as its Device does
+```
+
+- **One setting.** The Device's Protocol_Revision, the lengths of
+  Protocol_Services_Supported and Protocol_Object_Types_Supported (49 bits;
+  63 bits at 22 and 23, 65 at 24), the server's served Device, the PICS and
+  CreateObject's "unsupported type" answer all follow it. The two bit
+  strings come from `ProtocolRevision::services_supported` and
+  `ProtocolRevision::object_types_supported`.
+- **Refused when added, not hidden.** `ObjectDatabase::add` refuses an
+  object type newer than the claim (Color and Color Temperature need 24)
+  and an object holding a property newer than it (a Lighting Output with a
+  trim set, either lighting output with a colour link, a Schedule with
+  Write_Every_Scheduled_Action TRUE: 24), with
+  `Error::Revision` naming the revision to claim.
+- **Properties are judged by identifier.**
+  `ProtocolRevision::introducing_property` is the one statement of when a
+  standard property arrived; a `PropertyMetadata` row carries no revision,
+  so a custom object has nothing to mark. Identifiers 0 to 507 are
+  135-2020's (22). 508 to 511 and 4194304 to 4194327 came with Addendum
+  135-2020cc, 4194328 to 4194337 with Addenda ca and bv: all 24. A standard
+  identifier past those belongs to a revision above the ladder, so the
+  function gives `None` and every claim refuses the row
+  (`RevisionError::Property` with `needs: None`). A proprietary property
+  (512 to 4194303) is the application's own and is not gated.
+- **One owner.** The database's claim is set only on purpose:
+  `identity.build_database()` gives it the identity's, and a database built
+  by hand is made with
+  `ObjectDatabase::with_protocol_revision(identity.protocol_revision())`
+  (`ObjectDatabase::new()` claims 22). No object moves it: a `DeviceObject`
+  built for another claim is refused with `RevisionError::Mismatch`, in any
+  order of adding. A server refuses to start when the database's claim
+  (`RevisionError::Database`), or the Protocol_Revision a Device type of
+  your own states, differs from the identity's.
+- **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
+  the claim of a database nothing serves. While a server or an endpoint
+  serves it (`ObjectDatabase::is_served`, until the stop or the drop) it
+  refuses with `RevisionError::Serving`, and the served Device takes
+  Protocol_Revision and both bit strings from the identity it started
+  with. The mark starts inside the start: a server's once no refusal is
+  left that would hand the database back, an endpoint's earlier, at the
+  start's preflight as it binds the database to the identity's Device. So
+  a task sharing an endpoint's database can see it served during a start
+  that then fails, which lets go of the mark (#2882). The database a
+  refused start hands back is not served, and one whose server or
+  endpoint has stopped is served no longer: both take a new claim.
+- **Channel.** The xy colour and colour command choices of a Channel's
+  value are revision 24's: below it a write of either to Present_Value is
+  refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
+  keeps its database at 24: lowering the claim is refused with
+  `RevisionError::ChannelValue`, which names the Channel, until it is
+  written another value. A Channel inside a wrapper is judged by the
+  value it serves through the wrapper.
+- **Schedule.** A Schedule serves Write_Every_Scheduled_Action (#2853) from
+  a claim of 24, FALSE unless set, and has no such property below it. Set
+  TRUE (`set_write_every_scheduled_action(true)`, or a write), it holds the
+  row at any claim, so a database below 24 refuses to add it and a claim
+  of 24 can't be lowered until it is FALSE again (`RevisionError::Property`
+  naming 24).
+- **Telling objects the claim.** `BACnetObject::tell_claim` gives an
+  object the claim (#2882); the default keeps nothing, and a Channel and a
+  Schedule keep it, since what they take or list depends on it. Only the
+  database calls it: it takes a `ClaimToken`, which nothing outside
+  bacnet-objects can make, so code that merely holds an object (through
+  `get_mut`, say) can't tell it a claim the database doesn't have. The
+  token seals out callers, not implementers: a wrapper handed it could pass
+  it on with another claim or to another object it holds, and the trait
+  trusts implementations with that. `BACnetObject::check_claim` asks an
+  object, changing nothing, whether it would take a claim; it refuses
+  exactly what `tell_claim` refuses. The database asks as an object is
+  added, judges it as it stands, and then tells it, and `check_addable`
+  asks the same, so it still gives every refusal `add` gives. In
+  `set_protocol_revision` it tells every object the new claim before
+  judging any of them, so a FALSE Schedule told 22 drops its row and fits;
+  on a refusal it tells every object the old claim again (an object that
+  refuses its old claim back, which only one going back on its answers
+  can, is logged and keeps the new one). An object taken out of a database
+  keeps that database's claim, and another database judges it by that: a
+  Schedule from a database claiming 24 lists the property, so one claiming
+  22 refuses it. Lower the first database's claim before taking it out, or,
+  where that database can't change its claim (it holds a Device built for
+  the higher one, or is being served), build the object again. A
+  wrapper of your own forwards `check_claim` and `tell_claim`, with the
+  token it is handed, to the object inside, as it forwards
+  `property_metadata`. The database can't reach past one that doesn't, so
+  the object inside keeps the claim it had when wrapped (a Schedule added
+  at 24 and wrapped then keeps the database at 24).
+- **The adapter hook.** What a `with_object_adapter` callback leaves in a
+  slot is held to the claim as an added object is, then told the claim.
+  Check first, inside the callback, with
+  `database::check_claim(db_claim, &wrapper)`, which judges exactly what
+  the hook judges (rows, the object's own `check_claim`, a Channel's colour
+  value, a bare Device's claim), and the swap never happens. An object the hook itself
+  refuses does not stay (the hook can't put back what the callback
+  replaced): it is taken out quietly and returned in
+  `AdapterRefused::object`. A refusal moves the indexes, the Object_List
+  and Database_Revision, and has Pulse Converter references to the absent
+  object judged again. It does not retire the object: a Load Control ends
+  no request and saves nothing as ended, a Schedule or Staging object keeps
+  its slots and no NULL is queued for their targets. So there are two right
+  things to do with the refused object. Put the original back: unwrap it
+  and `add` it, and the device is as it was. Or, when the wrapper can't
+  give it back, retire it: `db.retire_refused(refused)` ends it as `remove`
+  ends an object (the NULLs it owes queued, a Load Control's request ended
+  and saved, its application told to stop). Dropping it does neither and
+  leaves what it commanded in place for good, which is why
+  `AdapterRefused` does not convert into `Error`: write
+  `.map_err(|refused| db.retire_refused(refused).0)?` where a bare `?`
+  stood. That guard holds only where the function's error type has no
+  `From` for it: `AdapterRefused` is a `core::error::Error` and
+  `Send + Sync`, so a bare `?` into a boxed error or an `anyhow::Error`
+  compiles and drops the object (#2882). While a server or an endpoint serves the database, the slot of
+  its Device is closed: the call is refused before the callback
+  (`Error::State`, `Lifecycle::AlreadyStarted`); adapt the Device before
+  the start.
+- **CreateObject.** A constructor's object with rows newer than the claim
+  is not created. When the request gives one of those properties an
+  initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
+  such value in the request (Clause 15.3.1.3); when it names none, OBJECT /
+  DYNAMIC_CREATION_NOT_SUPPORTED with element zero.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
+  (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
+  refuses with `RevisionError::SecureConnectPort` until the SC Network Port
+  has the properties revision 24 asks for (#2852). The same holds for a
+  device on the application port of a `BACnetRouter` with a BACnet/SC port
+  (`TransportPort::attached_data_links`), and
+  `PicsConfig::check_claim(revision)` makes the check for a PICS generated
+  without a running server. A device on another link that only declares a
+  BACnet/SC port in its identity is not caught.
+
 ### The Device's storage (#2730)
 
 The Device keeps what a peer writes to it in the storage it is built with:
@@ -12671,9 +13854,8 @@ A Device gets its storage in one of these ways:
   `bip_builder()` and `sc_builder()` (`ServerConfig::device_storage_path`).
   It has no Tags row, so a peer's Tags write is refused with
   UNKNOWN_PROPERTY either way;
-- the one an endpoint session builds: `EndpointSession::with_device_storage_path`,
-  or `device_storage_path` on the B/IP, SC and MS/TP endpoint builders. The
-  session's server builder takes no path of its own, and a peer writes only
+- the one a node builds: `NodeBuilder::device_storage_path`. The
+  node's server builder takes no path of its own, and a peer writes only
   through a server whose policy lets it: the read-only server lets none;
 - in Python, the `device_storage_path` keyword of `BACnetServer`,
   `BipEndpoint`, `ScEndpoint` and `MstpEndpoint`;
@@ -12686,8 +13868,8 @@ the session or the Python constructor is given it, so a later change of
 directory doesn't move the saves. A path is refused where nothing builds a
 Device a server serves from it: beside a `database` the builder or session
 was given (that Device brings its own storage), in the `ServerConfig`
-passed to `BACnetServer::start`, on a `SessionRole::ClientOnly` session,
-which runs no server, and by an endpoint builder's `build_transport`. An
+passed to `BACnetServer::start`, and beside `silent_client()`, a node that
+runs no server. An
 empty path fails the build (in Python, the constructor raises
 `BacnetError`, as an object's `storage_path` does).
 
@@ -12696,8 +13878,10 @@ The file is a `FileTagsPersistence` (`RBNTAG01` to `RBNTAG03`; see
 
 - A missing file, or missing directories, starts the Device with nothing
   kept; the first save creates them.
-- Each save writes `<path>.tmp`, synchronizes it and renames it over the
-  file, so a failed save leaves the previous file whole.
+- Each save writes a hidden temporary file beside it (`.<name>.<pid>.<n>.tmp`,
+  created new, never through a link), synchronizes it and renames it over the
+  file (`bacnet_types::durable::publish`), so a failed save leaves the
+  previous file whole and no temporary file.
 - A file that can't be read, is damaged, was saved for another Device or by
   a newer release fails the build (in Python, `start()` raises
   `BacnetError` before it takes the registrations), with an error that
@@ -13030,17 +14214,20 @@ fixes them, and the warning logged with each skip gives the finer reason:
   the observed one expired, and a look for the device found none. Before
   skipping such a recipient the server looks for its device as it does for a
   Command's remote write (#1368): one Who-Is limited to its instance, at most
-  one a minute per device, none under DCC, and the notification waits up to
-  `cov_retry_timeout_ms` (a minute at most) from that Who-Is for the I-Am.
+  one a minute per device, none under DCC, and the notification waits
+  `cov_retry_timeout_ms` (a minute at most) from that Who-Is for the
+  answers, which are counted when the wait ends ([Device bindings the server
+  finds](#device-bindings-the-server-finds), #2825).
   It waits at the head of its lane, the device's later notifications behind
   it in commit order, so the transition's other recipients aren't held up
   and each device waits on its own (#2537); the change that made it holds
-  its COV fanout until the I-Am or the APDU timeout, as above. A device that
-  answers gets them, each counting as any other send does, DCC checked again
-  after the wait. When one stays silent, every notification waiting for it
-  counts here once; one that can't be looked for within the minute after a
-  fruitless Who-Is counts here at once. Observing the device's I-Am again,
-  or configuring a binding, clears it. A confirmed notification whose
+  its COV fanout until the wait ends, as above. A device one station
+  answered for gets them, each counting as any other send does, DCC checked
+  again after the wait. When none answers, or two or more stations do, every
+  notification waiting for it counts here once; one that can't be looked
+  for within the minute after a fruitless Who-Is counts here at once. An
+  answer to a later Who-Is of the server's, or configuring a binding, clears
+  it. A confirmed notification whose
   observed binding expires before a retry ends there, its invoke ID freed,
   and counts here, not in `confirmed_unanswered` (#1371); one whose binding
   lapsed while it waited for its invoke ID is looked for first (#2569).
@@ -13083,7 +14270,27 @@ fixes them, and the warning logged with each skip gives the finer reason:
 
 `bacnet-ops` (#2065) is the UI-free operations core the `bacnet` CLI, its
 terminal UI and its MCP server share: no terminal or MCP dependency, just a
-`BACnetClient` and plain data. Its modules cover the target grammar
+`BACnetClient` and plain data.
+
+`bacnet-ops-core` (#2995) holds the modules of `bacnet-ops` that do no I/O:
+`decode`, `format`, `label`, `parse`, `quoted`, and of `write` the command
+`Priority` and the analysis of what a write does. `bacnet-ops`
+re-exports them at the same paths. `bacnet-ops-core` has no client,
+transport or Tokio in its graph, reads no clock, and builds for
+`wasm32-unknown-unknown`, so a browser or an edge worker can decode frames
+and format and parse values with it alone; it needs `std`. Its own errors
+are `error::ParseError` (what `Priority::new` and `"8".parse::<Priority>()`
+return; `OpsError` takes one with `?` as its `Parse`) and
+`error::PagingFault`. `format::is_binary`, `format::is_multistate` and
+`format::unit_symbol` say which object types have named states and how a
+unit is abbreviated, for a front end that lays out its own columns.
+`format::json` writes JSON that is safe to print to a terminal:
+serde_json's layout, with DEL, the C1 controls and the invisible format
+characters written as `\uXXXX` (`json::pretty`, `json::compact`, or
+`json::write` to a writer); the CLI and `Inventory::to_json` use it.
+
+The modules of `bacnet-ops`, its own and the re-exported ones, cover the
+target grammar
 (`target`), object, property and value parsing (`parse`), display text
 (`format`, `label`; `format::alarms` renders alarm and event summaries),
 request limits (`limits`: the global rate cap, the one request per device
@@ -13102,6 +14309,20 @@ over B/IP without naming a transport type (`.interface(ip)`, `.port(..)`,
 `OpsError`. For SC, `tls` is `bacnet_ops::ScNodeTlsConfig::from_pem_files(ca,
 cert, key)?`, whose refusal is `OpsError::Tls(ScTlsConfigError)` (see
 [SC TLS material from PEM](#sc-tls-material-from-pem)).
+`Client::sc_link()` (#2871) reports a BACnet/SC client's hub connection as
+`sc_report::ScLinkReport`: connected or not, the hub in use, the
+key-exchange policy and, in `tls`, an `ScTlsReport` of what the handshake
+negotiated; `None` on any other transport. `sc_report` is the one
+presentation the CLI, the TUI, the MCP server and the Python wheel print and
+serialize: `ScTlsReport::of(&ScTlsSession)` with `summary()`,
+`handshake_text()`, `policy_text()`, `leaf_text()` and `lines()`,
+`peer_sessions(..)` for a hub's or a direct listener's list of
+`ScPeerSessionReport`, `policy_note(policy)`,
+`ScKeyExchangeFailureReport::of(failure)` and `key_exchange_hint(failure)`,
+whose text never offers a lower policy. Every name is the transport's own.
+`bacnet_ops` re-exports `ScKeyExchangePolicy`, `ScKeyExchangeGroup`,
+`ScKeyExchangeKind`, `ScKeyExchangeFailure`, `ScKeyExchangePolicyParseError`
+and `ScTlsSession`.
 `Client::over(low)` wraps a `BACnetClient<T>` already built, and
 `Client::new(client, limits)` an `Arc<BACnetClient<T>>` and an
 `Arc<RequestLimits>` (`RequestLimits::new(per_second)`, 0 for no cap); a
@@ -13149,13 +14370,54 @@ forwards its answer here, as a peer or by foreign-device registration.
 (`192.168.1.10`, `2:0x05`, `5:0xFF:one-station` or a `DeviceAddress`) it is pinned there (an
 address on the client's own network, once `BACnetClient::network_number`
 knows it, is the local station), from an instance (`1234`, or `2:1234` on
-one network) it follows the one address claiming it (none: one Who-Is for
-it, waiting `with_resolve_wait`'s time, to the network the target names
-or, for a bare instance, to the client's `ResolveScope`, this network alone
-unless `with_resolve_scope` or the builders' `.resolve_scope(..)` widen it,
-a miss failing as `OpsError::UnknownDevice` that says where it asked; two or
-more, then or after the wait: `OpsError::Ambiguous`), and from a discovery
-result it is pinned and knows the instance. The handle's async reads are
+one network) it follows the instance from where a device confirmed it to the
+client's own question (#2824). Unless a row registered by hand claims it
+(`add_device`, `add_routed_device`: the application's own word, trusted
+without a question), one Who-Is for the
+instance goes first, to the network the target names or, for a bare
+instance, to the client's `ResolveScope`, this network alone unless
+`with_resolve_scope` or the builders' `.resolve_scope(..)` widen it, so the
+device itself, on the network but quiet, claims it too: its answers are
+given half a second on this network and `with_resolve_wait`'s time (3 s by
+default) where the Who-Is goes beyond it or a claim is routed, as a device
+behind a router answers later, or with no claim at all that time for a
+first one (a miss fails as `OpsError::UnknownDevice` that says where it
+asked). Resolutions of one instance run one at a time and share the Who-Is
+once its settle time is over; one cancelled before that leaves the next its
+own, and a Who-Is the link can't send asks no claim.
+Each claim is then asked which device answers there, all at once, by one
+read of its Device object by the wildcard instance (of the instance's own
+Device object for a device that refuses that). The handle goes to the one
+address that confirms it while no other is left open by an unclear answer;
+one claim that doesn't fails as `OpsError::NotConfirmed { instance, at,
+candidate, answer, placing }`, `answer` what it did, and several, or two
+left open, as `OpsError::Ambiguous`. A handle placed on a lone claim is so
+only provisionally for the resolve wait: another address claiming the
+instance in that time clears its confirmation, so the next handle made for
+it, or write through it, is placed again (both answering: ambiguous). More
+claims needing a question than `MAX_ASKED` are ambiguous unasked, unless a
+single row registered by hand is among them. With the discovery table full
+once the Who-Is settles (4,096 addresses; `BACnetClient::device_table_full`)
+it fails as `OpsError::TableFull`, asking nothing, as the device's own
+answer may have been dropped. A placement costs about half a second on this
+network (about 3 s for a routed target) and a read a claim, about the
+resolve wait when nothing claims the instance, and the client's timeout and
+retries (about 24 s at the default timers) for a claim that doesn't answer.
+A device's answer is remembered for its address and spares its read the
+next time, nothing more: once the last handle following the instance is
+dropped, the next is placed again, Who-Is included. An I-Am, even one
+answering the client's own Who-Is, confirms nothing. While handles follow
+the instance already, a new one joins them as their next read would,
+sending nothing while their address holds it; placed elsewhere, it fails as
+`OpsError::NotConfirmed` naming their place, with the address that
+confirmed it as `candidate`, as a new handle never moves them: read through
+them (a read moves them, asking first) or drop them. From a discovery
+result it is pinned and knows the instance. A front end that holds a
+low-level client places an instance the same way with
+`bacnet_ops::device::place_instance` (the CLI, the TUI's command bar and
+the desk's revert of an old ledger entry do), each claim passing the
+caller's `Gate` before any is asked (MCP's policy), the first refused
+returned as `Withheld` with nothing asked. The handle's async reads are
 `read` (one property, as a `Value`), `read_many` (a bulk read, as
 `Readings`), `read_object` (an object's properties, all or a list),
 `list_objects`, `describe_device`, `read_trend` (trend, event and audit log
@@ -13202,14 +14464,29 @@ after it finds no route to a routed address, once a Who-Is for the
 instance addressed to the station, then one to its network, drew no
 answer as the instance (one sends the read there again). A later write
 goes where a read moved the handle. A handle made later for the instance
-joins the place the others reach it at, whatever the table says, and a
-watch hub moves the handles only when its own move asked their address
-and found another device there (#2795). What this leaves: a read moves a following handle once its old address
-misses one identity question (about 24 s at the default timers; about 3
-to 6 s for a routed address with no row) while another address names the
-instance, and later writes go to the new place. A routed device's path
-through its router is #2823, and a new handle's first resolution of an
-instance is #2824. A
+joins the place the others reach it at, whatever the table says elsewhere,
+and a watch hub moves the handles only when its own move asked their
+address and found another device there (#2795). What this leaves: a read
+moves a following handle once its old address misses one identity question
+(about 24 s at the default timers; about 3 to 6 s for a routed address with
+no row) while another address names the instance, and later writes go to
+the new place. A routed device's path through its router is #2823. Nothing
+in BACnet/IP is authenticated, so a station answering the client's question
+as the instance at its own address, while the device itself hasn't claimed
+it by the time the claims are asked, can't be told from the device having
+moved there, and is placed (#2824). That class takes in a device absent or
+silent to the Who-Is; one slower to answer it than the settle time, and
+than the resolve wait after a lone claim's placement; one beyond the
+Who-Is's reach (a bare instance asks the resolve scope, this network alone
+by default: name its network, or widen the scope); a clone that sends no
+Who-Is (`with_resolve_wait(None)`), whose placements ask the claims as they
+stand; a forwarded frame that removes a device's claim and the answer
+remembered for it (#2837); a B/IPv6 virtual address (a claim like any
+other); and a routed station at first sight, reached through whichever
+station announced it (#2830). A row registered by hand is taken as the
+application's word, without a Who-Is or a question. With the device
+claiming the instance too and answering its question, the caller gets
+`OpsError::Ambiguous`. A
 clone that sends no Who-Is
 (`with_resolve_wait(None)`) goes by the I-Am times instead: its own address
 announced `QUIET` before the other's. A duplicate claim is no move. A pinned
@@ -13760,7 +15037,7 @@ row constants.
 | `watch::Point { device: u32, .. }`, `Copy` | `watch::Point { device: DeviceAddress, .. }`, `Clone`, from `Device::point`; entries, schedulers and subscription targets key on the address, never an instance lookup |
 | `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Target, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
 | a following handle's points pinned at its address, given up with `Why::Moved` | following its instance: `Update::{at, instance, moved}`, `Snapshot::moved`, `Lease::at` |
-| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); a routed device's path is #2823, a new handle's first resolution #2824 (#2795) |
+| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); a routed device's path is #2823; a new handle is placed only where a device answered as its instance (#2795, #2824) |
 | `watch::{Hub, Lease, Changes, Snapshot, Samples, Sample, WatchOptions, Reads, Backoff, Fallback, MissingDevice, Lifetime, HubStats, renewal_margin, first, POINT_PROPERTIES, MISSING, MIN_POLL, POLL_FLOOR, MAX_ROWS, MAX_SAMPLES}` | the same names under `watch::hub` |
 | `watch::{State, Source}` (the snapshot's) | `watch::hub::{Phase, Source}`; `watch::State` is the update's one state with its reason |
 | a point whose instance two addresses claim failing its start as ambiguous | two points, one an address |
@@ -14437,7 +15714,7 @@ let tls_config = bacnet_transport::sc_tls::ScNodeTlsConfig::from_pem_files(
     "site-ca.pem", "node.pem", "node.key",
 )?;
 // Use a persistent nonzero client_uuid, distinct from hub_uuid and every other peer.
-let mut client = BACnetClient::sc_builder()
+let client = BACnetClient::sc_builder()
     .hub_url(&format!("wss://127.0.0.1:{}", hub_addr.port()))
     .tls_config(tls_config)
     .vmac([0, 1, 2, 3, 4, 5])
@@ -14484,8 +15761,9 @@ let serial = TokioSerialPort::open(&SerialConfig {
     baud_rate: 76800,
 })?;
 
-// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high
-let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true)?;
+// Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at the
+// port's 76800 baud (unchecked until #2989)
+let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, 76800)?;
 let config = MstpConfig {
     this_station: 1,
     baud_rate: 76800, // the port's, which the MS/TP timers follow
@@ -14517,10 +15795,27 @@ BBMD's two writable rows (see below), and derives its readonly MAC from
 configured IP/UDP. Reconstruct it to change configuration. It has no inert
 Command or obsolete port62 projection. Link_Speed is
 required, as Table 12-71 classes it, and zero means unknown (#2174). The former raw `new` constructor and configuration
-setters are removed. `new_non_bip` takes explicit Ethernet/VIRTUAL number, MAC and
-capacity and exposes common application rows only; it does not claim a complete
-SC or Ethernet profile. Both `DeviceIdentity` database builders use these same
-constructors with declared1476 port capacity independent of Device/role limits.
+setters are removed. `new_non_bip` takes an explicit Ethernet or VIRTUAL type
+(VIRTUAL is a virtual network's, which the stack gives its loopback ports),
+number, MAC and capacity and exposes common application rows only; it does not
+claim a complete Ethernet profile. `new_sc` builds a BACnet/SC port from its
+VMAC with the same rows: its Network_Type is `SC_PROPRIETARY_NETWORK_TYPE` (64)
+while the database claims a revision below 24 and SECURE_CONNECT from 24
+(#2852). An identity declares an SC port with `NetworkPortEntry::sc`, or by
+hand with type 64 or SECURE_CONNECT and a six-octet VMAC. When a server or an
+endpoint session starts on a BACnet/SC link, and in a node's build over a
+BACnet/SC link and the SC server builder before they dial, every SC port the identity declares must carry the
+link's configured VMAC (`check_sc_link_ports`), and an identity entry
+declared VIRTUAL with a six-octet MAC is refused, naming it. The check is made
+before the link starts; the server an endpoint session seats on its running
+link does not repeat it. A device on a router's application port beside a
+BACnet/SC router port gets only that second refusal: the application port
+does not give the router ports' VMACs, and a router may have several BACnet/SC
+ports with different ones. A transport wrapper given to
+`NodeBuilder::map_transport` must forward `data_link()` for the start check to
+apply to it. The ports of a database given to the server or session are not
+checked. Both `DeviceIdentity` database builders use these same
+constructors with a declared port capacity of 1476 octets, independent of Device/role limits.
 Live transport association, post-bind synchronization and activation are separate.
 
 `NetworkPortObject::new_bip6(instance, name, Bip6PortConfig)` is the IPV6
@@ -14547,7 +15842,7 @@ A transport reports its registration capability through `TransportPort::bip_port
 - **BBMD** adds BBMD_Broadcast_Distribution_Table and BBMD_Foreign_Device_Table (BACnetLISTs of `BACnetBDTEntry` and `BACnetFDTEntry`) and BBMD_Accept_FD_Registrations. The object holds the transport's own BBMD state through the `bacnet_types::bip_port::BbmdTables` view and reads it on every property read, so a BDT change, a new or expired registration, or a policy change made through `BipTransport::bbmd_state()` shows on the next read. FDT entries carry each registrant's time to live and the seconds it has left, grace period included; an entry past its time no longer appears even before the purge task removes it. The BDT includes the BBMD's own row.
 - **NORMAL** has none of them: reading one answers UNKNOWN_PROPERTY.
 
-In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, `BipEndpointBuilder::reinitialize`), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client and endpoint builders' `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client and endpoint builders' `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint sessions publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
+In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, on a server builder or the one a node is given), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client and endpoint builders' `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client and endpoint builders' `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint sessions publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
 
 ### Registered B/IPv6 Network Port
 
@@ -14610,9 +15905,9 @@ port stays registered until the last of them ends: a start that fails, or a stop
 leaves the port free for the next owner, which binds the UDP port the port last
 published.
 
-The shared endpoint registers a B/IPv6 port the same way (#1940). It has no B/IPv6
-builder, as the full server has none: compose `EndpointSession::new` over a
-`Bip6Transport`, then `device(identity)` and `with_registered_network_port(oid)`.
+The shared endpoint registers a B/IPv6 port the same way (#1940): build a
+node over a `Bip6Link` (the `bacnet-transport/ipv6` feature) with
+`device(identity)` and `registered_network_port(oid)`.
 `DeviceIdentity::with_bip6_port` (or `NetworkPortEntry::bip6`) declares the IPV6
 port, with a zero VMAC as a placeholder. Before reserving the port, startup checks
 the identity entry's address, UDP port and network number against the database's
@@ -14622,16 +15917,17 @@ port and the VMAC the transport uses into both. Stop releases the port.
 
 ```rust
 use std::net::Ipv6Addr;
-use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionConfig, SessionRole};
-use bacnet_transport::bip6::Bip6Transport;
+use bacnet_endpoint::link::Bip6Link;
+use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};
 use bacnet_types::{enums::ObjectType, primitives::ObjectIdentifier};
 
 let identity = DeviceIdentity::new(1234, 42)?.with_bip6_port(1, 6, Ipv6Addr::LOCALHOST, 0)?;
-let transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(identity.instance()));
-let mut session = EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())?
+let mut session = Node::builder(Bip6Link::new(Ipv6Addr::LOCALHOST, 0))
     .device(identity)
-    .with_registered_network_port(ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1)?);
-session.start().await?;
+    .server(read_only_server())
+    .registered_network_port(ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1)?)
+    .start()
+    .await?;
 ```
 
 The BBMD state lock is a synchronous `std::sync::Mutex` (it was a Tokio mutex before #939): the transport and the Network Port view hold it only for short, synchronous critical sections, so the object can read it under the database read lock without awaiting. Lock order stays ObjectDatabase, then the BBMD state; the transport never takes the database.
@@ -14640,13 +15936,15 @@ The BBMD state lock is a synchronous `std::sync::Mutex` (it was a Tokio mutex be
 
 Three owners consume the two local nonrouter controls automatically, one per transport: the full server, the shared endpoint and the standalone client. The full server and the standalone client cover B/IP in NORMAL, BBMD and configured foreign-device modes, B/IPv6 in normal and configured foreign-device modes, BACnet/SC, MS/TP and Linux Ethernet. The shared endpoint covers the three B/IP modes, BACnet/SC and MS/TP; there is no B/IPv6 or Ethernet endpoint builder. Every built-in data link transport opts in through `TransportPort::supports_local_nonrouter_number_controls`, and each owner keys only on that capability, with no per-transport branch. Only the in-process `LoopbackTransport`, which attaches an application to a router port, keeps the false default. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
 
-A valid local-broadcast announcement with flag zero updates an unknown/learned owner to `LEARNED`. Flag one sets `LEARNED_CONFIGURED` and takes precedence over all subsequent flag-zero announcements. Further flag-one announcements may replace that learned value, including conflicts; an equal value still upgrades its quality. Both learned qualities transmit flag zero in their own responses. Selected-object `Network_Number` and `Network_Number_Quality` reads use the same database-owned state. Configuration remains immutable, so a new registration resets the pair from configured provenance; a new unregistered runtime starts unknown. There is no persistence of learned state across constructing a new runtime. After stop, the object retains the last observed pair until reconstruction or a new registration.
+An owner without a configured number takes one by one rule, the same for the full server, the shared endpoint and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on an endpoint or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it. The precedence below applies to the number that rule lets through.
+
+An answer the rule lets through with flag zero updates an unknown/learned owner to `LEARNED`. Flag one sets `LEARNED_CONFIGURED` and takes precedence over all subsequent flag-zero answers. Further flag-one answers may replace that learned value, including conflicts; an announcement of the number already held that nobody asked for changes nothing, its quality included: the quality too changes only by the answers to a question. Both learned qualities transmit flag zero in their own responses. Selected-object `Network_Number` and `Network_Number_Quality` reads use the same database-owned state. Configuration remains immutable, so a new registration resets the pair from configured provenance; a new unregistered runtime starts unknown. There is no persistence of learned state across constructing a new runtime. After stop, the object retains the last observed pair until reconstruction or a new registration.
 
 Routed controls, malformed payloads and unicast Network-Number-Is are ignored. A BBMD Forwarded-NPDU is a logical broadcast even when its UDP hop is unicast and remains eligible. Ignoring number zero, 65535 and flags outside zero/one is this implementation's validation policy, rather than an additional quoted Standard mandate. Conflicting announcements against a locally configured number produce a debug diagnostic without changing configuration.
 
 The full server publishes the number its owner holds on `NetworkLayer::local_network_number` (a `bacnet_network::network_number::LocalNetworkNumber` handle), where event routing, writes in other devices and Audit delivery read it without the database lock (#1298, #1358). With a registered Network Port the port stays the one authority: startup copies the port's number there once the bind is published, and the worker copies the port's state after each control under the same database write lock that changed it, so the handle never holds a number the port does not. Without a registered port, the handle holds the number the worker learned. A later announcement that replaces the number takes effect for the next notification or write sent. Nothing withdraws a known number, since no announcement can, so it stays until a new runtime starts again from the configured number or unknown. The standalone client publishes its learned number on its own layer the same way, where its routed requests and network broadcasts read it (#1358); neither exposes its layer. Every sender that reads the number sends a destination naming it as local traffic, with no DNET, and keys a confirmed request to the MAC it went to, since the answer comes from there with no SNET. `NetworkLayer`'s own send methods frame the destination they are given and never rewrite it, so answers to a request, and COV notifications to a subscriber, keep the route the request arrived by. The shared endpoint session's owner publishes on its own layer in the same way, a registered port's number from startup, and the endpoint's requester and source Audit routes read it (#1403); its answers also keep their route.
 
-Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They learn and reply using the same validation and precedence rules, without a Device object, registered Network Port, configured-number setter or persistence. Unlike the other two owners, a standalone client asks (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They add no Python foreign-device API, configured-client authority or physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No configured client number, new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
+Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They reply using the same validation and precedence rules, without a Device object, registered Network Port, configured-number setter or persistence, and learn only from the answers to their own question, when every answer in the window after it names one number, and for a network they reach through a router only once no router on the link answers that it routes there; a Network-Number-Is they did not ask for that names another number is a paced cue to ask, not a number (#2826; the client's Discovery section has the rule). The full server and the shared endpoint learn by the same rule through the same owner (#2839). Unlike the other two owners, a standalone client also asks unprompted (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They add no Python foreign-device API, configured-client authority or physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No configured client number, new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
 
 The pre-1.0 Rust helper moved directly from `bacnet_objects::network_port::NetworkNumber` to `bacnet_types::network_number::NetworkNumber`, with no compatibility alias. Its default is UNKNOWN; `configured(number)` returns `None` for reserved 65535. Pure observation reports configured conflicts to the caller for logging. Shared nonrouter packet parsing and reply encoding live in `bacnet_network::network_number`, with the bounds of the wait before an answer (`ANSWER_DELAY_MIN`, `ANSWER_DELAY_MAX`); `NumberControl::WhatIs` says whether the question came as a broadcast. Registered database authority remains in the server/object adapter.
 
@@ -14654,7 +15952,7 @@ Transport wrappers must delegate `TransportPort::supports_local_nonrouter_number
 
 SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization remains separate (#518). A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
 
-B/IP BBMD and configured foreign modes start UNKNOWN unless a Network Port is registered for them, which then supplies configured authority as in NORMAL mode. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. Shared-endpoint Number wire tests cover BBMD ServerOnly admission and Original-Broadcast replies, foreign ClientOnly forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and Both requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled endpoint tests separately prove held-send cancellation and resumed stop. Broader shared-endpoint BBMD/foreign behavior remains experimental; only a registered Network Port adds configured authority in these modes.
+B/IP BBMD and configured foreign modes start UNKNOWN unless a Network Port is registered for them, which then supplies configured authority as in NORMAL mode. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. Shared-endpoint Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled endpoint tests separately prove held-send cancellation and resumed stop. Broader shared-endpoint BBMD/foreign behavior remains experimental; only a registered Network Port adds configured authority in these modes.
 
 B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (#1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In the Rust configured foreign-device mode, an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. There is no new IPv6 endpoint builder, number setter or Python foreign-device API.
 
@@ -14675,8 +15973,8 @@ Tests cover actual inbound BVLL controls through both B/IP owners and outgoing N
 
 A configured object becomes the receiving port only through explicit selection:
 `ServerConfig.registered_network_port = Some(oid)`, the server builder's
-`.registered_network_port(oid)`, or the B/IP endpoint builder's method of the same
-name (`EndpointSession::with_registered_network_port` for direct composition).
+`.registered_network_port(oid)`, or `NodeBuilder::registered_network_port` on a
+node over a B/IP or B/IPv6 link.
 The selected built-in IPV4 object must already exist with instance 1–255,
 matching concrete unicast interface and configured UDP port. Port zero is valid
 before bind. A NORMAL, foreign-device or BBMD transport may register; a
@@ -14710,7 +16008,7 @@ multicast, DHCP and full Network Port conformance remain outside this profile.
 A B/IPv6 port registers under the same contract; see
 [Registered B/IPv6 Network Port](#registered-bipv6-network-port).
 
-`EndpointSession::bip_local_address()` returns the active post-bind announced
+`Node::bip_local_address()` returns the active post-bind announced
 address, including the actual ephemeral UDP port, for registered and unregistered
 B/IP sessions. It is absent before publication, during/after shutdown and for
 other links. This is a logical announced address, not physical NIC provenance.
@@ -14720,52 +16018,79 @@ reported by endpoint stop rather than discarded.
 ## bacnet-endpoint
 
 `bacnet-endpoint` composes client and server roles for one BACnet device under
-one transport owner. One `EndpointSession` owns the transport, ingress, and
-shared outbound coordinator. Use its builders when both roles need that shared
-lifecycle. Standalone `BACnetClient` and `BACnetServer` remain public APIs with
-their own service and data-link capabilities; they are not deprecated. A
-session with a server role runs the full `BACnetServer`, read-only unless
-given a builder (see [Full server on an endpoint](#full-server-on-an-endpoint)).
+one transport owner. One `Node` owns the transport, ingress, and shared
+outbound coordinator. Use it when both roles need that shared lifecycle.
+Standalone `BACnetClient` and `BACnetServer` remain public APIs with their
+own service and data-link capabilities; they are not deprecated. A node with
+a Device runs the full `BACnetServer`, with the policies of the builder it is
+given (see [Full server on an endpoint](#full-server-on-an-endpoint)).
 
-`EndpointSession`'s transport type defaults to `AnyTransport` (#2043), so
-`EndpointSession` alone names a session over any built-in transport. The
-builders return the concrete form, such as `EndpointSession<BipTransport>`.
+`Node`'s transport type defaults to `AnyTransport` (#2043), so `Node` alone
+names a node over any built-in transport. A node built over a link spec has
+that link's concrete transport, such as `Node<BipTransport>`.
 
 ### Builders
 
+`Node::builder(link)` (#2617) is the one way to make a node. `link` is a link
+spec from `bacnet_endpoint::link` (`bacnet_transport::link`): `BipLink`,
+`Bip6Link` (`bacnet-transport/ipv6`), `MstpLink`, `ScSocketLink` over a
+socket the caller dialed, `ScHubLink` (`sc-tls`), whose build dials, or
+`Prebuilt` for a transport the caller built. The builder is told once what
+the node is: `device(identity)` for a node that serves its Device and asks,
+or `silent_client()` for one that only asks. Its build refuses a builder
+given neither or both, and a Device setting (`database`, `server`, a
+registered Network Port, a storage path, a source Audit Reporter) beside
+`silent_client()`.
+
+A node with a Device given no `server(..)` runs the standalone server's
+default, which accepts writes and time synchronization from any peer.
+Pass `server(read_only_server())` beside `device(identity)`, as below, for a
+node closed to writes (what an endpoint session with a server role ran
+before #2617), or a server builder whose policy decides them.
+
 ```rust
 use std::net::Ipv4Addr;
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::{Node, read_only_server};
 
-// One device, both roles, B/IP.
+// One device that serves and asks, B/IP.
 let identity = DeviceIdentity::new(1001, 42)?
     .with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)?;
 let db = identity.build_database()?;
-let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-    .role(SessionRole::Both)
+let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
     .database(db)
     .device(identity)
-    .build_session()?;
+    .server(read_only_server())
+    .build()
+    .await?;
 session.start().await?;
 session.broadcast_i_am().await?;
 session.stop().await?;
 # Ok::<(), bacnet_types::error::Error>(())
 ```
 
-`ScEndpointBuilder` composes SC (`build_loopback_session` for unit
-validation; `build_hub_session` over a caller-dialed `TlsWebSocket`,
-`sc-tls` only, proven against the local constrained-TLS hub).
-`connect_hub_session(ScHubDialer::new(url, tls))` (`sc-tls`) dials the hub
-itself through the dialer `BACnetClient::sc_builder()` uses, so with
-`reconnect(...)` and `ScHubDialer::failover_url` the session redials a lost
+`NodeBuilder::start()` is `build()` and then the node's `start()`. Use the
+two steps to keep the unstarted node: to subscribe to a BACnet/SC link's
+events before the first connection, or to keep the database through a start
+refused before the link starts.
+
+`NodeBuilder::max_apdu_length(n)` sets the largest APDU a silent client
+accepts (default 480); the build refuses one below 50, and refuses it
+beside `device(identity)`, whose `DeviceIdentity::with_max_apdu` sets that
+node's.
+
+`ScSocketLink` composes SC over a caller-dialed socket (a
+`LoopbackWebSocket` for unit validation; a `TlsWebSocket`, `sc-tls` only,
+proven against the local constrained-TLS hub). `ScHubLink::new(ScHubDialer::new(url, tls), vmac, uuid)`
+(`sc-tls`) dials the hub at build through the dialer `BACnetClient::sc_builder()` uses,
+so with `reconnect(...)` and `ScHubDialer::failover_url` the node redials a lost
 hub and moves between the primary and failover hubs as a client does (#1946).
-Every SC session's `sc_link()` hands out the transport's `ScLinkMonitor`:
+Every SC node's `link().sc` holds the transport's `ScLinkMonitor`:
 `connection_events()` (subscribe before `start()` to see the first
 connection) and `connection_status()`, the same stream and snapshot as
 `ScTransport::connection_events` and `connection_status`.
-`MstpEndpointBuilder` composes one serial owner (simulator evidence only —
+`MstpLink` composes one serial owner (simulator evidence only —
 no bench or on-wire conformance; timing is RB-26). It runs standard frames
 and a 480-octet APDU bound by default; `extended_frames(true)` turns on
 extended frames and resolves the requested identity ceiling against 1476.
@@ -14773,14 +16098,13 @@ With standard frames the default identity resolves to 480 before Device generati
 The port declares its own echo, as for a transport built by hand
 (`with_echo(Echo::full())`; see [Echo](#echo)).
 
-A refused build or start hands the object database back (#2766). The
-builders' `build_session`, `build_session_wrapped`, `build_loopback_session`,
-`build_hub_session` and `connect_hub_session` return `StartError`
+A refused build or start hands the object database back (#2766).
+`NodeBuilder::build` and `start` return `StartError`
 (`bacnet_endpoint::StartError`, the server builders' type), as a server
 builder's `build()` does: `?` turns it into `bacnet_types::error::Error`,
 and `into_parts()` gives the error and the database `database(...)` gave,
-as given, for every refusal, a hub dial that fails included.
-`EndpointSession::start` returns it too. A refusal before the link starts
+as given, for every refusal of the build, a hub dial that fails included.
+`Node::start` returns it too. A refusal before the link starts
 leaves the session ready to start again with its database, so the error
 carries none. One after ends the session (a link that won't start, such as a
 port another program holds; a registered Network Port it can't publish; a
@@ -14796,7 +16120,7 @@ its periodic work's first pass did, as any start and stop leave it (a
 Schedule's value written to the properties it references, a Trend Log's
 records, event transitions a first sweep confirmed).
 
-`EndpointSession::can_start()` tells what a refusal without a database
+`Node::can_start()` tells what a refusal without a database
 means: `true`, the session keeps it and can be corrected and started again;
 `false`, the session had already started, or this start ended it while
 something it began still held the database a few runtime turns after its
@@ -14808,12 +16132,13 @@ if let Err(refused) = session.start().await {
         // The session ended: start another over the same objects.
         (error, Some(db)) => {
             tracing::warn!(%error, "port 47808 refused; trying 47809");
-            let mut session =
-                BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 47809, Ipv4Addr::BROADCAST)
-                    .database(db)
-                    .device(identity)
-                    .build_session()?;
-            session.start().await?;
+            let link = BipLink::new(Ipv4Addr::LOCALHOST, 47809, Ipv4Addr::BROADCAST);
+            let session = Node::builder(link)
+                .database(db)
+                .device(identity)
+                .server(read_only_server())
+                .start()
+                .await?;
         }
         // No database: can_start() says whether the session kept it to retry.
         (error, None) => {
@@ -14828,34 +16153,32 @@ if let Err(refused) = session.start().await {
 
 | Standalone construction | Shared endpoint composition |
 |---------------------|---------------------|
-| `BACnetClient::bip_builder()...build().await` | `BipEndpointBuilder::new(iface, port, bcast).role(ClientOnly).build_session()?` then `start()` |
-| `BACnetServer::bip_builder()...build().await` | `BipEndpointBuilder::new(iface, port, bcast).role(ServerOnly).database(db).device(id).build_session()?` then `start()` |
-| Client + server on one device | One `...role(Both).database(db).device(id).build_session()?` (B/IP, SC, or MS/TP builder) |
-| `BACnetClient::sc_builder()...build().await` | `ScEndpointBuilder::new(vmac, uuid)...connect_hub_session(hubs).await?` (reconnect and failover as on the client), or `build_hub_session(ws)?` over a caller-dialed socket |
-| `BACnetServer::sc_builder()...build().await` | Same `ScEndpointBuilder` with `ServerOnly` + `database` + `device` |
-| `generic_builder().transport(mstp)...` | `MstpEndpointBuilder::new(serial, station)...build_session()?` (one serial owner) |
+| `BACnetClient::bip_builder()...build().await` | `Node::builder(BipLink::new(iface, port, bcast)).silent_client().start().await?` |
+| `BACnetServer::bip_builder()...build().await` | `Node::builder(BipLink::new(iface, port, bcast)).database(db).device(id).server(builder).start().await?` |
+| Client + server on one device | The same node: a node with a Device asks too (over any link spec) |
+| `BACnetClient::sc_builder()...build().await` | `Node::builder(ScHubLink::new(hubs, vmac, uuid)).silent_client().start().await?` (reconnect and failover as on the client), or `ScSocketLink::new(ws, vmac, uuid)` over a caller-dialed socket |
+| `BACnetServer::sc_builder()...build().await` | The same link with `database` + `device` + `server` |
+| `generic_builder().transport(mstp)...` | `Node::builder(MstpLink::new(serial, station))...start().await?` (one serial owner) |
 
-Notes: a session with a server role (`ServerOnly`, `Both`) runs the full
-server, which needs the session's Device identity: without a server builder
-it is the read-only one (see [Full server on an endpoint](#full-server-on-an-endpoint)).
+Notes: a node with a Device runs the full server, the standalone default
+unless `server(builder)` gives it another (`read_only_server()` for the
+read-only one; see [Full server on an endpoint](#full-server-on-an-endpoint)).
 The Device lists the services the node executes, whatever the identity's
-service list says. ClientOnly runs no server and retains its services vector
-as a local declaration.
+service list says. A silent client runs no server and answers no Who-Is.
 Standalone BBMD helpers (`read_bdt` / `write_bdt` / `read_fdt` / foreign
 registration) stay on `BipTransport` and on `BACnetClient` over B/IP (see
 [Transport access and BBMD helpers](#transport-access-and-bbmd-helpers)),
-and a session `BipEndpointBuilder` built reads a BBMD's tables through its
-own socket with `EndpointSession::bvlc_tables()` (#2612): a
+and a node over a `BipLink` reads a BBMD's tables through its
+own socket with `link().bip`'s `tables` (#2612): a
 `BvlcTableReader`, which `BipTransport::bvlc_table_reader()` hands out
 before a transport goes to an owner, sends the transport's `read_bdt` and
 `read_fdt` and fails as they do;
-`BipEndpointBuilder::mode` sets the B/IP mode as on the
+`BipLink::mode` sets the B/IP mode as on the
 standalone builders (see [B/IP modes on the builders](#bip-modes-on-the-builders)),
-and `EndpointSession::foreign_registration()` reports a foreign device's
-registration.
-B/IPv6 has no endpoint builder: compose `EndpointSession::new` over a
-`Bip6Transport` (see [Registered B/IPv6 Network Port](#registered-bipv6-network-port)).
-Ethernet has no endpoint builder: keep the standalone path there. Do not expect
+and `link().bip`'s `status` reports a foreign device's registration
+(`status.snapshot().foreign_registration`).
+A B/IPv6 node is built over a `Bip6Link` (see [Registered B/IPv6 Network Port](#registered-bipv6-network-port)).
+Ethernet has no link spec: keep the standalone path there. Do not expect
 identical administration across data links.
 
 ### Endpoint queues under a burst
@@ -14900,7 +16223,7 @@ capacity of two up, that the traffic it can best spare may not take:
   capacity, 4 at 16) keeps the session's own answers from a flood of
   strays.
 
-A capacity of 1 keeps no reserve. `SessionConfig::queue_capacity` (default
+A capacity of 1 keeps no reserve. `NodeBuilder::queue_capacity` (default
 256, as deep as the network layer's receive queue) sizes the request, answer
 and policy queues and the egress channel. A queued item takes a slot of at
 most 192 bytes (176 to 184 on a 64-bit target) plus its NPDU or APDU, which
@@ -14909,15 +16232,15 @@ together, and a request queue full of I-Ams about 50 KB.
 
 Older and slower peers: a dropped request or answer costs its requester one
 APDU timeout, and a requester with a long timeout or no retries pays it in
-full. The endpoint's client defaults to `apdu_timeout_ms: 6000` and
-`apdu_retries: 3` (#2617), so a dropped answer costs that call a timeout
-before its retry. Where bursts are expected, raise `queue_capacity`, and
-`apdu_retries` on the requesting side.
+full. The endpoint's client defaults to an APDU timeout of 6 s and 3
+retries (`NodeBuilder::requests`, #2617), so a dropped answer costs that
+call a timeout before its retry. Where bursts are expected, raise
+`queue_capacity`, and the retries on the requesting side.
 Standalone `BACnetClient` and `BACnetServer` don't use this classifier.
 
 ### Full client on an endpoint
 
-`EndpointSession::client()` returns a full `BACnetClient` on the session's
+`Node::client()` returns a full `BACnetClient` on the session's
 one transport, beside its server role (#2617). It is the session's only
 client: the narrow client role of 0.15.0 is
 [gone](#the-narrow-client-role-is-gone). It has every call a client with its
@@ -14925,15 +16248,17 @@ own transport has: discovery in every scope, segmented reads, files, COV,
 router discovery, and the link's own calls and frame tap through
 `transport()`. It shares the session's pool of invoke IDs, and
 `bacnet_ops::Client::over` takes it as it is. `client_with(options)` sets the
-client's startup options. A running session of any role gives one, and a
-session not running refuses.
+client's startup options. A running node of either kind gives one, and a
+node not running refuses.
 
 ```rust
-use bacnet_endpoint::{EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::Node;
+use bacnet_endpoint::link::Prebuilt;
 
-let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?
-    .device(identity);
-session.start().await?;
+let mut session = Node::builder(Prebuilt::new(transport))
+    .device(identity)
+    .start()
+    .await?;
 let client = session.client()?;
 client.who_is(Broadcast::Global, None).await?;
 session.stop().await?; // the client may still be alive
@@ -14952,8 +16277,8 @@ assert!(client.who_is(Broadcast::Global, None).await.is_err());
   comes in segments, the server hands the client the whole notification once
   it has reassembled it (#2743), so the client publishes it once per
   transmission either way.
-  A session with no server role leaves the client to answer as a standalone
-  client does.
+  A silent client, which has no server, leaves the client to answer as a
+  standalone client does.
 - The session has the one owner of the local network number: the client asks
   What-Is-Network-Number on first need and never answers one.
 - The node is one device: a DeviceCommunicationControl the session's server
@@ -14968,27 +16293,27 @@ assert!(client.who_is(Broadcast::Global, None).await.is_err());
   the session without a stop ends the client the same way and aborts the
   link, though the client still holds it: nothing graceful is sent, and the
   link's sockets close as the runtime drops its aborted tasks.
-- The full client's type is the session's: `BACnetClient<T>` for an
-  `EndpointSession<T>`. An owner that keeps its clients over one enum of
-  links builds the session over that enum with
-  `BipEndpointBuilder::build_session_wrapped(wrap)`,
-  `MstpEndpointBuilder::build_session_wrapped(wrap)` or
-  `ScEndpointBuilder::connect_hub_session_wrapped(hubs, wrap)` (#2617):
-  `wrap` gets the one transport the builder made, after the session took
-  its link handles (BVLC status and tables, frame tap, MS/TP diagnostics,
-  SC link monitor), so those calls keep working. The Python bindings build
-  their endpoints this way, so `endpoint.client()` is a `BACnetClient`.
+- The full client's type is the node's: `BACnetClient<T>` for a
+  `Node<T>`. An owner that keeps its clients over one enum of links builds
+  the node over that enum with `NodeBuilder::map_transport(wrap)` (#2617),
+  called before `server(..)`, whose builder is typed by the transport:
+  `wrap` gets the one transport the link opened, after the node took its
+  link handles (BVLC status and tables, frame tap, MS/TP diagnostics, SC
+  link monitor), so `link()` keeps them. The Python bindings build their
+  endpoints this way, so `endpoint.client()` is a `BACnetClient`.
 
 ```rust
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::SessionRole;
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::Node;
 use bacnet_transport::any::AnyTransport;
 use std::net::Ipv4Addr;
 
-let session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-    .role(SessionRole::Both)
-    .build_session_wrapped(AnyTransport::from)?; // EndpointSession<AnyTransport>
-assert!(session.bvlc_tables().is_some());
+let session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+    .silent_client()
+    .map_transport(AnyTransport::from)
+    .build()
+    .await?; // Node<AnyTransport>
+assert!(session.link().bip.is_some());
 # Ok::<(), bacnet_types::error::Error>(())
 ```
 
@@ -15003,8 +16328,8 @@ Stopping the endpoint waits for this worker to release its transfers.
 
 ### Source Audit of the full client
 
-On a session with a source Audit Reporter
-(`with_source_audit_reporter`), the full client's requests of the services
+On a node with a source Audit Reporter
+(`NodeBuilder::source_audit_reporter`), the full client's requests of the services
 Table 19-5 maps to READ and WRITE go through that Reporter (#2617):
 ReadProperty, ReadPropertyMultiple, ReadRange, AtomicReadFile, AuditLogQuery,
 WriteProperty, WritePropertyMultiple, AtomicWriteFile, AddListElement and
@@ -15092,7 +16417,7 @@ plain method under a short synchronous lock, so a sample never waits.
   needless notification load; one already sent whose retry the control
   withholds is recorded as failed, with SERVICES, COMMUNICATION_DISABLED.
 - DeviceCommunicationControl reaches an audited session through the full
-  server it builds (`with_server`, see below), which sets the node's state.
+  server it builds (`NodeBuilder::server`, see below), which sets the node's state.
   A DISABLE_INITIATION the server accepts refuses an audited request as it
   refuses every request, with `InitiationDisabled { sent: false }`: before
   it takes a slot, and, when it was waiting for a slot or for the database,
@@ -15100,38 +16425,39 @@ plain method under a short synchronous lock, so a sample never waits.
   before the request registers, is refused there, unsent and unrecorded, and
   its sequence number is left unused. One already sent whose retry is
   withheld ends with `InitiationDisabled { sent: true }`. A client started
-  with `with_node_dcc_override` is audited as usual. A client-only session
-  has no server, so no DeviceCommunicationControl to apply.
+  with `with_node_dcc_override` is audited as usual.
 - None of this costs a standalone client anything: an audited client's
   requests leave the request path at the test registration already makes.
 
 ### Full server on an endpoint
 
-A session with a server role (`ServerOnly`, `Both`) builds a full
+A node with a Device (`NodeBuilder::device`) builds a full
 `BACnetServer` at start on its one transport, beside its client
-(#2617). `EndpointSession::with_server(builder)`, before `start()`, gives it
-the builder; without one it builds the read-only server of
-`bacnet_endpoint::session::read_only_server()` (below). It is the server a
+(#2617). `NodeBuilder::server(builder)` gives it the builder; without one it
+builds the standalone default, `BACnetServer::generic_builder()`, which lets
+any peer write (below). It is the server a
 transport of its own gives: every service, policy and counter, and the
 builder's settings as given (policies, budgets, handlers, COV policy, device
-bindings, clock zone). The session owns it: `server()` borrows it while the
-session runs, and is `None` before start, after stop and for a session
-without a server role. The session hands it its database (`with_database`,
+bindings, clock zone). The node owns it: `server()` borrows it while the
+node runs, and is `None` before start, after stop and for a silent client.
+The node hands it its database (`NodeBuilder::database`,
 or a stock one built from the identity, whose Device keeps what peers write
-to it in the file `with_device_storage_path` names; see [The Device's
-storage](#the-devices-storage-2730)). The session must have a
-`DeviceIdentity`: the node is one device on its address, with one set of
-device settings, and a server role without one is refused at start.
+to it in the file `NodeBuilder::device_storage_path` names; see [The Device's
+storage](#the-devices-storage-2730)). The node is one device on its
+address, with one set of device settings; a silent client serves nothing,
+and its build refuses a server builder.
 
 ```rust
-use bacnet_endpoint::{EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::Node;
+use bacnet_endpoint::link::Prebuilt;
 use bacnet_server::server::BACnetServer;
 
-let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?
+let mut session = Node::builder(Prebuilt::new(transport))
     .device(identity)
-    .with_database(db)
-    .with_server(BACnetServer::generic_builder().mutation_policy(policy));
-session.start().await?;
+    .database(db)
+    .server(BACnetServer::generic_builder().mutation_policy(policy))
+    .start()
+    .await?;
 let server = session.server().expect("built at start");
 server.set_present_value_local(&point, value).await?;
 let client = session.client()?;
@@ -15142,9 +16468,9 @@ session.stop().await?; // stops the server, then the link
 
 - `server()` is `Some` from the start that built the server until a stop
   has stopped it; a cancelled start or stop leaves it `Some`.
-- The read-only default: without a builder the session runs
-  `read_only_server()`, so an endpoint nobody gave a policy is never writable
-  by a peer, and a 0.15.0 endpoint that upgrades doesn't become so. It
+- The read-only server: `server(read_only_server())` gives the node a
+  server no peer can write to, the stance a 0.15.0 endpoint with a server
+  role had without a builder. It
   answers reads, discovery (Who-Is, Who-Has) and COV subscriptions, and
   denies every write, create and delete with SERVICES /
   SERVICE_REQUEST_DENIED (an inbound WriteGroup's Channel writes are skipped,
@@ -15157,10 +16483,11 @@ session.stop().await?; // stops the server, then the link
   DeviceCommunicationControl, ReinitializeDevice without a handler,
   LifeSafetyOperation and Audit notifications stay denied. The Python
   endpoints build their server from it unless given a `mutation_policy`.
-- A builder's policies apply as given. A builder with none lets any peer
-  write, create and delete, as a standalone server does; give it a
-  `ServerPolicy` or `MutationPolicy::DenyAll` to close it, or start from
-  `read_only_server()` as an ordinary builder to set the rest on.
+- A builder's policies apply as given. A builder with none, and a node given
+  no builder, lets any peer write, create and delete, as a standalone server
+  does; give it a `ServerPolicy` or `MutationPolicy::DenyAll` to close it,
+  or start from `read_only_server()` as an ordinary builder to set the rest
+  on.
 - From the first request: the server's seat is attached as the link starts,
   before its first request is classified, and the server takes what waits
   there once the session's start is done, so nothing is dropped as finding no
@@ -15184,7 +16511,7 @@ session.stop().await?; // stops the server, then the link
   answers, from the session's one pool of invoke IDs, and a requester's
   Abort or Segment-ACK to the server.
 - Queues: the server's seat takes the request queue's place, so it is as
-  deep as `SessionConfig::queue_capacity`, in the same three tiers as the
+  deep as `NodeBuilder::queue_capacity`, in the same three tiers as the
   client's (unconfirmed requests at most half, confirmed requests all but the
   last quarter, answers to the server's own requests all of it; at a capacity
   of 2 a confirmed request may take the last slot, as in the request queue).
@@ -15206,19 +16533,18 @@ session.stop().await?; // stops the server, then the link
   error, and the server does what it does when the pool is empty: a confirmed
   event notification waits for an ID, an Audit record is counted lost or kept
   for a retry, and a confirmed COV notification's subscription waits for an
-  ID to come back and is then looked at again (#2661). A session with one
-  role keeps a reserve for that role only, so it may take the whole pool; a
-  client on a `ServerOnly` session may borrow up to 192, and a `ClientOnly`
-  session's source Audit records up to 128.
+  ID to come back and is then looked at again (#2661). A silent client keeps
+  no reserve for a server it doesn't have, so its client may take the whole
+  pool.
 - The session keeps the one owner of the local network number; the server
   runs none and takes the number it publishes. Target Audit routes its
   recipient by that number, so a seated server takes `audit_reporters`.
-- A registered Network Port (`with_registered_network_port`) is the
-  session's: it reserves the port before the link starts and publishes it
+- A registered Network Port (`NodeBuilder::registered_network_port`) is the
+  node's: it reserves the port before the link starts and publishes it
   after, its Number owner writes the number it learns into the server's
   database, and the server serves the port for wildcard reads. Written
   values take effect through the builder's ReinitializeDevice handler.
-- Source Audit beside the server: a session with a source Audit Reporter
+- Source Audit beside the server: a node with a source Audit Reporter
   needs a builder whose policy decides mutations (a `ServerPolicy` whose
   `decides_mutations()` is `true`, or `MutationPolicy::DenyAll`), so no peer
   rewrites the audited Device's Audit_Notification_Recipient by default, and
@@ -15234,18 +16560,19 @@ session.stop().await?; // stops the server, then the link
 - One device, one set of settings: the server serves the node's Device. Its
   identity is the session's, with Max_APDU_Length_Accepted the smaller of
   the identity's and the client's `max_apdu_length` (Clause 12.11.18).
-  APDU_Timeout and Number_Of_APDU_Retries are `SessionConfig::apdu_timeout_ms`
-  and `apdu_retries` (default 6000 ms and 3), which the client uses and the
+  APDU_Timeout and Number_Of_APDU_Retries are the APDU timeout and retries
+  of `NodeBuilder::requests` (default 6 s and 3), which the client uses and the
   server's confirmed notifications use too (`cov_retry_timeout_ms`,
-  `notification_retries`). On a `Both` session Protocol_Services_Supported
+  `notification_retries`). Protocol_Services_Supported
   lists what the client executes (I-Am, I-Have, and the COV notifications
   of one object and of several, both forms of each) beside the server's
   services, whatever the identity's service list says. That follows the
-  session's role, not the client attached at the moment: until one is, the
-  server rejects a ConfirmedCOVNotification the Device lists, and a full
-  client on a `ServerOnly` session executes services the Device doesn't
-  list. Following the attached client would cost every ReadProperty a read
-  of shared state. Segmentation_Supported, Max_Segments_Accepted and
+  node, not the client attached at the moment. Until a client
+  attaches, the server answers a confirmed COV notification of either form
+  in its place (#3029): one that decodes gets a Simple-ACK, is counted in
+  `ServerSeatCounters::unclaimed_cov_notifications` and is dropped, and one
+  that doesn't gets the Reject the client would give. Following
+  the attached client would cost every ReadProperty a read of shared state. Segmentation_Supported, Max_Segments_Accepted and
   APDU_Segment_Timeout are the identity's (segmented both ways by default),
   and both roles follow them (#2617): the server reassembles and segments as
   the identity allows, and the client accepts segmented answers and states
@@ -15287,29 +16614,33 @@ session.stop().await?; // stops the server, then the link
   as an idle client does (Clause 5.4.4.1); it takes at most half of the
   client's queue. Other answers to nothing the node asked stay with the
   session, which counts them.
-- Refused at start, before the link starts, leaving the session ready to
-  correct and start again: `with_server` on a session with no server role (a
-  full client there answers every request itself); a server role without a
-  Device identity; a builder with a transport, a database
-  (give it to the session), a `registered_network_port` or a
-  `device_storage_path` (name either on the session); a Device storage path
-  beside the session's own database; a builder identity, `cov_retry_timeout_ms` or
+- Refused at build, before the link opens (#2617 moved these from start):
+  `server(..)` beside `silent_client()` (a full client there answers every
+  request itself); a builder given neither `device(..)` nor
+  `silent_client()`; a server builder with a transport, a database
+  (give it to the node), a `registered_network_port` or a
+  `device_storage_path` (name either on the node); a Device storage path
+  beside the node's own database; beside a source Audit Reporter, a
+  builder that decides no mutations or has Audit Reporters.
+- Refused at start, before the link starts, leaving the node ready to
+  correct and start again: a builder identity, `cov_retry_timeout_ms` or
   `notification_retries`, or a database Device's largest APDU or APDU timing,
   that differs from the node's (a Device that declares the object model's
   default timing is given the node's); a builder setting a server's start
   would refuse, checked on the settings the seat gives the server by the
   same step every start runs (policies and budgets, device bindings against
   the link's group rule, Audit Reporters and their routes, the Device's
-  segment timeout); and beside a source Audit Reporter, a builder as above
-  that decides no mutations or has Audit Reporters. The session keeps its
+  segment timeout). The node keeps its
   database through each of these refusals. One check needs the started link
   and comes after it: target Audit's recipient as the started link sees it,
   an Address naming this network by its number or a group address only the
   bound link reveals. That refusal ends the session, and the start's
   `StartError` hands the database back (#2766).
-- Routed source Audit bindings learn their networks' routers at the
-  session's ingress, from every request and every answer a lease of the
-  session's holds that comes from such a network, whichever role takes it.
+- Routed source Audit bindings' routers are learned only through the
+  session's own router query, by the server's rule (#2831). What arrives
+  from such a network, a request or an answer a lease of the session's
+  holds from the station its attempt went through, only keeps a known
+  router.
 - Where this is going (maintainer decisions on #2617): the Python endpoints
   run this server too, and `await endpoint.server()` returns it as a
   `BACnetServer`. Next the full client follows the node's segmentation. The
@@ -15318,14 +16649,14 @@ session.stop().await?; // stops the server, then the link
 
 ### Endpoint shutdown and the object database
 
-`EndpointSession::stop()` stops the session's server first, as
+`Node::stop()` stops the session's server first, as
 `BACnetServer::stop` describes. The server's own stop joins its requests,
 waits up to 5 s for local writes dropped with their stage still held to let
 go of it, then settles forgotten staged writes and waits for the saves its
 objects have queued, including any correction that restores the state an
 object serves (#1581): storage that stalls keeps shutdown pending, with
-periodic warnings. Only the server stages saves on the session's database,
-so a client-only session has none to settle (#2617). Completion means those
+periodic warnings. Only the server stages saves on the session's database
+(#2617). Completion means those
 save attempts finished, not that the backend succeeded or the data survived
 power loss. Application work that continues independently of the session is
 not joined.
@@ -15371,7 +16702,7 @@ and the narrow role's settings and handle are removed (#2617):
 
 | Removed (0.15.0) | Use instead |
 |---|---|
-| `EndpointSession::with_device_writes(authorizer)`, `BipEndpointBuilder::device_writes`, `bacnet_server::mutation::DeviceWriteAuthorizer` | a builder for `with_server` whose `ServerPolicy` decides mutations (`FnPolicy::new().mutation(..)`), which it asks about every covered mutation of every object |
+| `EndpointSession::with_device_writes(authorizer)`, `BipEndpointBuilder::device_writes`, `bacnet_server::mutation::DeviceWriteAuthorizer` | a builder for `NodeBuilder::server` whose `ServerPolicy` decides mutations (`FnPolicy::new().mutation(..)`), which it asks about every covered mutation of every object |
 | `with_reinitialize(handler)`, `with_reinit_password(..)`, `BipEndpointBuilder::reinitialize` and `reinit_password` | the builder's `on_reinitialize(handler)` and `reinit_password(..)` |
 | `SessionConfig::read_work_limit`, the three builders' `read_work_limit` | the builder's `read_property_multiple_budget`, whose `max_result_elements` has the same default (256) and the same Abort |
 | `RESPONDER_SERVICES`, `RESPONDER_OPT_IN_SERVICES`, `ResponderOptIn` | the Device's Protocol_Services_Supported (`server().read_local(..)`), or `bacnet_objects::device::EXECUTED_SERVICES` for what the server's dispatch executes |
@@ -15383,8 +16714,8 @@ The endpoint's own COV reporting (`with_cov`, the builders' `cov`, the
 `set_reliability_local` and the interim `responder()` and
 `cloned_responder_handle()` were never released and are gone too: the
 server answers subscriptions (its builder's `cov_policy` bounds them), and
-its calls of those names make the application's own changes. A client-only
-session has no server database to change.
+its calls of those names make the application's own changes. A silent
+client has no server database to change.
 
 ### The narrow client role is gone
 
@@ -15454,8 +16785,8 @@ client contract does not implement the bundled server's Network Port
 ingress-port alias mapping (#785).
 
 On direct B/IP IPv4, provision the typed recipient on the built-in Device and
-select `EndpointSession::with_source_audit_reporter`. Device recipient choices
-resolve through immutable `BipEndpointBuilder::source_audit_device_binding` entries;
+select `NodeBuilder::source_audit_reporter`. Device recipient choices
+resolve through immutable `NodeBuilder::source_audit_device_binding` entries;
 a direct Address choice needs no binding. Once the session knows its network's
 number, an Address choice naming that number is direct too, and its records go
 to that MAC with no DNET (#1403). An audited read routed to that number is
@@ -15466,48 +16797,49 @@ CONFIGURATION_ERROR and resolves once the number names it (#1461); see
 concrete built-in local Device (the lowest when it holds several; see
 [Databases with several Devices](#databases-with-several-devices)) and the
 selected Audit Reporter. Configure the Reporter's Auditable_Operations and
-audit level before startup; both `ClientOnly` and `Both` sessions support
-confirmed and unconfirmed notifications. On `Both`, the session's server
+audit level before startup; a node supports confirmed and unconfirmed
+notifications. A Reporter's node has a Device and serves it, and its server
 decides by its policy whether a peer may change the Reporter or the Device's
-recipient: the read-only server a session runs without a builder refuses
-every write, and a `with_server` builder's policy decides. No separate
-authorizer is needed. A `ServerOnly` session refuses a source Reporter.
-Startup itself emits nothing.
+recipient: `NodeBuilder::build` refuses a Reporter without a `server(..)`
+builder whose policy decides mutations (`read_only_server()` refuses every
+write) or without a `database(..)` that holds it. No separate authorizer is
+needed. A silent client has no Device to audit from, so its build refuses a
+Reporter, and a binding given without a Reporter is refused at build too
+(#2617): it would route for nothing. Startup itself emits nothing.
 
 Other links work the same way (#2357): B/IPv6, BACnet/SC, MS/TP and any other
-transport take Device bindings to a MAC on their own link, in its format, with
-`EndpointSession::with_source_audit_device_binding(device, mac)`, or the
-builders' `ScEndpointBuilder::source_audit_device_binding(device, vmac)` and
-`MstpEndpointBuilder::source_audit_device_binding(device, station)` (there is no
-B/IPv6 endpoint builder). A binding there must be a direct unicast MAC: as long
+transport take Device bindings to a station on their own link, in its format,
+with `NodeBuilder::source_audit_device_binding(device, peer)`: a VMAC over
+an `ScSocketLink` or `ScHubLink`, a B/IPv6 VMAC over a `Bip6Link`, a station
+number over an `MstpLink`, a MAC over a `Prebuilt` transport. A binding
+there must be a direct unicast MAC: as long
 as the node's own and not the node's own, not a group destination by the
 transport's rule, and not MS/TP's station 255, a six-octet all-ones broadcast
 (SC's broadcast VMAC) or a six-octet all-zero MAC (SC's reserved VMAC, no
-Ethernet station). `start` refuses another with SERVICES /
-SERVICE_REQUEST_DENIED, and B/IP bindings on another link, or these on B/IP, with
-an error. The node's own MAC is checked again once the link has started; B/IPv6,
+Ethernet station). The build refuses another with SERVICES /
+SERVICE_REQUEST_DENIED. The node's own MAC is checked again once the link has started; B/IPv6,
 which learns its VMAC at start, checks it only then, so a binding to it starts
 and the Reporter reads CONFIGURATION_ERROR. An
 audited client operation on such a link must go to a direct unicast MAC by the
 same rule.
 
 A Device behind a router binds on any link, B/IP included (#2371), with
-`EndpointSession::with_source_audit_routed_device_binding(device, network, mac)`
-or each builder's `source_audit_routed_device_binding(device, network, mac)`;
-`with_source_audit_routed_one_station_binding` (and each builder's
-`source_audit_routed_one_station_binding`) binds one whose address is marked
+`NodeBuilder::source_audit_routed_device_binding(device, network, mac)`;
+`source_audit_routed_one_station_binding` binds one whose address is marked
 one station, as a server's `DeviceBinding::one_station` does (#2738).
 The network must be 1 to 65534 (0 names the local network and 65535 every
 network) and the MAC 1 to 18 octets; its length isn't checked against this
-link, since the remote network's link may differ. `start` and the builders
-refuse anything else with SERVICES / SERVICE_REQUEST_DENIED, and a Device bound
+link, since the remote network's link may differ. The build refuses anything
+else with SERVICES / SERVICE_REQUEST_DENIED, and a Device bound
 twice, directly or routed. Records go with DNET/DADR through the router to that
-network. The session learns the router from traffic that comes back from the
-network (an answer it admits, or a request from a station there) and from an
-I-Am-Router-To-Network that lists it (Clause 6.5.3 leaves the method to the
-node). Until then, and after a delivery through the learned router is lost
-(no answer in time, or a failed send), a record goes with the link's broadcast
-MAC instead; a peer's Error, Reject or Abort keeps the router. A confirmed
+network. The session learns the router only from its own router query, as the
+server does (see [Handled Services](#handled-services); #2831): while
+none is known a record goes with the link's broadcast MAC and the session asks
+which router reaches the network, taking it when the same one router alone
+answers two of its queries a minute apart. A
+delivery through the router that is lost starts a check of it and forgets
+nothing, so records keep going to it, and failing, until two checks a minute
+apart move them to the one other router answering. A confirmed
 record's answer comes back naming the network and MAC, and a failure counts
 toward AUDITING_FAILURE and sets COMMUNICATION_FAILURE as a direct one does.
 Once the session's number is the binding's network, the binding is a direct
@@ -15519,11 +16851,12 @@ by that network and MAC.
 
 ```rust
 use std::net::{Ipv4Addr, SocketAddrV4};
-use bacnet_endpoint::{bip::BipEndpointBuilder, DeviceIdentity, SessionRole};
+use bacnet_endpoint::{DeviceIdentity, Node, link::BipLink, read_only_server};
 use bacnet_objects::{audit::AuditReporterObject, traits::BACnetObject};
 use bacnet_types::{bitstring::AuditOperationFlags, enums::{AuditLevel, AuditOperation, ObjectType}, primitives::ObjectIdentifier};
 # async fn example() -> Result<(), bacnet_types::error::Error> {
-let mut db = DeviceIdentity::new(123, 42)?.build_database()?;
+let identity = DeviceIdentity::new(123, 42)?;
+let mut db = identity.build_database()?;
 let local_device = ObjectIdentifier::new(ObjectType::DEVICE, 123)?;
 let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999)?;
 db.get_mut(&local_device).unwrap().device_authority_internal().unwrap()
@@ -15536,13 +16869,17 @@ reporter.set_auditable_operations(operations);
 reporter.set_issue_confirmed_notifications(true);
 let source = reporter.object_identifier();
 db.add(Box::new(reporter))?;
-let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-    .role(SessionRole::ClientOnly).database(db)
+let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+    .device(identity)
+    .database(db)
+    .server(read_only_server())
+    .source_audit_reporter(source)
     .source_audit_device_binding(
         ObjectIdentifier::new(ObjectType::DEVICE, 999)?,
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 47808),
-    ).build_session()?.with_source_audit_reporter(source);
-session.start().await?;
+    )
+    .start()
+    .await?;
 // let client = session.client()?; then client.read_property(...), read_range(...) and the rest.
 // Trusted runtime writes use the same Device owner; None relinquishes unchanged.
 session.write_audit_recipient(None).await?;

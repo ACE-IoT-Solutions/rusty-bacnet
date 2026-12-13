@@ -114,6 +114,24 @@ pub(super) fn publish<T: TransportPort + 'static>(
     Ok(())
 }
 
+/// Publish the database's BACnet/SC ports once their link runs (#2852):
+/// each is lent the link's view, which a link that is not BACnet/SC
+/// doesn't have, and at claim 24 its certificate Files are added. The link
+/// keeps no certificate in a form the Files take yet, so they start empty.
+/// An endpoint publishes its own link's ports the same way, before it seats
+/// a server.
+pub(super) fn publish_sc<T: TransportPort>(
+    db: &mut ObjectDatabase,
+    transport: &T,
+    identity: &bacnet_objects::DeviceIdentity,
+) -> Result<(), Error> {
+    db.publish_sc_ports_internal(
+        transport.sc_port_status(),
+        &Default::default(),
+        identity.device_uuid(),
+    )
+}
+
 /// Failed/cancelled startup still owns cleanup. Capturing the runtime at creation
 /// lets Drop transfer the network even when its caller drops the future elsewhere.
 pub(super) struct StartingNetwork<T: TransportPort + 'static> {
@@ -127,12 +145,6 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
             runtime: tokio::runtime::Handle::current(),
         }
     }
-    pub(super) fn from_network(network: NetworkLayer<T>) -> Self {
-        Self {
-            network: Some(network),
-            runtime: tokio::runtime::Handle::current(),
-        }
-    }
     pub(super) fn network(&mut self) -> &mut NetworkLayer<T> {
         self.network.as_mut().expect("startup network owned")
     }
@@ -141,17 +153,27 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
     }
     pub(super) async fn cleanup(mut self) -> Result<(), Error> {
         let network = self.network.take().expect("startup network owned");
-        self.runtime
-            .spawn(async move { network.stop().await })
-            .await
-            .map_err(|error| {
-                // The cleanup task panicked or was aborted (#1833).
-                Error::State(
-                    bacnet_types::error::Lifecycle::Closed,
-                    bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
-                )
-            })?
+        stop_on_task(&self.runtime, Arc::new(network)).await
     }
+}
+
+/// Stop `network` through its shared reference (#2637) on a task of
+/// `runtime`, whoever else still holds it, so a wait that is dropped
+/// doesn't cut the stop short.
+pub(super) async fn stop_on_task<T: TransportPort + 'static>(
+    runtime: &tokio::runtime::Handle,
+    network: Arc<NetworkLayer<T>>,
+) -> Result<(), Error> {
+    runtime
+        .spawn(async move { network.stop().await })
+        .await
+        .map_err(|error| {
+            // The cleanup task panicked or was aborted (#1833).
+            Error::State(
+                bacnet_types::error::Lifecycle::Closed,
+                bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
+            )
+        })?
 }
 impl<T: TransportPort + 'static> Drop for StartingNetwork<T> {
     fn drop(&mut self) {
@@ -176,7 +198,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
         NetworkLayer<T>,
         bacnet_network::layer::ApduReceiver,
         Arc<super::audit_recipient_routes::AuditRoutes>,
-        Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
+        Option<(
+            mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
+            bacnet_network::layer::QueueAdmissionCounters,
+        )>,
     ),
     Error,
 > {
@@ -193,7 +218,13 @@ pub(super) async fn start<T: TransportPort + 'static>(
             .transport()
             .supports_local_nonrouter_number_controls()
         {
-            Some(starting.network().enable_network_control_receiver()?)
+            // Counting what its queue turns away, so a router query's
+            // answers that may have been lost decide nothing (#2831).
+            Some(
+                starting
+                    .network()
+                    .enable_network_control_receiver_counting_drops()?,
+            )
         } else {
             None
         };
@@ -204,6 +235,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             config.registered_network_port,
             config.on_reinitialize.is_some(),
         )?;
+        publish_sc(db, starting.network().transport(), &config.device)?;
         let routes = audit_routes.finish(db, config, starting.network()).await?;
         let controls = starting
             .network()
@@ -227,46 +259,81 @@ pub(super) async fn start<T: TransportPort + 'static>(
     }
 }
 
-/// Own the Number controls. When one changes the published number, target
-/// Audit re-evaluates its recipient's route (#1460).
+/// Own the Number controls, through the one shared owner (#2839): the
+/// number is taken only from the answers to this node's own
+/// What-Is-Network-Number, and a new one only after the router check,
+/// which waits `wait`, the server's APDU timeout. When the published number
+/// changes, target Audit re-evaluates its recipient's route (#1460). Each
+/// control is offered to `router_reports` first, as it arrives, for the
+/// server's router learning (#2831) and the owner's router check: the
+/// Number work may wait on the database or a send, and a router's answer
+/// must not wait behind it past the query's window. Behind that hand-off
+/// the Number work has a queue as deep as the layer's; a control that finds
+/// it full is dropped, as the layer's would be, and counted as one a
+/// window may have lost.
 pub(super) fn spawn_number_worker<T: TransportPort + 'static>(
     network: &Arc<NetworkLayer<T>>,
     db: &Arc<RwLock<ObjectDatabase>>,
     selected: Option<ObjectIdentifier>,
     mut controls: mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>,
     audit: Option<std::sync::Weak<super::audit_recipient::TargetAudit<T>>>,
+    router_reports: bacnet_network::router_learning::RouterReports,
+    wait: Duration,
 ) -> JoinHandle<()> {
+    use bacnet_network::network_number::{NumberOwner, NumberWaits, Received};
     let network = Arc::clone(network);
-    let mut owner =
-        crate::network_number::NetworkNumberOwner::new(selected.map(|oid| (Arc::clone(db), oid)))
-            .publishing_to(network.local_network_number().clone());
+    let slot = network.local_network_number().clone();
+    let store = crate::network_number::NodeNumber::new(
+        selected.map(|oid| (Arc::clone(db), oid)),
+        slot.clone(),
+    );
+    let mut owner = NumberOwner::new(
+        store,
+        slot.clone(),
+        NumberWaits::for_node(wait),
+        router_reports.clone(),
+    );
     super::heap_futures::spawn_boxed(move || async move {
-        use crate::network_number::NumberTurn;
-        loop {
-            // A control, or the answer a broadcast question left waiting
-            // (#2597).
-            let reply = match owner.next(&mut controls).await {
-                NumberTurn::Closed => break,
-                NumberTurn::Control(control) => {
-                    let before = network.local_network_number().get();
-                    let reply = owner.handle(control).await;
-                    if network.local_network_number().get() != before
-                        && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
-                    {
-                        audit.number_changed();
-                    }
-                    reply
+        let (queue, mut queued) = mpsc::channel(NUMBER_QUEUE);
+        // One task, both polled: the hand-off goes on while the Number work
+        // waits, its router check included, and its end closes the Number
+        // work's queue.
+        let hand_off = async {
+            while let Some(control) = controls.recv().await {
+                router_reports.offer(&control);
+                if let Some(received) = Received::heard(&control)
+                    && queue.try_send(received).is_err()
+                {
+                    slot.turned_away();
                 }
-                NumberTurn::Answer(answer) => answer,
-            };
-            if let Some(npdu) = reply
-                && let Err(error) = network.transport().send_broadcast(&npdu).await
-            {
-                tracing::debug!(%error, "Network-Number-Is broadcast failed");
             }
-        }
+            drop(queue);
+        };
+        let numbers = async {
+            // A control, the answer a broadcast question left waiting
+            // (#2597), or the close of a window of answers.
+            while let Some(turn) = owner.next(&mut queued).await {
+                let before = slot.get();
+                let reply = owner.take(turn, &network).await;
+                if slot.get() != before
+                    && let Some(audit) = audit.as_ref().and_then(std::sync::Weak::upgrade)
+                {
+                    audit.number_changed();
+                }
+                if let Some(npdu) = reply
+                    && let Err(error) = network.transport().send_broadcast(&npdu).await
+                {
+                    tracing::debug!(%error, "Network-Number-Is broadcast failed");
+                }
+            }
+        };
+        tokio::join!(hand_off, numbers);
     })
 }
+
+/// The Number work's queue behind the router hand-off: as deep as the
+/// layer's control queue.
+const NUMBER_QUEUE: usize = 256;
 
 /// Resolve the Device's Max_APDU_Length_Accepted against the transport's
 /// receive capacity, once, at start.

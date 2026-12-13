@@ -87,6 +87,7 @@ use bacnet_types::sync::MutexExt;
 use super::control_rate::{ControlRate, ControlSource, ScControlRateLimit, is_network_message};
 use super::{ScTransport, WebSocketPort, data_attributes};
 use crate::port::{ReceivedNpdu, TransportProvenance};
+use crate::rate_table::RATE_TABLE_SOURCES;
 use crate::sc_frame::{BROADCAST_VMAC, ScMessage, Vmac};
 use crate::warn_throttle::WarnThrottle;
 
@@ -293,7 +294,7 @@ impl ScNpduAdmission {
             state: StdMutex::new(AdmissionState {
                 queued: VecDeque::new(),
                 counts: HashMap::new(),
-                control: ControlRate::new(policy.control_rate),
+                control: ControlRate::new(policy.control_rate, RATE_TABLE_SOURCES),
                 drops: ScNpduDropCounts::default(),
             }),
             drop_warning: WarnThrottle::default(),
@@ -529,8 +530,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// Count-only and saturating: control-message rate drops, per-origin
     /// fairness drops, aggregate-full drops, and closed-receiver drops in
     /// Closed > control rate > fairness > Full order.
-    /// No per-VMAC statistics or wire response is created. A never-started
-    /// transport reports zero.
+    /// No per-VMAC statistics or wire response is created. A transport that
+    /// never started, or whose start failed, reports zero.
     pub fn npdu_drop_counts(&self) -> ScNpduDropCounts {
         self.npdu_admission
             .as_ref()

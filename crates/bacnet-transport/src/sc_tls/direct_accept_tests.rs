@@ -1,7 +1,7 @@
 //! Accept-side matrix for the opt-in direct listener (Refs #615).
 //!
-//! Loopback TLS fixtures only; all credentials are generated in-test with
-//! `rcgen` and no keys or certificates are committed.
+//! Loopback TLS fixtures only; all credentials are generated in-test by the
+//! workspace's test PKI and no keys or certificates are committed.
 
 use super::{DirectAcceptConfig, DirectListener};
 use crate::port::TransportPort;
@@ -16,49 +16,44 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bacnet_test_pki::{Ca, Spec};
 use bytes::{Bytes, BytesMut};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 pub(crate) struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
+    pki: Ca,
     ca: CertificateDer<'static>,
+    node: std::sync::OnceLock<ScNodeTlsConfig>,
 }
 
 impl TestCa {
     pub(crate) fn generate() -> Self {
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.self_signed(&key).unwrap();
+        let pki = Ca::new();
         Self {
-            params,
-            key,
-            ca: cert.der().clone(),
+            ca: pki.der(),
+            pki,
+            node: Default::default(),
         }
     }
 
-    fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, rcgen::KeyPair) {
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        (chain, key)
+    /// The one certificate of this CA's usual dialling node. A node that
+    /// reconnects presents it again, which is what lets it take its place
+    /// back (#2954); [`node_config`](Self::node_config) issues a new leaf,
+    /// and so another holder, on every call.
+    pub(crate) fn node(&self) -> ScNodeTlsConfig {
+        self.node
+            .get_or_init(|| self.node_config(vec!["node".into()]))
+            .clone()
+    }
+
+    fn issue(&self, sans: Vec<String>) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+        let leaf = self.pki.leaf(Spec::names(sans));
+        (leaf.chain(), leaf.key().der())
     }
 
     pub(crate) fn node_config(&self, sans: Vec<String>) -> ScNodeTlsConfig {
         let (chain, key) = self.issue(sans);
-        ScNodeTlsConfig::from_der(
-            vec![self.ca.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        ScNodeTlsConfig::from_der(vec![self.ca.clone()], chain, key).unwrap()
     }
 }
 
@@ -95,7 +90,7 @@ async fn hub_accept(ws_hub: &crate::sc::LoopbackWebSocket, hub_vmac: [u8; 6]) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn start_listener(
@@ -106,12 +101,7 @@ async fn start_listener(
     tokio::sync::mpsc::Receiver<crate::port::ReceivedNpdu>,
 ) {
     let (chain, key) = ca.issue(vec!["localhost".into(), "127.0.0.1".into()]);
-    let tls = ScNodeTlsConfig::from_der(
-        vec![ca.ca.clone()],
-        chain,
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let tls = ScNodeTlsConfig::from_der(vec![ca.ca.clone()], chain, key).unwrap();
     let config = configure(DirectAcceptConfig::new(
         loopback_addr(),
         LISTENER_VMAC,
@@ -140,7 +130,7 @@ async fn dial_and_handshake(
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -163,7 +153,7 @@ async fn accept_valid_handshake_delivers_npdu() {
         .expect("direct build must succeed");
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("NPDU timed out")
@@ -203,7 +193,7 @@ async fn accept_bad_identity_naks_and_closes_without_delivery() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &bad);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("NAK timed out")
@@ -251,7 +241,7 @@ async fn accept_zero_limits_naks_and_closes_without_delivery() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &bad);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("NAK timed out")
@@ -288,17 +278,37 @@ async fn accept_untrusted_client_cert_fails_tls_before_bacnet() {
     let client_ca = TestCa::generate();
     let (mut listener, mut rx) = start_listener(&server_ca, |c| c).await;
     let url = direct_url(&listener.local_addr());
+    let tls_failure = |err: &bacnet_types::error::Error| {
+        crate::sc::ScConnectError::from_error(err).and_then(|e| e.tls_failure())
+    };
+    // Each side trusts only its own CA, so the client refuses the
+    // listener's certificate before the listener reads the client's.
     let refused = super::super::TlsWebSocket::connect_direct(
         &url,
         client_ca.node_config(vec!["node".into()]),
     )
     .await;
-    match refused {
-        Ok(_) => panic!("untrusted client must fail TLS"),
-        Err(err) => {
-            assert!(err.to_string().contains("TLS") || err.to_string().contains("WebSocket"))
-        }
-    }
+    let err = refused.err().expect("untrusted client must fail TLS");
+    assert_eq!(
+        tls_failure(&err),
+        Some(crate::sc::ScTlsFailure::PeerCertificate(
+            crate::sc::ScCertificateRejection::UnknownIssuer
+        )),
+        "{err}"
+    );
+    // A client that trusts the listener but presents a certificate of a CA
+    // the listener does not know: the listener refuses it.
+    let (chain, key) = client_ca.issue(vec!["node".into()]);
+    let stranger = ScNodeTlsConfig::from_der(vec![server_ca.ca.clone()], chain, key).unwrap();
+    let refused = super::super::TlsWebSocket::connect_direct(&url, stranger).await;
+    let err = refused.err().expect("untrusted client must fail TLS");
+    assert_eq!(
+        tls_failure(&err),
+        Some(crate::sc::ScTlsFailure::AlertReceived(
+            crate::sc::ScTlsAlert::UnknownCa
+        )),
+        "{err}"
+    );
     assert!(rx.try_recv().is_err());
     listener.stop().await;
 }
@@ -419,13 +429,9 @@ async fn accept_mu_destination_option_naks_without_delivery() {
     let wire = direct_npdu_wire(
         0x5151,
         None,
-        vec![ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: vec![0xAA],
-        }],
+        vec![ScOption::new(2, true, vec![0xAA]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("MU NAK timed out")
@@ -465,13 +471,9 @@ async fn accept_non_mu_destination_option_still_delivers() {
     let wire = direct_npdu_wire(
         0x5252,
         None,
-        vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0x12, 0x34],
-        }],
+        vec![ScOption::new(31, false, vec![0x12, 0x34]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("non-MU NPDU timed out")
@@ -495,13 +497,9 @@ async fn accept_broadcast_mu_destination_option_drops_without_nak() {
     let wire = direct_npdu_wire(
         0x5353,
         Some([0xFF; 6]),
-        vec![ScOption {
-            option_type: 31,
-            must_understand: true,
-            data: vec![0x12, 0x34, 0x56],
-        }],
+        vec![ScOption::new(31, true, vec![0x12, 0x34, 0x56]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(200), rx.recv())
             .await
@@ -545,7 +543,9 @@ async fn registered_listener(
 async fn assert_accept_direct(hub: &crate::sc::LoopbackWebSocket, expected: u8) {
     // Independent AB.2.8.1 wire vector: no addresses/options, fresh ID,
     // primary-hub status, live accept flag, unchanged 5705/1478 maxima.
-    hub.send(&[5, 0, 0x22, 0x34]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[5, 0, 0x22, 0x34]))
+        .await
+        .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), hub.recv())
         .await
         .unwrap()
@@ -553,22 +553,24 @@ async fn assert_accept_direct(hub: &crate::sc::LoopbackWebSocket, expected: u8) 
     assert_eq!(reply.len(), 10);
     assert_ne!(&reply[2..4], &[0x22, 0x34]);
     assert_eq!(
-        reply,
+        reply[..],
         [
             4, 0, reply[2], reply[3], 1, expected, 0x16, 0x49, 0x05, 0xC6
         ]
     );
     // Address-Resolution must agree with Advertisement's live capability,
     // including after accept-task cancellation or application-intake closure.
-    hub.send(&[2, 0, 0x33, 0x44]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[2, 0, 0x33, 0x44]))
+        .await
+        .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), hub.recv())
         .await
         .unwrap()
         .unwrap();
     if expected == 1 {
-        assert_eq!(reply, [3, 0, 0x33, 0x44]);
+        assert_eq!(reply[..], [3, 0, 0x33, 0x44]);
     } else {
-        assert_eq!(reply, [0, 0, 0x33, 0x44, 2, 1, 0, 0, 7, 0, 45]);
+        assert_eq!(reply[..], [0, 0, 0x33, 0x44, 2, 1, 0, 0, 7, 0, 45]);
     }
 }
 
@@ -583,9 +585,11 @@ async fn accept_registered_bit_is_one_while_listening_and_npdu_reaches_transport
     )
     .await;
     // Direct NPDU with one non-MU proprietary Data Option. No address fields.
-    ws.send(&[1, 1, 0x12, 0x34, 0x3F, 0, 3, 0x12, 0x34, 0x56, 1, 0, 0x30])
-        .await
-        .unwrap();
+    ws.send(Bytes::copy_from_slice(&[
+        1, 1, 0x12, 0x34, 0x3F, 0, 3, 0x12, 0x34, 0x56, 1, 0, 0x30,
+    ]))
+    .await
+    .unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
@@ -664,9 +668,9 @@ async fn registered_listener_reverts_to_zero(drop_listener: bool) {
     squat(addr).await;
     assert_listener_closed(&accept_task, addr, &ca).await;
     // Closed direct intake must neither terminate nor starve the hub intake.
-    hub.send(&[
+    hub.send(Bytes::copy_from_slice(&[
         1, 8, 0x12, 0x35, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 1, 0, 0x40,
-    ])
+    ]))
     .await
     .unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())

@@ -23,6 +23,10 @@ pub(crate) enum AppTransport {
     Link(AnyTransport),
     /// A share of a running router's application entity.
     Router(RouterApplicationPort),
+    /// The shared test link, for a test to fail a stop where a real link
+    /// would (#2637).
+    #[cfg(test)]
+    Test(Box<bacnet_transport::test_transport::TestTransport>),
 }
 
 impl AppTransport {
@@ -31,6 +35,8 @@ impl AppTransport {
         match self {
             Self::Link(transport) => Some(transport),
             Self::Router(_) => None,
+            #[cfg(test)]
+            Self::Test(_) => None,
         }
     }
 }
@@ -63,6 +69,8 @@ macro_rules! each {
         match $self {
             AppTransport::Link($t) => $call,
             AppTransport::Router($t) => $call,
+            #[cfg(test)]
+            AppTransport::Test($t) => $call,
         }
     };
 }
@@ -75,6 +83,10 @@ impl TransportPort for AppTransport {
 
     fn attached_networks(&self) -> &[u16] {
         each!(self, t => t.attached_networks())
+    }
+
+    fn attached_data_links(&self) -> &[DataLink] {
+        each!(self, t => t.attached_data_links())
     }
 
     fn bip_transport(&self) -> Option<&BipTransport> {
@@ -99,6 +111,12 @@ impl TransportPort for AppTransport {
 
     fn bip6_port(&self) -> Option<Bip6Port> {
         each!(self, t => t.bip6_port())
+    }
+
+    /// Only a BACnet/SC link of the stack's own lends its port a view; a
+    /// router's SC port is the router's.
+    fn sc_port_status(&self) -> Option<std::sync::Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.link()?.sc_port_status()
     }
 
     fn retain_network_port_lease_internal(

@@ -25,7 +25,6 @@ use bacnet_client::log_reader::LogCursor;
 use bacnet_services::enrollment_summary::GetEnrollmentSummaryRequest;
 use bacnet_services::file::{FileAccessMethod, FileWriteAccessMethod};
 use bacnet_services::read_range::ReadRangeValidation;
-use bacnet_services::wpm::WriteAccessSpecification;
 
 pub(super) const CLIENT: [u8; 6] = [10, 0, 0, 1, 0xBA, 0xC0];
 /// The local device claiming the instance.
@@ -95,8 +94,9 @@ async fn site() -> (BACnetClient<TestTransport>, SendLog) {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();
@@ -117,10 +117,12 @@ async fn site() -> (BACnetClient<TestTransport>, SendLog) {
 }
 
 /// A queued routed I-Am and its local table row designate one station
-/// after the client's own network number becomes known.
+/// after the client's own network number becomes known. (A device named
+/// by its instance is placed by `confirm`, whose claims are folded the
+/// same way, #2824.)
 #[tokio::test(start_paused = true)]
 async fn a_queued_routed_answer_and_its_local_alias_match_the_canonical_destination() {
-    let (mut client, _) = site().await;
+    let (client, _) = site().await;
     let mut queued = client.get_device_at(DNET, &[STATION]).await.unwrap();
     let mut local = queued.clone();
     local.mac_address = queued.source_address.clone().unwrap();
@@ -130,39 +132,22 @@ async fn a_queued_routed_answer_and_its_local_alias_match_the_canonical_destinat
         address: DeviceAddress::local(&[STATION]).unwrap(),
         instance: Some(INSTANCE),
     };
-    let mac = || Station::Mac {
+    let mac = || Station {
         mac: vec![STATION],
         one_station: false,
     };
-    for target in [Station::Instance(INSTANCE), mac()] {
-        assert_eq!(
-            target.destination(DNET, Some(DNET), &queued),
-            Some(expected.clone())
-        );
-        assert_eq!(
-            target.known(DNET, Some(DNET), std::slice::from_ref(&local)),
-            Some(Ok(expected.clone()))
-        );
-    }
-    queued.object_identifier = ObjectIdentifier::new(ObjectType::DEVICE, INSTANCE + 1).unwrap();
-    let stale = Station::Instance(INSTANCE + 1);
-    assert!(stale.destination(DNET, Some(DNET), &queued).is_some());
-    assert!(
-        stale
-            .known(DNET, Some(DNET), std::slice::from_ref(&local))
-            .is_none()
+    assert_eq!(
+        mac().destination(DNET, Some(DNET), &queued),
+        Some(expected.clone())
     );
     assert_eq!(
         mac().known(DNET, Some(DNET), std::slice::from_ref(&local)),
-        Some(Ok(expected))
+        Some(Ok(expected.clone()))
     );
-    let mut different = local.clone();
-    different.mac_address = bacnet_types::MacAddr::from_slice(&[STATION + 1]);
-    assert!(
-        Station::Instance(INSTANCE)
-            .known(DNET, Some(DNET), &[local, different])
-            .unwrap()
-            .is_err()
+    queued.object_identifier = ObjectIdentifier::new(ObjectType::DEVICE, INSTANCE + 1).unwrap();
+    assert_eq!(
+        mac().known(DNET, Some(DNET), std::slice::from_ref(&local)),
+        Some(Ok(expected))
     );
     client.stop().await.unwrap();
 }
@@ -253,17 +238,7 @@ async fn a_routed_station_with_a_contested_instance_gets_every_service() {
         file_start_position: 0,
         file_data: vec![1, 2, 3],
     };
-    let wpm = vec![WriteAccessSpecification {
-        object_identifier: object,
-        list_of_properties: vec![bacnet_services::common::BACnetPropertyValue {
-            property_identifier: pv,
-            property_array_index: None,
-            value: vec![0x44, 0, 0, 0, 0],
-            priority: Some(12),
-        }],
-    }];
     let specifier = ObjectSpecifier::Type(ObjectType::ANALOG_VALUE);
-    let real = || vec![0x44, 0, 0, 0, 0];
 
     // One call per forwarded method, family by family.
     let results = [
@@ -296,12 +271,6 @@ async fn a_routed_station_with_a_contested_instance_gets_every_service() {
         // Reads.
         refused(to.read_property(&client, object, pv, None).await),
         refused(to.read_property_multiple(&client, vec![spec]).await),
-        // Writes.
-        refused(
-            to.write_property(&client, object, pv, None, real(), Some(12))
-                .await,
-        ),
-        refused(to.write_property_multiple(&client, wpm).await),
         // Change of value.
         refused(to.subscribe_cov(&client, 7, object, false, Some(60)).await),
         refused(to.unsubscribe_cov(&client, 7, object).await),
@@ -332,8 +301,6 @@ async fn a_routed_station_with_a_contested_instance_gets_every_service() {
             S::READ_PROPERTY,
             S::READ_PROPERTY,
             S::READ_PROPERTY_MULTIPLE,
-            S::WRITE_PROPERTY,
-            S::WRITE_PROPERTY_MULTIPLE,
             S::SUBSCRIBE_COV,
             S::SUBSCRIBE_COV,
         ],

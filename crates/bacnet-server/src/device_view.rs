@@ -11,7 +11,9 @@ use bacnet_objects::{
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
     file::{FileConfiguration, FileStorage},
-    property_metadata::{PropertyConformance, PropertyMetadata, PropertyWriteCapability},
+    property_metadata::{
+        PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
+    },
     traits::{
         AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
         EnrollmentEval, EventReporting, LogBuffer,
@@ -74,6 +76,13 @@ impl DeviceExecution {
         } else {
             Self::FullServer { time_sync }
         }
+    }
+
+    /// Whether the Device lists [`NODE_CLIENT_SERVICES`] beside the
+    /// server's: the server then acknowledges a confirmed COV notification
+    /// that no client on the node took (#3029).
+    pub(crate) fn lists_client_services(self) -> bool {
+        matches!(self, Self::Node { .. })
     }
 
     /// Whether the profile executes both time-synchronization services
@@ -236,21 +245,22 @@ impl BACnetObject for DeviceReadView<'_> {
                 &self.property_metadata(),
                 index,
             ),
+            // As long as the claimed revision's Clause 21 production
+            // (#2846): the identity's claim for its Device, the one source
+            // Protocol_Revision and the object-types string have too; the
+            // database's for any other Device it holds.
             P::PROTOCOL_SERVICES_SUPPORTED => {
-                // Clause 21 BACnetServicesSupported: 49 defined bits, MSB first.
-                let mut data = vec![0; 7];
-                for service in self
+                let services = self
                     .context
                     .execution
-                    .services(self.context.clock_available())
-                {
-                    let bit = usize::from(service.to_raw());
-                    data[bit / 8] |= 0x80 >> (bit % 8);
-                }
-                Ok(PropertyValue::BitString {
-                    unused_bits: 7,
-                    data,
-                })
+                    .services(self.context.clock_available());
+                let claimed = self.identity().map_or_else(
+                    || self.context.db.protocol_revision(),
+                    |identity| identity.revision,
+                );
+                Ok(bacnet_objects::device::supported_bits_value(
+                    claimed.services_supported(services),
+                ))
             }
             // The server's bindings, as the request sampled them for the
             // local Device, the identity's (#1369, #2227). Any other Device
@@ -283,6 +293,19 @@ impl BACnetObject for DeviceReadView<'_> {
         }
         let mut rows = self.object.property_metadata().into_owned();
         rows.retain(|row| !self.owns(row.property_identifier));
+        // The zone rows are there only with a clock; this profile executes
+        // UTCTimeSynchronization exactly when it lists it, which requires
+        // both (Table 12-13 footnote 4, #2959).
+        let utc_sync = self.context.clock_available();
+        for row in &mut rows {
+            if matches!(
+                row.property_identifier,
+                P::UTC_OFFSET | P::DAYLIGHT_SAVINGS_STATUS
+            ) {
+                row.presence_condition =
+                    utc_sync.then_some(PropertyPresenceCondition::UtcTimeSynchronization);
+            }
+        }
         if let Some(identity) = self.identity() {
             rows.extend(identity.properties().map(|property| {
                 PropertyMetadata::new(
@@ -305,11 +328,13 @@ impl BACnetObject for DeviceReadView<'_> {
                 PropertyWriteCapability::ReadOnly,
             ));
         }
+        // The server executes each list's service, which requires it
+        // (Table 12-13 footnotes 9 and 18, #2959).
         for &property in COV_LISTS {
             rows.push(PropertyMetadata::new(
                 property,
                 PropertyConformance::Optional,
-                None,
+                Some(PropertyPresenceCondition::CovSubscriptionService),
                 PropertyWriteCapability::ReadOnly,
             ));
         }
@@ -320,6 +345,12 @@ impl BACnetObject for DeviceReadView<'_> {
     // `tests::the_view_forwards_every_read_query` runs each query the trait
     // declares and fails on one this list lacks. The mutating hooks keep their
     // trait defaults: the view borrows the object shared and serves reads only.
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.object.audit_policy()
     }
@@ -332,6 +363,9 @@ impl BACnetObject for DeviceReadView<'_> {
     fn event_reporting(&self) -> Option<&dyn EventReporting> {
         self.object.event_reporting()
     }
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.object.event_standing()
+    }
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.object.enrollment_eval()
     }
@@ -343,6 +377,9 @@ impl BACnetObject for DeviceReadView<'_> {
     }
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         self.object.audit_log()
+    }
+    fn holds_storage_lock(&self) -> bool {
+        self.object.holds_storage_lock()
     }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.object.file_configuration()

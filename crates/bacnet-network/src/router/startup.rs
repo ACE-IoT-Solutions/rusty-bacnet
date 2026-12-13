@@ -70,6 +70,7 @@ impl BACnetRouter {
         let mut port_info = Vec::new();
         let mut configs = Vec::new();
         let mut networks = Vec::new();
+        let mut data_links = Vec::new();
         let mut limit_changes = Vec::new();
         let mut port_counters = Vec::new();
 
@@ -124,6 +125,7 @@ impl BACnetRouter {
                 // value it holds first, so a change in between isn't lost.
                 limit_changes.push(port.transport.max_npdu_changes());
                 networks.push(port.network_number);
+                data_links.extend(port.transport.data_link());
             }
             Engine::new(&configs, tokio_clock(), engine_options).map_err(config_error)
         }
@@ -142,12 +144,10 @@ impl BACnetRouter {
         let ports = std::mem::take(&mut startup.ports);
 
         let network_control_ingress_sequence = Arc::new(AtomicU64::new(0));
-        let shared = Arc::new(Shared::with_counters(
-            engine,
-            control,
-            networks,
-            port_counters,
-        ));
+        let shared = Arc::new(
+            Shared::with_counters(engine, control, networks, port_counters)
+                .with_data_links(data_links),
+        );
 
         let (send_txs, send_rxs): (Vec<_>, Vec<_>) = (0..ports.len())
             .map(|index| {

@@ -25,8 +25,8 @@ fn notification(
     process: u32,
     object: ObjectIdentifier,
     time_remaining: u32,
-) -> COVNotificationRequest {
-    COVNotificationRequest {
+) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: object,
@@ -42,16 +42,16 @@ fn notification(
 
 /// `received` as the client's notification channel would carry it, from
 /// `mac` with `routed` as its source network and address.
-fn received(mac: &[u8], routed: Option<(u16, &[u8])>) -> COVEvent {
+fn received(mac: &[u8], routed: Option<(u16, &[u8])>) -> CovEvent {
     let source = routed.map(|(network, address)| NpduAddress {
         network,
         mac_address: MacAddr::from_slice(address),
     });
-    COVEvent::Object(ReceivedCOVNotification::new(
+    CovEvent::Object(ReceivedCOVNotification::new(
         notification(1, ai(1), 60),
         mac,
         &source,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ))
 }
 
@@ -171,7 +171,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
                     ai(1),
                     false,
                     60,
-                    ManagedCOVSubscriptionOptions::default()
+                    ManagedCovSubscriptionOptions::default()
                         .with_renewal_margin(Duration::from_secs(10)),
                 )
                 .await
@@ -191,14 +191,14 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     relay_notification(&router, Some((NETWORK, &STATION)), 3).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::NotificationObserved {
+        ManagedCovSubscriptionEvent::NotificationObserved {
             time_remaining: 3,
             renew_after: Duration::ZERO,
         }
     );
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
+        ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
     );
 
     let (renewal, request) = routed_subscribe(&mut rx).await;
@@ -206,7 +206,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }
@@ -230,15 +230,15 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     );
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();
     router.stop().await.unwrap();
 }
 
-fn renew_early() -> ManagedCOVSubscriptionOptions {
-    ManagedCOVSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
+fn renew_early() -> ManagedCovSubscriptionOptions {
+    ManagedCovSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
 }
 
 /// A subscription to a station named by its address takes the router its
@@ -311,7 +311,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }
@@ -341,7 +341,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, invoke_id).await;
     cancel.await.unwrap().unwrap();
 
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();

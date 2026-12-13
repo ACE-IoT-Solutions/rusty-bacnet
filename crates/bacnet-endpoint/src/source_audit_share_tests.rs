@@ -33,7 +33,7 @@ async fn requests_among(
 /// ends them all.
 #[tokio::test(start_paused = true)]
 async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let burst: Vec<_> = (0..SLOTS)
         .map(|_| endpoint.read(Station::local(&mac(SILENT))))
@@ -50,7 +50,7 @@ async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
     drop(source);
     endpoint.stop().await;
     for read in burst {
-        assert!(bounded(read).await.unwrap().is_err());
+        assert!(bounded_for(STEP, read).await.unwrap().is_err());
     }
 }
 
@@ -60,7 +60,7 @@ async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
 /// goes at once.
 #[tokio::test(start_paused = true)]
 async fn the_stations_of_another_network_share_its_lane() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let reads: Vec<_> = (0..LANE_SHARE + 2)
         .map(|n| {
@@ -79,7 +79,7 @@ async fn the_stations_of_another_network_share_its_lane() {
     drop(source);
     endpoint.stop().await;
     for read in reads {
-        assert!(bounded(read).await.unwrap().is_err());
+        assert!(bounded_for(STEP, read).await.unwrap().is_err());
     }
 }
 
@@ -90,9 +90,17 @@ async fn the_stations_of_another_network_share_its_lane() {
 #[tokio::test(start_paused = true)]
 async fn requests_admitted_together_go_the_interval_apart() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
-    endpoint.session.client_config.apdu_timeout_ms = 60_000;
+    let mut endpoint = unstarted_source(recipient, None).await;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     endpoint.start(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let reads: Vec<_> = (0..LANE_SHARE + 2)
@@ -111,7 +119,7 @@ async fn requests_admitted_together_go_the_interval_apart() {
             .await;
     }
     let mut late = requests_among(&mut endpoint, LANE_SHARE + 1).await;
-    crate::session::eventually::eventually(
+    bacnet_test_support::wait_until_for(
         Duration::from_millis(100),
         "only the one sent holds a slot",
         async || source.available_operations() == SLOTS - 1,
@@ -131,7 +139,7 @@ async fn requests_admitted_together_go_the_interval_apart() {
     }
     assert!(requests_among(&mut endpoint, 2).await.is_empty());
     for read in reads {
-        assert!(bounded(read).await.unwrap().is_ok());
+        assert!(bounded_for(STEP, read).await.unwrap().is_ok());
     }
     drop(source);
     endpoint.stop().await;
@@ -145,9 +153,17 @@ async fn requests_admitted_together_go_the_interval_apart() {
 #[tokio::test(start_paused = true)]
 async fn a_request_waiting_for_its_turn_keeps_no_one_out_of_its_lane() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
-    endpoint.session.client_config.apdu_timeout_ms = 60_000;
+    let mut endpoint = unstarted_source(recipient, None).await;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     endpoint.start(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let at = |last| Station::routed(&mac(ROUTER), REMOTE_NETWORK, &mac(last));

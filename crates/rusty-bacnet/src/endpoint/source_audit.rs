@@ -7,14 +7,14 @@
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 
-use bacnet_endpoint::bip::BipEndpointBuilder;
+use bacnet_endpoint::NodeBuilder;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::link::LinkSpec;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::enums::ObjectType;
+use bacnet_types::hex;
 use bacnet_types::primitives::ObjectIdentifier;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -47,24 +47,12 @@ impl AuditLink {
         match self {
             Self::Bip(_) => address.parse().ok().map(Binding::Bip),
             Self::Sc(_) => {
-                let digits: String = match address.len() {
-                    12 => address.into(),
-                    // A colon between every pair of digits, and nowhere else.
-                    17 if address
-                        .bytes()
-                        .enumerate()
-                        .all(|(index, byte)| (byte == b':') == (index % 3 == 2)) =>
-                    {
-                        address.split(':').collect()
-                    }
-                    _ => return None,
+                // Twelve digits, or a colon between every pair of them and
+                // nowhere else.
+                let octets: [u8; 6] = match address.len() {
+                    12 => hex::decode_array(address).ok()?,
+                    _ => hex::decode_separated_array(address, ':').ok()?,
                 };
-                if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return None;
-                }
-                let octets: Vec<u8> = (0..6)
-                    .map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).ok())
-                    .collect::<Option<_>>()?;
                 Some(Binding::Mac(MacAddr::from_slice(&octets)))
             }
             // Digits only: `u8::from_str` would also take a sign.
@@ -157,20 +145,11 @@ fn routed(address: &str) -> Option<Option<Binding>> {
         Some((mac, mark)) => (mac, Some(mark)),
         None => (rest, None),
     };
-    let hex = mac.strip_prefix("0x").or(mac.strip_prefix("0X"))?;
+    let digits = mac.strip_prefix("0x").or(mac.strip_prefix("0X"))?;
     if network.is_empty() || !network.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let octets = (!hex.is_empty()
-        && hex.len().is_multiple_of(2)
-        && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| {
-        (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
-            .collect::<Option<Vec<u8>>>()
-    })
-    .flatten();
+    let octets = hex::decode_vec(digits).ok();
     let one_station = mark.is_some();
     let marked_ok = match (mark, &octets) {
         (None, _) => true,
@@ -402,46 +381,53 @@ impl SourceAuditKeywords {
             .map_err(to_py_err)
     }
 
-    /// Add the B/IP Device routes to the B/IP builder.
-    pub(super) fn bind(&self, builder: BipEndpointBuilder) -> BipEndpointBuilder {
-        self.bindings
-            .iter()
-            .fold(builder, |builder, (device, address)| match address {
-                Binding::Bip(address) => builder.source_audit_device_binding(*device, *address),
-                Binding::Mac(_) | Binding::Routed { .. } => builder,
-            })
-    }
-
-    /// Select the Reporter on `session`, with the routes of a link other
-    /// than B/IP and the routed ones of any link. Its start refuses a
-    /// Reporter that isn't an Audit Reporter in the database, with a
-    /// BacnetError naming it.
-    pub(super) fn select<T: TransportPort + 'static>(
+    /// Select the Reporter on `builder`, with its Device routes: a direct
+    /// one as the link's peer, which `bip` reads from an IPv4 B/IP address
+    /// and `mac` from an SC or MS/TP MAC, and the routed ones of any link.
+    /// The parse gives each link only its own format, so neither ever
+    /// meets another link's address. The node's start refuses a Reporter
+    /// that isn't an Audit Reporter in the database, with a BacnetError
+    /// naming it.
+    pub(super) fn select<L: LinkSpec>(
         &self,
-        session: EndpointSession<T>,
-    ) -> EndpointSession<T> {
+        builder: NodeBuilder<L>,
+        bip: impl Fn(SocketAddrV4) -> Option<L::Peer>,
+        mac: impl Fn(&MacAddr) -> Option<L::Peer>,
+    ) -> NodeBuilder<L> {
         self.bindings
             .iter()
-            .fold(session, |session, (device, address)| match address {
-                Binding::Mac(mac) => session.with_source_audit_device_binding(*device, mac.clone()),
-                Binding::Routed {
-                    network,
-                    mac,
-                    one_station: false,
-                } => {
-                    session.with_source_audit_routed_device_binding(*device, *network, mac.clone())
+            .fold(builder, |builder, (device, address)| {
+                let peer = match address {
+                    Binding::Bip(address) => bip(*address),
+                    Binding::Mac(address) => mac(address),
+                    Binding::Routed {
+                        network,
+                        mac,
+                        one_station: false,
+                    } => {
+                        return builder.source_audit_routed_device_binding(
+                            *device,
+                            *network,
+                            mac.clone(),
+                        );
+                    }
+                    Binding::Routed {
+                        network,
+                        mac,
+                        one_station: true,
+                    } => {
+                        return builder.source_audit_routed_one_station_binding(
+                            *device,
+                            *network,
+                            mac.clone(),
+                        );
+                    }
+                };
+                match peer {
+                    Some(peer) => builder.source_audit_device_binding(*device, peer),
+                    None => builder,
                 }
-                Binding::Routed {
-                    network,
-                    mac,
-                    one_station: true,
-                } => session.with_source_audit_routed_one_station_binding(
-                    *device,
-                    *network,
-                    mac.clone(),
-                ),
-                Binding::Bip(_) => session,
             })
-            .with_source_audit_reporter(self.reporter)
+            .source_audit_reporter(self.reporter)
     }
 }

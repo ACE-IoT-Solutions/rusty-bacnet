@@ -9,6 +9,7 @@
 //! `stop()` raises what any call raises then, and the first call after a
 //! restart makes the handle again from what named it.
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use bacnet_ops::PropertyRef;
@@ -75,15 +76,7 @@ impl Core {
     where
         F: Future<Output = PyResult<R>>,
     {
-        // Boxed, as the deepest async chain in this crate runs through
-        // here: a station lookup down to a link's send. Unboxed, the
-        // crate needed rustc's whole default recursion limit, 128, when
-        // this was boxed (#2617), and boxed 109; the chain below has grown
-        // since, and boxed the crate now needs 115 (114 fails), as it did
-        // before this hold moved into `run`. Boxing it as a trait object
-        // needs the same. One allocation per Python Device call, off the
-        // Rust request path.
-        let (held, style) = Box::pin(self.hold()).await?;
+        let (held, style) = self.hold().await?;
         // The call's own clone goes before the lease does: `held`
         // outlives the call's future.
         let result = call(held.device.clone(), style).await;
@@ -112,7 +105,17 @@ impl Core {
 
 /// The handle `named` names on `client`.
 async fn make(client: OpsClient, named: &Named) -> PyResult<OpsDevice> {
-    super::device(&client, named).await
+    // A trait object, for rustc's recursion limit (see `lib.rs`): the
+    // lookup runs through bacnet-ops and bacnet-client down to a BACnet/SC
+    // direct dial, and proving `Send` for each Python call that makes or
+    // holds a handle walked all of it. Behind `dyn Future + Send` that
+    // proof starts again here, which took the crate's need from 118 to 99
+    // (#3026); `Box::pin` alone keeps the future's type, and needed 121.
+    // One allocation per handle made (when the client has none for it),
+    // off the request path.
+    let made: Pin<Box<dyn Future<Output = PyResult<OpsDevice>> + Send + '_>> =
+        Box::pin(super::device(&client, named));
+    made.await
 }
 
 /// One device, as a `BACnetClient` reaches it: what `await
@@ -120,9 +123,10 @@ async fn make(client: OpsClient, named: &Named) -> PyResult<OpsDevice> {
 ///
 /// Made from an address (`"192.168.1.10"`, `"mstp:5"`, `"2:0x05"`, a
 /// `discover()` row) it is pinned there. Made from an instance (`1234`,
-/// `"2:1234"`) it follows the instance: when the device stops answering at
-/// its address and one other address claims the instance, the handle
-/// moves there. Its calls go one at a time to the device, with the
+/// `"2:1234"`) it follows the instance, from where a device confirmed it to
+/// the client's own question (#2824): when the device stops answering at
+/// its address and one other address claims the instance and answers as
+/// it, the handle moves there. Its calls go one at a time to the device, with the
 /// client's other high-level calls to it.
 ///
 /// A handle belongs to its client. After the client's `stop()`, a call

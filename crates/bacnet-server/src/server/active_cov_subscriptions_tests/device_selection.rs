@@ -4,8 +4,8 @@ use super::*;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_encoding::primitives::encode_app_object_id;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::who_has::{IHaveRequest, WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -69,21 +69,17 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                 let ack = wire
                     .rpm(vec![
                         (device(), vec![(property, None)]),
+                        // Both lists are required of a server that runs the
+                        // COV services (#2959), and REQUIRED beside ALL on
+                        // two Devices outgrows one reply: ALL alone selects
+                        // them.
                         (
                             wildcard(),
-                            vec![
-                                (property, None),
-                                (PropertyIdentifier::ALL, None),
-                                (PropertyIdentifier::OPTIONAL, None),
-                            ],
+                            vec![(property, None), (PropertyIdentifier::ALL, None)],
                         ),
                         (
                             other,
-                            vec![
-                                (property, None),
-                                (PropertyIdentifier::ALL, None),
-                                (PropertyIdentifier::OPTIONAL, None),
-                            ],
+                            vec![(property, None), (PropertyIdentifier::ALL, None)],
                         ),
                     ])
                     .await;
@@ -92,12 +88,12 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                     device()
                 );
                 let lists = rows(&ack, property);
-                assert_eq!(lists.len(), 7);
-                assert!(lists[..4].iter().all(|list| !list.is_empty()));
-                assert!(lists[4..].iter().all(Vec::is_empty));
+                assert_eq!(lists.len(), 5);
+                assert!(lists[..3].iter().all(|list| !list.is_empty()));
+                assert!(lists[3..].iter().all(Vec::is_empty));
                 // Finite Multiple lifetimes can tick between requests. Within
                 // one RPM response all selected rows share a single snapshot.
-                assert!(lists[..4].iter().all(|list| list == &lists[0]));
+                assert!(lists[..3].iter().all(|list| list == &lists[0]));
             }
             let property = PropertyIdentifier::OBJECT_IDENTIFIER;
             let mut expected = BytesMut::new();
@@ -171,13 +167,13 @@ async fn lowest_device_owns_wildcard_reads_and_both_live_cov_lists_in_both_order
                     response.device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION => {
-                    let cov = COVNotificationRequest::decode(&request.service_request).unwrap();
+                    let cov = CovNotificationRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE => {
                     let cov =
-                        COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                        CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                     processes.push(cov.subscriber_process_identifier);
                     cov.initiating_device_identifier
                 }

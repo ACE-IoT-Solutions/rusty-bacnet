@@ -4,7 +4,7 @@ description: "BACnetClient and its options, results and SC credential inspection
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The client, its options and what its methods return. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -49,6 +49,22 @@ Entry is exclusive; entering an already running or closing client fails.
 starts it: `async with` only enters it, and once stopped it stays
 stopped (ask the endpoint for another). Its `stop()` ends the client
 role alone.
+
+Cancelling a confirmed call (a task cancelled, `asyncio.wait_for`
+running out) gives its request up and keeps the request's invoke ID out
+of use for one APDU timeout (#3037), even if its frame never went out.
+The client's pool of invoke IDs serves every device: 256, or 192 for a
+client beside an endpoint's server. Cancelling faster than about that
+pool per APDU timeout uses it up, and the next request then fails at
+once with a `BacnetError` saying the invoke IDs are exhausted: at the
+default 6 s, from about 30 to 40 cancels a second, as with
+`asyncio.wait_for(read, 1.0)` at 37 or more at once over devices that
+don't answer. A request left to its own timeout keeps its ID longer
+still, through its retries, but a timeout around each call never frees
+an ID sooner than one APDU timeout after the cancel: to get more
+requests through, set the APDU timeout (`apdu_timeout_ms`, or an
+endpoint's request settings) to what the devices need. Holding IDs per
+device instead is #3051.
 
 Usage:
 
@@ -131,6 +147,11 @@ def __init__(
     sc_npdu_per_origin_limit: int | None = None,
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
+    sc_peer_chain_limit: int | None = None,
+    sc_hub_name_check: ScHubNameCheck | None = None,
+    sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy | None = None,
     sc_control_rate_limit: tuple[int, int] | None = None,
     router: Optional[BACnetRouter] = None,
     write_policy: Optional[WritePolicy] = None,
@@ -203,6 +224,54 @@ least 1, default 10000) bounds each hub dial and Connect-Request.
 Follow the link with `connection_events()` and
 `connection_status()` (#1829).
 
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`. Read what a connection negotiated from
+`(await client.sc_peer_info()).tls`. A dial this policy refuses
+raises `BacnetTransportError` with `sc_key_exchange_failure` set.
+
+`sc_authentication` (#2872, SC only, else ValueError): the TLS
+authentication policy of every hub dial, an
+`ScAuthenticationPolicy` name; any other value raises ValueError.
+None, the default, is `"any-supported"`. `"ml-dsa-required"`
+needs `sc_key_exchange="hybrid-required"` (ValueError otherwise)
+and ML-DSA-65 or ML-DSA-87 files for `sc_ca_cert`,
+`sc_client_cert` and `sc_client_key`; a file of another kind is
+refused when the connection is set up, before any dial. A dial the
+policy refuses raises `BacnetTransportError` whose message names
+both policies and what to check. Read the policy a connection ran
+under from `(await client.sc_peer_info()).authentication_policy`.
+
+`sc_peer_chain_limit` (#2891, SC only, else ValueError): how many
+certificates the hub may present, its own included. None, the
+default, is 4; a value outside 1 to 16 raises ValueError, a
+negative one OverflowError. A longer chain is refused before any of
+it is checked, and the dial's `BacnetTransportError` names the
+count and the limit, which its `sc_peer_chain_refusal` holds
+(#2889). It counts certificates, not bytes.
+
+`sc_hub_name_check` (#2855, SC only, else ValueError):
+`"required"` (None, the default) refuses a hub whose certificate
+does not name the host of `sc_hub` (or `sc_failover_hub`);
+`"off"` accepts it once the chain, dates and key usage have
+passed, and logs a warning for each connection. Any other value
+raises ValueError. Turned off with no key pin, any holder of a
+certificate from the site CA who can take the hub's address can pose
+as the hub. `(await client.sc_peer_info()).tls["peer_name"]` says
+what a connection showed.
+
+`sc_hub_key_pins` (#2855, SC only, else ValueError): up to 8 key
+pins, each `"spki-sha256:"` and 64 hex digits, that the hub's key
+must match, in addition to every other check and never instead of
+one. Take a hub's pin from its certificate file: the
+`spki_sha256` of its `inspect_sc_pem_files` certificate, which
+`bacnet sc-check` also prints. A pin that does not parse, a ninth
+or a repeated one raises ValueError. A dial to a hub whose key
+matches none raises `BacnetTransportError` naming the key
+presented. Pins apply to hub dials only, never to direct
+connections.
+
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the client as a BBMD (B/IP only), or register it with a BBMD on
 another subnet as a foreign device, so its Who-Is reaches that
@@ -273,6 +342,10 @@ BSDs never let two sockets share one address and port this way, so
 there the keyword only lets a stack bound to `0.0.0.0` or `::`
 start beside one bound to a specific address (a B/IPv6 foreign
 device), or the reverse. Another transport raises ValueError.
+
+`apdu_timeout_ms` (default 6000) is how long one attempt of a
+confirmed request waits for its answer: 1 to 4294967295, the range
+a Device can state, else ValueError.
 
 `min_request_interval_ms` (default 0, no pacing; at most
 3,600,000, else ValueError) paces the confirmed requests to each
@@ -382,11 +455,23 @@ station 255 or a gateway's two-octet station, takes the suffix
 routed station with no learned router is asked directly
 first;
 - an instance, `1234` (an int or text) or `"2:1234"` on network
-2, gives a handle that follows the instance: the one address
-claiming it, or the one that answers a Who-Is for it, sent where
-`resolve_scope` says for a bare instance (this network alone by
-default) and to the network named otherwise, waiting up to 3
-seconds;
+2, gives a handle that follows the instance, placed only where a
+device confirmed it to the client's own question (#2824). Unless
+a row added with `add_device` claims it, one Who-Is for it goes
+first (where `resolve_scope` says for a bare instance, this
+network alone by default, and to the network named otherwise),
+its answers given half a second on this network and 3 seconds
+beyond it or with a routed claim, or up to 3 seconds when nothing
+claims it; then each address claiming it is asked which device
+answers there: one read of its Device object (a claim that
+doesn't answer holds it for the client's timeout and retries,
+about 24 seconds at the defaults). A placement so costs about
+half a second on this network. While a handle follows the
+instance a new one joins it; once the last is dropped the next is
+placed again. A handle placed on a lone claim is so only
+provisionally for 3 seconds: another address claiming the
+instance then makes the next handle or write ask again. An I-Am
+confirms nothing, as anyone can send one;
 - a `discover()` row or a `DiscoveredDevice` pins the handle to
 its address, knowing its instance.
 
@@ -395,9 +480,14 @@ ValueError, when the call is made. On await: an address the
 client's link can't reach raises ValueError, as does a local
 address on `transport="router"`; an instance no address claims
 and none answered for, or a routed address with no router known,
-`BacnetLookupError`; an instance two or more addresses claim
-`BacnetAmbiguousDeviceError`, whose `candidates` are each a
-target.
+`BacnetLookupError`, and so does an instance whose one claim's
+device didn't answer as it, asked (its `at` the address asked),
+one placed while handles follow it elsewhere (`candidate` the
+address that confirmed it), and one settled with the discovery
+table full;
+an instance two or more addresses claim, when none confirms it or
+two or more might be it, `BacnetAmbiguousDeviceError`, whose
+`candidates` are each a target.
 
 ### BACnetClient.read_property_multiple
 
@@ -458,7 +548,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "value": PropertyValue | None, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.read_property_multiple_from_devices
@@ -480,7 +572,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "results": list[ReadAccessResult] | None, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.write_property_to_devices
@@ -507,7 +601,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.who_is
@@ -875,6 +971,21 @@ relayed with this network's own number as SNET for a request sent
 straight to the device. A rise means a station is answering for
 other devices. RuntimeError before start and after stop.
 
+### BACnetClient.network_number_disagreements
+
+```python
+def network_number_disagreements(self) -> Awaitable[int]
+```
+
+How many windows of answers to the client's What-Is-Network-Number
+decided nothing since start because the answers disagreed or may
+have (#2826), so it kept the number it held: they named two numbers,
+agreed on a network the client reaches through a router that a
+router on its link answered it routes to, or an answer may have been
+lost. A rise means stations on the link claim different numbers for
+it, or controls come faster than the client takes them. Always zero for an endpoint's client, whose endpoint
+holds the number. RuntimeError before start and after stop.
+
 ### BACnetClient.network_reports
 
 ```python
@@ -1123,7 +1234,10 @@ Add a device to the discovery table manually (useful when address is known witho
 
 The table holds one device per address: adding an instance at an
 address that holds another replaces it, so `get_device()` no longer
-finds the instance that was there (#2560).
+finds the instance that was there (#2560). A row added so is the
+application's own word: `device(instance)` places a handle there
+without a Who-Is or a question to the device (#2824), so add only an
+address known to be the device's.
 
 ### BACnetClient.expect_confirmed_cov
 
@@ -2042,6 +2156,7 @@ Properties:
 - `role: Literal["identity", "peer_trust"]`
 - `index: int`
 - `sha256: bytes`
+- `spki_sha256: str | None`: The key pin of the certificate's public key (#2855), as `sc_hub_key_pins` takes it: `"spki-sha256:"` and 64 lowercase hex digits; `None` when the certificate does not parse. Take a hub's pin from its certificate file this way, never from a dial that was refused.
 - `metadata: ScCertificateMetadata | None`
 - `validity: Literal["unavailable", "invalid_interval", "not_yet_valid", "expired", "within_interval"]`
 - `expiry: Literal["not_assessed", "none", "warning", "alarm"]`
@@ -2089,7 +2204,11 @@ Frozen, owned untrusted certificates from one failed outbound TLS attempt.
 
 No accepted connection identity or verification result is implied. Missing
 evidence does not prove that the peer sent no certificates. Metadata is
-informational; retaining this value owns no network resources.
+informational; retaining this value owns no network resources. It keeps
+the leaf first and at most one certificate more than the node's peer
+chain limit: a longer chain is refused on its count (#2891), which the
+error's message names. The repr counts the certificates kept
+(`kept_certificates`).
 
 Properties:
 
@@ -2110,6 +2229,12 @@ Properties:
 - `handshake_kind: Literal["full", "resumed", "unknown"]`
 - `protocol_version: str | None`
 - `cipher_suite: str | None`
+- `tls: ScTlsReport`: What the handshake negotiated, with the names every surface uses (#2871). `protocol_version` and `cipher_suite` keep the TLS library's own spellings; `tls` has the IANA names.
+- `key_exchange_group: str | None`: The key-exchange group's IANA name, such as `"X25519MLKEM768"`.
+- `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
+- `key_exchange_policy: ScKeyExchangePolicy`: This end's policy at the handshake.
+- `authentication_policy: ScAuthenticationPolicy`: This end's authentication policy at the handshake (#2872).
+- `hello_retry: bool | None`: Whether a full handshake took a HelloRetryRequest; None when the TLS library does not say.
 - `leaf_sha256: bytes`
 - `certificates: tuple[ScPeerCertificate, ...]`
 
@@ -2143,6 +2268,8 @@ Properties:
 - `cause_detail: str | None`: Diagnostic text for a `websocket`, `tls` or `other` cause; not stable.
 - `error_class: ErrorClass | None`: The NAK's error class, for a `nak` cause.
 - `error_code: ErrorCode | None`: The NAK's error code, for a `nak` cause.
+- `key_exchange_failure: ScKeyExchangeFailure | None`: For a `tls` cause that is a refusal by this end's key-exchange policy (#2871); None for every other cause.
+- `peer_chain_refusal: ScPeerChainRefusal | None`: For a `tls` cause that is this end refusing the hub's chain for its length (#2889); None for every other cause.
 - `attempt: int | None`: The reconnect round, starting at 1 and saturating at 2\*\*32 - 1. For `reconnect_gave_up`, the last round dialled, or zero.
 - `backoff: float | None`: Seconds waited before the round containing this `reconnect_attempt`.
 
@@ -2299,7 +2426,8 @@ two devices claiming one instance at different addresses, included.
 `link_sender` is who put the frame on this node's link, in
 `Frame.peer`'s form; `link_source` is the source MAC the stack takes,
 in the address form the calls take on that link (`"ip:port"`,
-`"bip6:0x0004D2"`, an SC VMAC in colon hex, `"mstp:5"`). See "I-Am
+`"bip6:0x0004D2"`, an SC VMAC in colon hex, `"mstp:5"`; a MAC of
+another length than the link's as `"0x"` and hex, #2926). See "I-Am
 arrivals" in docs/python-api.md for who is who on each link. The
 parameters are kept as sent, odd ones included. A record compares,
 hashes, copies and pickles by its fields.
@@ -2415,4 +2543,111 @@ Keys:
 - `request_index: int`
 - `device_instance: int`
 - `error: BacnetError | None`
+
+## ScCertificateAlgorithms
+
+`class ScCertificateAlgorithms(TypedDict)`
+
+One certificate's two algorithms, by name.
+
+Keys:
+
+- `public_key: str`
+- `signature: str`
+
+## ScTlsReport
+
+`class ScTlsReport(TypedDict)`
+
+What one BACnet/SC TLS connection negotiated (#2871). The same names
+are used by the `bacnet` tool and its MCP server.
+
+Only `leaf` describes authentication, and only the leaf certificate:
+the path above it is not judged. `presented` holds the other
+certificates the peer sent, in the order sent and not verified.
+
+Keys:
+
+- `side: Literal["dialled", "accepted"]`
+- `key_exchange_policy: ScKeyExchangePolicy`
+- `key_exchange_policy_note: str | None`: Set for a policy other than the default: what it gives up, or that a configured `"prefer-hybrid"` fell back.
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the configuration asked for `"prefer-hybrid"` and the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `authentication_policy: ScAuthenticationPolicy`: This end's authentication policy at the handshake (#2872).
+- `authentication_policy_note: str | None`: Set for a policy other than the default: what it refuses.
+- `key_exchange_group: str | None`: The group's IANA name, such as `"X25519MLKEM768"`; its code point when it has no name here; None when the TLS library named none.
+- `key_exchange_kind: Literal["hybrid", "classical", "unknown"]`
+- `tls_version: str | None`: `"TLS 1.3"`.
+- `cipher_suite: str | None`: The suite's IANA name, such as `"TLS_AES_256_GCM_SHA384"`.
+- `handshake: Literal["full", "resumed", "unknown"]`
+- `hello_retry: bool | None`: Whether a full handshake took a HelloRetryRequest; None when the TLS library does not say (a resumed handshake).
+- `leaf: ScCertificateAlgorithms`
+- `leaf_authentication: Literal["leaf-post-quantum", "leaf-classical", "unknown"]`
+- `presented: list[ScCertificateAlgorithms]`
+- `presented_omitted: int`
+- `peer_name: Literal["matched", "not-matched", "not-observed", "not-checked"]`: Whether the peer's certificate named the host this end dialled (#2855): `"not-matched"` only on a hub dial with the hub name check off, `"not-observed"` on a resumed session (checked when it began), `"not-checked"` when this end accepted the connection.
+- `key_pin: Literal["matched", "none-set"]`: `"matched"` when the peer's key matched one of the hub key pins. With pins set, a key that matched none was refused.
+- `peer_chain_limit: int`: This end's `sc_peer_chain_limit` when the connection was made (#2902): the most certificates the peer could present, its leaf included. Kept with the session, so a later configuration does not change it.
+- `peer_signature_scheme: str`: The signature scheme of the peer's handshake signature (its CertificateVerify, #2904) by IANA name, such as `"ecdsa_secp256r1_sha256"` or `"mldsa65"`; its code point when it has no name here; `"not-observed"` on a resumed session, which carries none (the peer signed when the session began).
+
+## ScKeyExchangeFailure
+
+`class ScKeyExchangeFailure(TypedDict)`
+
+A handshake refused by this end's key-exchange policy (#2871).
+
+The apparent cause travels unauthenticated, so a station on the network
+path can produce it. `hint` says what to check; a failed handshake is
+never by itself a reason to lower the policy.
+
+Keys:
+
+- `kind: Literal["no-common-group", "refused-offer", "outside-policy", "other"]`
+- `policy: ScKeyExchangePolicy`
+- `negotiated: str | None`: For `outside-policy`: the group the handshake settled on, if named.
+- `detail: str`
+- `hint: str`
+
+## ScPeerChainRefusal
+
+`class ScPeerChainRefusal(TypedDict)`
+
+A peer's certificate chain this end refused for its length (#2891,
+\#2889). Refused on the count alone, before any certificate in it was
+checked, so it says nothing about whether the chain is trusted.
+
+Keys:
+
+- `presented: int`: How many certificates the peer presented, its leaf included.
+- `limit: int`: This end's `sc_peer_chain_limit`.
+
+## ScHubSession
+
+`class ScHubSession(TypedDict)`
+
+One registered hub client and what its TLS handshake negotiated.
+
+Keys:
+
+- `vmac: str`: Six octets as hex, colon-separated.
+- `device_uuid: str`: Sixteen octets as hex.
+- `peer_address: str`
+- `tls: ScTlsReport`
+
+## ScHubNameCheck
+
+```python
+ScHubNameCheck = Literal["required", "off"]
+```
+
+## ScKeyExchangePolicy
+
+```python
+ScKeyExchangePolicy = Literal["prefer-hybrid", "classical-only", "hybrid-required"]
+```
+
+## ScAuthenticationPolicy
+
+```python
+ScAuthenticationPolicy = Literal["any-supported", "ml-dsa-required"]
+```
 <!-- generated:end -->

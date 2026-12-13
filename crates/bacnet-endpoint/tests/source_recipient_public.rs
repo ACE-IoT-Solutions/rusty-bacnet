@@ -1,9 +1,14 @@
-//! Consumer-level proof: ClientOnly recipient writes need no private DB access.
+//! Consumer-level proof: a source Reporter's recipient writes need no
+//! private DB access. (Before #2617 PR 5b this ran on a client-only
+//! session; a Reporter's node now has its Device and serves, with a server
+//! that decides mutations.)
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
-use bacnet_endpoint::{DeviceIdentity, bip::BipEndpointBuilder, session::SessionRole};
+use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
+use bacnet_test_support::bounded;
+use bacnet_transport::link::BipLink;
 use bacnet_transport::{bip::BipTransport, bvll::decode_bip_mac};
 use bacnet_types::{
     constructed::{BACnetAuditNotification, BACnetRecipient},
@@ -11,7 +16,6 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use std::net::{Ipv4Addr, SocketAddrV4};
-use tokio::time::{Duration, timeout};
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
@@ -34,10 +38,7 @@ async fn logger() -> (
     (net, rx, SocketAddrV4::new(ip.into(), port))
 }
 async fn record(rx: &mut bacnet_network::layer::ApduReceiver) -> BACnetAuditNotification {
-    let packet = timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let packet = bounded(rx.recv()).await.unwrap();
     let Apdu::UnconfirmedRequest(pdu) = decode_apdu(packet.apdu).unwrap() else {
         panic!("unconfirmed Audit record")
     };
@@ -69,14 +70,16 @@ async fn client_only_public_recipient_write_delivers_old_and_new_and_preserves_n
     reporter.set_audit_level(AuditLevel::NONE).unwrap();
     reporter.set_issue_confirmed_notifications(false).unwrap();
     db.add(Box::new(reporter)).unwrap();
-    let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
+    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .device(DeviceIdentity::new(123, 42).unwrap())
         .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1))
         .source_audit_device_binding(oid(ObjectType::DEVICE, 999), old_addr)
         .source_audit_device_binding(oid(ObjectType::DEVICE, 1000), new_addr)
-        .build_session()
-        .unwrap()
-        .with_source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1));
+        .build()
+        .await
+        .unwrap();
     assert!(
         session
             .write_audit_recipient(Some(device(1000)))

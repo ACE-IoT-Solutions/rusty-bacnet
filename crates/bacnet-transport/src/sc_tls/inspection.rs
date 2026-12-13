@@ -237,6 +237,8 @@ fn inspect_certificate(
         role,
         index,
         sha256: digest.as_ref().try_into().expect("SHA256 size"),
+        // The one function a hub dial's pin check uses, so the two agree.
+        spki_sha256: super::hub_identity::spki_pin(&CertificateDer::from(der)).ok(),
         metadata: None,
         validity: ScValidity::Unavailable,
         expiry: ScExpiry::NotAssessed,
@@ -334,7 +336,7 @@ fn compare_key(
     certs: Vec<CertificateDer<'static>>,
     key: &PrivateKeyDer<'static>,
 ) -> ScKeyConsistency {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = super::key_exchange::base();
     // The loader clears the copy it is handed; the caller clears its own.
     classify_match(CertifiedKey::from_der(certs, key.clone_key(), &provider).map(drop))
 }

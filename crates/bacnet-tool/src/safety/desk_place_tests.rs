@@ -10,7 +10,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::safety::ledger::FILE;
+use crate::safety::ledger::{FILE, VERSION};
 
 const NULL: &[u8] = &[0x00];
 const FOUR: &[u8] = &[0x44, 0x40, 0x80, 0, 0];
@@ -68,7 +68,7 @@ fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
 /// A workspace whose ledger holds `entries`.
 fn workspace(entries: &[Value]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let file = json!({ "version": 1, "entries": entries });
+    let file = json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
     dir
 }
@@ -93,14 +93,19 @@ fn entry_at(id: u64, address: &str, priority: u8, (before, written): (&str, &str
 }
 
 /// Teach the client its network's number, as a router's
-/// Network-Number-Is does.
+/// Network-Number-Is does in answer to the client's question: the client
+/// takes it when the question's window, its APDU timeout, closes (#2826).
 async fn learn(lab: &Lab, network: u16) {
+    lab.client.what_is_network_number(None).await.unwrap();
     let [hi, lo] = network.to_be_bytes();
     let says = Bytes::from(vec![1, 0x80, 0x13, hi, lo, 1]);
     let from = MacAddr::from_slice(&B);
     let frame = ReceivedNpdu::unverified(says, from, true, Vec::new(), None);
     lab.inbox.send(frame).await.unwrap();
-    for _ in 0..1_000 {
+    // The window: the longest a node may hold its answer, and a margin.
+    // Then the router check, three seconds at least.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    for _ in 0..4_000 {
         if lab.client.network_number() == Some(network) {
             return;
         }
@@ -306,7 +311,9 @@ async fn a_revert_asks_each_address_with_no_row_once() {
         let done = revert_all(&mut desk, &lab).await;
         if identity.is_some() {
             assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
-            let sent = [(rp, A.to_vec()), (wp, A.to_vec()), (wp, A.to_vec())];
+            // Asked once; each slot read first (#2968), then written.
+            let (read, write) = ((rp, A.to_vec()), (wp, A.to_vec()));
+            let sent = [read.clone(), read.clone(), write.clone(), read, write];
             assert_eq!(requests(&lab.sent), sent);
         } else {
             assert!(done.iter().all(|(_, o)| matches!(o, Outcome::NotSent(_))));

@@ -9,31 +9,8 @@ use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice};
 use bytes::Bytes;
 
 use super::coordinated::{CoordinatedRegistrationError, SegmentedAckArrival};
+use super::test_support::{coordinated_tsm, register};
 use super::*;
-
-fn coordinated_tsm() -> (Tsm, Arc<OutboundTransactionCoordinator>) {
-    let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-    (
-        Tsm::new_coordinated(TsmConfig::default(), Arc::clone(&coordinator)),
-        coordinator,
-    )
-}
-
-fn register(
-    tsm: &mut Tsm,
-    mac: &[u8],
-    peer: CanonicalPeer,
-    service: ConfirmedServiceChoice,
-    segmented: bool,
-) -> (u8, TransactionRegistration) {
-    tsm.register_coordinated_transaction_with_progress(
-        MacAddr::from_slice(mac),
-        peer,
-        service,
-        segmented,
-    )
-    .unwrap()
-}
 
 fn complete_phase_gated(
     tsm: &mut Tsm,
@@ -114,7 +91,7 @@ fn global_capacity_spans_direct_and_routed_peers_and_reuses_exactly() {
     assert_eq!(coordinator.active_count().unwrap(), 256);
     assert!(tsm.owner_is_current(first_mac, replacement_id, &replacement.owner));
 
-    tsm.cancel_all_transactions();
+    drop(tsm.cancel_all_transactions());
     assert_eq!(coordinator.active_count().unwrap(), 0);
 }
 
@@ -562,7 +539,7 @@ fn diverted_registrations_take_the_coordinator_only_when_asked() {
         Some(CoordinatedRegistrationError::Diverted)
     );
     assert!(!tsm.initiation_restricted());
-    tsm.close_coordinated();
+    drop(tsm.close_coordinated());
     assert_eq!(coordinator.active_count().unwrap(), 0);
     assert!(matches!(
         tsm.register_diverted(MacAddr::from_slice(&[7]), peer, service, false),
@@ -620,7 +597,7 @@ fn a_restricted_node_leases_nothing_and_withdraws_retries() {
         false,
     );
 
-    tsm.close_coordinated();
+    drop(tsm.close_coordinated());
     tsm.restrict_initiation(false);
     let closed = tsm
         .register_coordinated_transaction_with_progress(
@@ -650,4 +627,15 @@ fn a_final_timeout_is_no_withdrawal() {
         tsm.expire_request_timer(&[7], waiting, &registration.owner, true),
         RequestTimerExpiration::TimedOut
     );
+}
+
+/// A closed TSM has let go of its coordinator, so the tests' count of
+/// active leases refuses it rather than reading 0 (#2924).
+#[test]
+#[should_panic(expected = "the seat is open")]
+fn the_active_lease_count_refuses_a_closed_tsm() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    drop(tsm.close_coordinated());
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    let _ = tsm.coordinated_active_count();
 }

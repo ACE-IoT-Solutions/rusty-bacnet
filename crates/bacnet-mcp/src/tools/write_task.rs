@@ -19,7 +19,7 @@ use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::write::{Args, blocked, context, items};
+use super::write::{Args, blocked, context, items, over_mcp};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::Workspace;
@@ -136,9 +136,10 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
         Ok(fresh) if preview_digest(&fresh) == state.preview => fresh,
         other => {
             // The digest covers the address as well as the pre-images.
-            let detail = other.err().unwrap_or_else(|| {
-                "the device's address, a pre-image or a slot holder is not as previewed".into()
-            });
+            let detail = other.err().map_or_else(
+                || "the device's address, a pre-image or a slot holder is not as previewed".into(),
+                String::from,
+            );
             let fields = json!({ "why": "stale", "detail": detail });
             desk.record(&caller, "declined", fields).await;
             return Err(ToolError::refused("stale", format!("{STALE}: {detail}")));
@@ -172,7 +173,7 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     let client = ctx.client()?;
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
     let mut desk = open(&ctx, &workspace, &refusing).await?;
-    let preview = desk
+    let mut preview = desk
         .prepare(
             client.low_level(),
             client.limits(),
@@ -182,17 +183,19 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
             false,
         )
         .await
-        .map_err(ToolError::Failed)?;
-    let tier = match &preview.gate {
-        Gate::Allowed(tier) => *tier,
+        .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
+    let tier = match preview.gate.clone() {
+        Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {
-            let error = blocked(&preview, why);
+            let error = blocked(&preview, &why);
             desk_refusal(&desk, &refusing, &error, &preview).await;
             return Err(error);
         }
     };
     let Some(plan) = ctx.writes.plan(&ctx.policy.writes) else {
-        return Err(ToolError::refused("plan-spent", "the plan grant ended"));
+        let error = ToolError::refused("plan-spent", "the plan grant ended");
+        desk_refusal(&desk, &refusing, &error, &preview).await;
+        return Err(error);
     };
     // Counted under the workspace's lock, which `desk` holds, before
     // `commit` sends anything.
@@ -226,7 +229,8 @@ async fn desk_refusal(desk: &Desk, caller: &McpCaller<'_>, error: &ToolError, pr
 }
 
 /// The workspace's desk, under its lock; refused when another front end
-/// holds it (the TUI, say), with nothing sent.
+/// holds it (the TUI, say), or its ledger file can't be used (#2985), with
+/// nothing sent.
 pub(crate) async fn open<T: TransportPort + 'static>(
     ctx: &Ctx<T>,
     workspace: &Workspace,
@@ -235,7 +239,10 @@ pub(crate) async fn open<T: TransportPort + 'static>(
     let origin = Origin::mcp(ctx.principal.clone());
     let mut desk = Desk::open(Some(&workspace.dir), context(workspace), origin);
     if let Some(why) = desk.missing() {
-        let error = ToolError::refused("workspace-locked", why.to_string());
+        let error = match desk.ledger_error() {
+            Some(error) => ToolError::ledger(error),
+            None => ToolError::refused("workspace-locked", why.to_string()),
+        };
         desk.record(
             caller,
             "write",

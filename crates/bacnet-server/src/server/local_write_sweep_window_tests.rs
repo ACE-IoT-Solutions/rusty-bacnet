@@ -17,7 +17,7 @@ use bacnet_encoding::constructed::decode_event_notification;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use std::sync::atomic::AtomicBool;
 use tokio::sync::Semaphore;
@@ -25,6 +25,18 @@ use tokio::sync::Semaphore;
 /// A ReadProperty queued behind a write reads both of its steps or neither.
 #[path = "write_event_gap_tests.rs"]
 mod reads;
+
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917). Each step runs on the paused clock, where the intrinsic
+/// sweep (every 1 s) commits transitions and sends notifications by itself;
+/// a longer bound lets it run more often inside a step.
+const STEP: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::bounded_for`] at [`STEP`].
+#[track_caller]
+fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(STEP, future)
+}
 
 const IN_ALARM: u8 = 0x80;
 const FAULT: u8 = 0x40;
@@ -169,7 +181,7 @@ fn cov_reports(sent: &SendLog) -> Vec<(f32, u8)> {
                 if request.service_choice
                     == UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION =>
             {
-                Some(COVNotificationRequest::decode(&request.service_request).unwrap())
+                Some(CovNotificationRequest::decode(&request.service_request).unwrap())
             }
             _ => None,
         })
@@ -215,13 +227,6 @@ fn event_states(sent: &SendLog) -> Vec<EventState> {
         .collect()
 }
 
-/// `step`, failing rather than hanging should the forced order not hold.
-async fn within<F: std::future::Future>(step: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(5), step)
-        .await
-        .expect("the step finishes")
-}
-
 async fn event_state(server: &BACnetServer<TestTransport>) -> PropertyValue {
     server
         .database()
@@ -250,7 +255,7 @@ async fn a_sweep_fanout_owed_from_the_fault_reports_no_half_cleared_flags() {
     tokio::time::sleep_until(start + Duration::from_millis(500)).await;
     let held = server.database().read().await;
     hold.armed.store(true, Ordering::SeqCst);
-    let (fault, ()) = within(async {
+    let (fault, ()) = bounded(async {
         tokio::join!(
             server.set_reliability_local(&oid, Reliability::NO_SENSOR),
             async move {
@@ -261,7 +266,7 @@ async fn a_sweep_fanout_owed_from_the_fault_reports_no_half_cleared_flags() {
     })
     .await;
     fault.expect("the fault is taken");
-    within(async { hold.held.acquire().await.unwrap().forget() }).await;
+    bounded(async { hold.held.acquire().await.unwrap().forget() }).await;
     assert_eq!(
         event_state(&server).await,
         PropertyValue::Enumerated(EventState::FAULT.to_raw())
@@ -272,7 +277,7 @@ async fn a_sweep_fanout_owed_from_the_fault_reports_no_half_cleared_flags() {
     // now and its fanout queue behind the clear.
     let held = server.database().read().await;
     let release = Arc::clone(&hold);
-    let (clear, ()) = within(async {
+    let (clear, ()) = bounded(async {
         tokio::join!(
             server.set_reliability_local(&oid, Reliability::NO_FAULT_DETECTED),
             async move {
@@ -322,7 +327,7 @@ async fn a_delayed_sweep_fanout(in_the_write: bool) {
     assert_eq!(cov_reports(&sent), [(90.0, 0)], "the value's report");
     // The alarm is due at 1.2 s; the sweep woken then fires it.
     hold.armed.store(true, Ordering::SeqCst);
-    within(async { hold.held.acquire().await.unwrap().forget() }).await;
+    bounded(async { hold.held.acquire().await.unwrap().forget() }).await;
     assert_eq!(
         event_state(&server).await,
         PropertyValue::Enumerated(EventState::HIGH_LIMIT.to_raw())
@@ -332,7 +337,7 @@ async fn a_delayed_sweep_fanout(in_the_write: bool) {
     if in_the_write {
         let held = server.database().read().await;
         let release = Arc::clone(&hold);
-        let (back, ()) = within(async {
+        let (back, ()) = bounded(async {
             tokio::join!(back, async move {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 release.release.add_permits(1);
@@ -343,7 +348,7 @@ async fn a_delayed_sweep_fanout(in_the_write: bool) {
         .await;
         back.unwrap();
     } else {
-        within(back).await.unwrap();
+        bounded(back).await.unwrap();
         assert_eq!(
             cov_reports(&sent),
             [(90.0, 0), (50.0, 0)],

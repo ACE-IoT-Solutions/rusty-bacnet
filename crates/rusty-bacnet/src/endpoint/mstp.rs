@@ -3,9 +3,11 @@
 //! A private lifecycle owner admits serial acquisition exactly once per session
 //! and retains startup/teardown across cancelled Python waiters.
 
+use std::time::Duration;
+
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::MstpLink;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::mstp::{Echo, MstpConfig, SerialPort};
 use bacnet_transport::mstp_serial::{SerialConfig, TokioSerialPort};
 use pyo3::exceptions::PyValueError;
@@ -32,16 +34,9 @@ fn mstp_max_apdu(extended_frames: bool) -> u16 {
     .max_apdu_length()
 }
 
-/// An endpoint builder over `serial` whose transport takes `link`.
-fn link_builder<S: SerialPort>(serial: S, link: &MstpConfig) -> MstpEndpointBuilder<S> {
-    MstpEndpointBuilder::new(serial, link.this_station)
-        .max_master(link.max_master)
-        .max_info_frames(link.max_info_frames)
-        .baud_rate(link.baud_rate)
-        .extended_frames(link.extended_frames)
-        .usage_timeout(link.usage_timeout)
-        .reply_timeout(link.reply_timeout)
-        .transmit_latency_pad(link.transmit_latency_pad)
+/// The link over `serial` whose transport takes `link`.
+fn link_builder<S: SerialPort>(serial: S, link: &MstpConfig) -> MstpLink<S> {
+    MstpLink::from_config(serial, link.clone())
 }
 
 /// The link configuration an endpoint's keywords describe.
@@ -146,28 +141,34 @@ impl MstpEndpointConfig {
         if let Some(source) = &config.source_audit {
             source.provision(&config.identity, &mut db)?;
         }
-        let builder = link_builder(serial, &config.link())
-            .role(SessionRole::Both)
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(config.apdu_timeout_ms))
+            .with_apdu_retries(config.apdu_retries)
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link_builder(serial, &config.link()))
             .queue_capacity(config.queue_capacity)
-            .client_timers(config.apdu_timeout_ms, config.apdu_retries)
-            .min_request_interval_ms(config.min_request_interval_ms)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
+        if let Some(source) = &config.source_audit {
+            builder = source.select(builder, |_| None, |mac| mac.first().copied());
+        }
         // The serial port is boxed into the link a standalone MS/TP client
         // has, so the session's full client is a Python `BACnetClient`'s.
-        let session = builder
-            .build_session_wrapped(|transport| {
-                crate::app_transport::AppTransport::from(bacnet_transport::any::AnyTransport::from(
-                    transport,
-                ))
-            })
-            // The next start builds the objects again (#2766).
-            .map_err(|refused| to_py_err(refused.into()))?;
-        let session = match &config.source_audit {
-            Some(source) => source.select(session),
-            None => session,
-        };
-        Ok(Running::new(config.server.install(session)))
+        let session = Box::pin(
+            builder
+                .map_transport(|transport| {
+                    crate::app_transport::AppTransport::from(
+                        bacnet_transport::any::AnyTransport::from(transport),
+                    )
+                })
+                .server(config.server.builder())
+                .build(),
+        )
+        .await
+        // The next start builds the objects again (#2766).
+        .map_err(|refused| to_py_err(refused.into()))?;
+        Ok(Running::new(session))
     }
 }
 
@@ -208,6 +209,10 @@ impl PyMstpEndpoint {
     ///     segmentation / apdu_segment_timeout_ms / device_uuid: Identity
     ///         knobs, as for BIP (the segment timeout keyword-only; UUID
     ///         zeros allowed; stored into DEVICE_UUID).
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24; any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     queue_capacity / apdu_timeout_ms / apdu_retries: Session tuning
     ///         (queue_capacity default 256; a full queue drops and counts,
     ///         see `status()`'s `*_full_drops`). The APDU timeout and
@@ -266,6 +271,7 @@ impl PyMstpEndpoint {
         apdu_retries=3,
         *,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         read_work_limit=256,
         min_request_interval_ms=0,
         mstp_extended_frames=false,
@@ -301,6 +307,7 @@ impl PyMstpEndpoint {
         apdu_timeout_ms: u64,
         apdu_retries: u8,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: i128,
         read_work_limit: usize,
         min_request_interval_ms: u64,
         mstp_extended_frames: bool,
@@ -342,6 +349,7 @@ impl PyMstpEndpoint {
         }
         let min_request_interval_ms =
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
+        let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         // Early addressing/baud validation without opening (ValueError).
         crate::mstp_py::validate_mstp_config(
             Some(serial_port),
@@ -385,6 +393,7 @@ impl PyMstpEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, false),
         )?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
@@ -524,7 +533,7 @@ impl PyMstpEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "mstp",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -597,6 +606,13 @@ impl PyMstpEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

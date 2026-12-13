@@ -27,7 +27,17 @@ struct SourceReporter {
 pub(crate) fn install(
     slot: &mut Box<dyn BACnetObject>,
     owner: &Arc<AuditOwnership>,
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
 ) -> Result<(), Error> {
+    // The adapter against the claimed Protocol_Revision, before the swap:
+    // the database takes out an adapter it refuses (#2846). The adapter
+    // serves the rows of the Reporter it wraps and no other, so the
+    // Reporter's rows are judged, while it is still in its slot.
+    bacnet_objects::property_metadata::check_revision(
+        claimed,
+        slot.object_identifier().object_type(),
+        &slot.property_metadata(),
+    )?;
     // Allocate everything before touching the live entry. An inert built-in
     // Reporter is just a temporary move placeholder, never queried or published.
     // After the swap there is no allocation, fallible operation, await, or user
@@ -152,6 +162,21 @@ impl BACnetObject for SourceReporter {
         Cow::Owned(rows)
     }
 
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.wrapped.check_claim(claimed)
+    }
+
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.wrapped.tell_claim(claimed, token)
+    }
+
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.wrapped.timed()
     }
@@ -188,6 +213,12 @@ impl BACnetObject for SourceReporter {
         self.wrapped.event_reporting_mut()
     }
 
+    // The wrapper serves the wrapped Reporter's event properties as they
+    // are, so where it stands is where the Reporter does.
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.wrapped.event_standing()
+    }
+
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.wrapped.enrollment_eval()
     }
@@ -222,6 +253,10 @@ impl BACnetObject for SourceReporter {
 
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.wrapped.durable_writes()
+    }
+
+    fn holds_storage_lock(&self) -> bool {
+        self.wrapped.holds_storage_lock()
     }
 
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {

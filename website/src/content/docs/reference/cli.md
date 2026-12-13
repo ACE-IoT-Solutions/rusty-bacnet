@@ -6,7 +6,7 @@ description: "Every bacnet command and option with its defaults, generated from 
 The `bacnet` executable (Cargo package `bacnet-cli`) runs one command and exits, or opens the terminal UI. The command and option lists below are generated from the definitions `bacnet --help` prints. Use `bacnet <command> --help` for the binary you actually have.
 
 :::note[On `dev` after the release]
-This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.15.0 that the released `bacnet` doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.16.0 that the released `bacnet` doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 ## Features and release executables
@@ -19,9 +19,10 @@ Some commands and options need a Cargo feature; their entries below say which. T
 |---|---|
 | 0 | The command completed |
 | 1 | It failed while running, for example a timeout or an error from the device |
-| 2 | The arguments did not parse; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
+| 2 | The arguments did not parse, or a password from `--password-stdin`, `BACNET_PASSWORD` or the password prompt was refused; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
-| 4 | The write guard refused the command (`--allow-write` or `--yes` missing); nothing is sent |
+| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use or the profile connected in a TUI session or `bacnet mcp serve`, a write for a person only off a terminal, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
+| 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
 
 ## Names and targets
 
@@ -35,15 +36,17 @@ A new one-shot process has its own lifecycle and keeps no discovered devices, so
 
 Plain `bacnet` opens the terminal UI when stdin and stdout are terminals; in a pipe or a script, with `--no-tui`, or with `BACNET_NO_TUI` set, it prints the usage and exits with status 2. Scripts call the one-shot commands with `--json`, which also read better with a screen reader than the terminal UI. The [terminal UI guide](/rusty-bacnet/tui/overview/) covers its screens, and its [key reference](/rusty-bacnet/tui/keys/) lists every key and command.
 
-Commands that change a device need `--allow-write`; communication control and reinitialize also need `--yes` or a typed confirmation. The [safe writes guide](/rusty-bacnet/guides/safe-writes/) covers authorization and cleanup.
+Commands that change a device need `--allow-write`; communication control and reinitialize also need `--yes` or a typed confirmation. `write` and `writem` also run on a profile (`--profile NAME`), whose transport sends them and whose ledger keeps them for the terminal UI to list and revert; a T2 or T3 change asks for a typed confirmation at a terminal and needs `--accept-tier t2` or `t3` off one. The [safe writes guide](/rusty-bacnet/guides/safe-writes/) covers authorization and cleanup.
+
+The device password of `control` and `reinit` can come from four places. A value after `--password` can be read by other users of the machine and stays in shell history, so prefer the others: `--password` given last with no value reads `BACNET_PASSWORD` when it is set and otherwise asks at a prompt that doesn't echo it (in builds with the terminal UI; others refuse), and `--password-stdin` reads the first line of standard input. Without either flag no password is sent, even with `BACNET_PASSWORD` set. Each source refuses an empty password and one over 20 characters before anything is sent.
 
 ## Machine-readable output
 
-Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. Table output cleans the strings a device supplies, but JSON keeps the device's exact text, with control characters escaped as JSON requires; a script that prints a JSON string to a terminal should clean it first.
+Use `--json` explicitly in automation. Preserve protocol errors and nonzero process outcomes rather than interpreting an empty result as an empty building. If scripts depend on particular JSON fields, add a small fixture test against the supported CLI version; a formatted example is not a schema guarantee. A character string value prints escaped in table and JSON output alike (`\"`, `\\`, and `\u{..}` for a control or invisible character, as the value grammar reads it back), and table output cleans the other strings a device supplies, but JSON's `decoded` and its names keep the device's exact text. The JSON writer escapes DEL, the C1 controls, the line and paragraph separators and the other invisible characters the table output drops as `\uXXXX` in every string it prints, beside the escapes JSON requires, so a terminal never receives one raw; a JSON reader still gets the exact text, so a script that prints one of those to a terminal should clean it first.
 
 ## Sources
 
-The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.15.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
+The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
 
 <!-- generated:start by crates/bacnet-cli/src/args/reference.rs (node website/scripts/reference-cli.mjs); do not edit below this line -->
 
@@ -59,13 +62,14 @@ BACnet command-line tool.
 
 These options go before or after the command, except `--routed-path-limit`, `--no-tui` and `--version`, which go before it. Each command also takes `-h` or `--help`.
 
-- `--allow-write`: Let commands that change a device run: writes, object and file changes, alarm acknowledgment, time sync and unregister, and (with --yes or a typed confirmation) communication control and reinitialize. The TUI ignores it: its writes need an armed write session.
-- `--yes`: Confirm communication control and reinitialize without typing the target; they need it when stdin is not a terminal.
+- `--allow-write`: Let commands that change a device run: writes, object and file changes, alarm acknowledgment, time sync and unregister, and (with --yes or a typed confirmation) communication control and reinitialize. A write or writem also needs --profile, and above T1 a typed confirmation or --accept-tier. The TUI ignores it: its writes need an armed write session.
+- `--accept-tier <TIER>`: Send a write or writem of this tier or lower without a typed confirmation: t2 accepts T1 and T2 changes, t3 every tier but a write for a person only (a Command object's Present\_Value), which goes only at a terminal. Off a terminal a T2 or T3 change needs it; --allow-write alone covers T1. One of `t2`, `t3`.
+- `--yes`: Confirm communication control and reinitialize without typing the target; they need it when stdin is not a terminal. It never stands in for --accept-tier.
 - `-i, --interface <INTERFACE>`: Network interface IP address to bind (omit to bind all of them; the TUI asks which).
 - `-p, --port <PORT>`: BACnet UDP port. Default: `47808`.
 - `--share-port`: Share --port with other programs on this host that bind it the same way. Without it the CLI claims the port and fails at once when another program holds it. With it, each unicast to the port reaches only one of the programs on it, so replies can go astray. BACnet/IP and BACnet/IPv6 (--ipv6) only.
 - `-b, --broadcast <BROADCAST>`: Broadcast address for WhoIs. Default: `255.255.255.255`.
-- `-t, --timeout <TIMEOUT>`: APDU timeout in milliseconds. Default: `6000`.
+- `-t, --timeout <TIMEOUT>`: APDU timeout in milliseconds (1 to 4294967295). Default: `6000`.
 - `--min-interval-ms <MIN_INTERVAL_MS>`: Least time in milliseconds from the latest request to a device finishing to the next being sent, or from its send while it is still outstanding (0: none, at most 3600000), so paging a log or polling leaves a slow device room for others. Default: `0`.
 - `--routed-path-limit <ROUTER/NETWORK=MAX_NPDU>`: Size requests to NETWORK through the router at ROUTER (its address on this network, as whois-router prints it) to at most MAX\_NPDU octets of NPDU, for this run. Repeat it for more paths. Without it a path uses 228 octets, the least every router must carry; set it below that for an older router that carries less, whose requests otherwise time out, or above it for a wider path. Goes before the command.
 - `--foreign-bbmd <ADDR>`: Run as a foreign device registered with this BBMD (IP, host name, or either with :port), so broadcasts such as discover reach its network. A host name is looked up at start: until it first resolves, again 30 s after each failure, and from then on alongside the registrations, at most every 30 s. A one-shot command waits for the registration first, and fails when the name doesn't resolve; it is renewed while the CLI runs. With --ipv6: an IPv6 address (ip, or ip in brackets with :port) or a host name, and --device-instance; a host name with --ipv6 and no --ipv6-interface must resolve at start.
@@ -83,6 +87,11 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--sc-failover-url <URL>`: SC failover hub WebSocket URL, used when the primary hub can't be reached or its reconnects run out. Turns on --sc-reconnect. Needs the `sc-tls` feature.
 - `--sc-reconnect`: Redial a lost SC hub connection with backoff (10 s doubling to 10 min, 10 attempts). A TUI profile does this unless it sets reconnect = false. Needs the `sc-tls` feature.
 - `--sc-connect-timeout <MS>`: SC connect timeout in milliseconds, for each hub dial and handshake (1 to 600000; default 10000). Needs the `sc-tls` feature.
+- `--sc-key-exchange <POLICY>`: SC TLS key-exchange policy: prefer-hybrid offers the hybrid post-quantum groups first and still accepts classical ones; classical-only is for a hub or middlebox known to mishandle the larger hybrid offer, never an answer to one failed handshake; hybrid-required refuses a hub without a hybrid group and is outside the standard's required profile (default prefer-hybrid). Refused off BACnet/SC: it needs --sc or a profile named with tui --profile, and mcp, offline sc-check, capture and mstp-ports refuse it; sc-check --connect takes it. Needs the `sc-tls` feature.
+- `--sc-authentication <POLICY>`: SC TLS authentication policy: any-supported (the default) verifies every signature algorithm the TLS library supports; ml-dsa-required verifies ML-DSA-65 and ML-DSA-87 alone, so it needs an ML-DSA CA file, certificate and key and --sc-key-exchange hybrid-required, and it refuses a hub that has only the standard's required profile: for a site whose every SC device verifies ML-DSA. Refused off BACnet/SC as --sc-key-exchange is, except that sc-check takes it offline too, to check a set of files against the policy.
+- `--sc-peer-chain-limit <COUNT>`: SC peer chain limit: the most certificates the hub may present in the TLS handshake, its own included, 1 to 16 (default 4). A longer chain is refused before any of it is checked. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
+- `--sc-hub-name-check <CHECK>`: SC hub name check: required (the default) refuses a hub whose certificate does not name the --sc-url host; off accepts it once the chain, dates and key usage have passed, and warns for each connection. With no --sc-hub-key-pin, any holder of a certificate from a trusted CA who can take the hub's address can then pose as the hub. Hub dials only. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
+- `--sc-hub-key-pin <PIN>`: SC hub key pin, repeatable up to 8: spki-sha256: and 64 hex digits (sc-check prints a certificate file's as spki\_sha256). The hub's key must match one, in addition to every other check. Hub dials only. Refused off BACnet/SC, and taken by sc-check --connect, as --sc-key-exchange is. Needs the `sc-tls` feature.
 - `--sc-ca <FILE>`: SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-cert <SC_CERT>`: SC TLS certificate PEM file (read up to 1 MiB). Needs the `sc-tls` feature.
 - `--sc-key <SC_KEY>`: SC TLS private key PEM file: one unencrypted key (read up to 1 MiB). Needs the `sc-tls` feature.
@@ -99,14 +108,14 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 - `--json`: JSON output shorthand; it outranks --format.
 - `-v, --verbose`: Verbosity (-v, -vv, -vvv). Repeat it for more.
 - `--no-tui`: With no command, print the usage instead of opening the terminal UI (as does BACNET\_NO\_TUI set to anything but "" or "0").
-- `-h, --help`: Print help.
+- `-h, --help`: Print help (see a summary with '-h').
 - `-V, --version`: Print version.
 
 ## Commands
 
 | Command | Aliases | Summary |
 |---|---|---|
-| [`sc-check`](#bacnet-sc-check) | — | Inspect local SC credential files offline; no hub or transport identity is needed. Needs the `sc-tls` feature. |
+| [`sc-check`](#bacnet-sc-check) | — | Inspect local SC credential files offline; with --connect, then dial the hub once. Needs the `sc-tls` feature. |
 | [`tui`](#bacnet-tui) | — | Open the full-screen terminal UI (read-only until W arms writes). Needs the `tui` feature. |
 | [`mcp`](#bacnet-mcp) | — | Serve an MCP server to an AI agent host (needs the `mcp` feature). |
 | [`mcp serve`](#bacnet-mcp-serve) | — | Serve MCP on stdin and stdout until the agent host closes them. Stdout carries only JSON-RPC; logs go to stderr. Needs the `mcp` feature. |
@@ -119,8 +128,8 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 | [`export 223-experimental`](#bacnet-export-223-experimental) | — | EXPERIMENTAL: the device's analog, binary and multi-state objects and integer values as a proposed ASHRAE Standard 223 point list, in Turtle. |
 | [`inventory`](#bacnet-inventory) | — | List a device's objects as point records: each one's name, units, state texts and whether it takes commands. |
 | [`readm`](#bacnet-readm) | `rpm` | Read multiple properties. |
-| [`write`](#bacnet-write) | `wp` | Write a property. |
-| [`writem`](#bacnet-writem) | `wpm` | Write multiple properties (WritePropertyMultiple). |
+| [`write`](#bacnet-write) | `wp` | Write a property, through the profile's ledger and audit log. |
+| [`writem`](#bacnet-writem) | `wpm` | Write multiple properties (WritePropertyMultiple), as write does. |
 | [`subscribe`](#bacnet-subscribe) | `cov` | Subscribe to COV notifications. |
 | [`control`](#bacnet-control) | `dcc` | Device communication control. |
 | [`reinit`](#bacnet-reinit) | — | Reinitialize device. |
@@ -145,9 +154,9 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 
 ### bacnet sc-check
 
-Inspect local SC credential files offline; no hub or transport identity is needed.
+Inspect local SC credential files offline; with --connect, then dial the hub once.
 
-Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory inventory does not establish TLS acceptance or change connection policy.
+Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory inventory does not establish TLS acceptance or change connection policy. --connect also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and --sc-device-uuid.
 
 Needs the `sc-tls` feature.
 
@@ -158,6 +167,7 @@ Usage: bacnet sc-check [OPTIONS]
 Options:
 
 - `--at-unix <SECONDS>`: Inspect at this signed Unix second instead of sampling the clock.
+- `--connect`: After an inventory without errors, dial the hub at --sc-url once, report what TLS negotiated or which phase of the dial failed (exit 5), and disconnect. Takes --sc-connect-timeout, --sc-key-exchange, --sc-authentication, --sc-peer-chain-limit, --sc-hub-name-check and --sc-hub-key-pin.
 
 ### bacnet tui
 
@@ -367,7 +377,9 @@ Arguments:
 
 ### bacnet write
 
-Write a property.
+Write a property, through the profile's ledger and audit log.
+
+Needs --allow-write and --profile. The write is read first and previewed at its tier, as in the TUI: T1 goes at once, T2 asks for y and T3 for the device instance typed at a terminal; off a terminal T2 and T3 need --accept-tier.
 
 Aliases: `wp`.
 
@@ -384,11 +396,14 @@ Arguments:
 
 Options:
 
+- `--profile <NAME>`: The profile whose transport, write policy and workspace (its ledger and audit log) the write uses; transport flags are refused with it.
 - `--priority <PRIORITY>`: Priority (1-16).
 
 ### bacnet writem
 
-Write multiple properties (WritePropertyMultiple).
+Write multiple properties (WritePropertyMultiple), as write does.
+
+A batch is at least T2, so off a terminal it needs --accept-tier t2, or t3 when one of its writes is T3.
 
 Aliases: `wpm`.
 
@@ -400,6 +415,10 @@ Arguments:
 
 - `<TARGET>`: Target device. Required.
 - `<SPECS>...`: Each object, then its comma-separated writes, each with an optional @priority: "av:1 pv=72.5@8,on=Zone ao:1 pv=10". A comma ends a write only before a property and `=`, so a value may hold commas (`pv=object:ai,1`); quote one that holds `, mode=`. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport, write policy and workspace the writes use, as write's.
 
 ### bacnet subscribe
 
@@ -439,7 +458,8 @@ Arguments:
 Options:
 
 - `--duration <DURATION>`: Duration in minutes.
-- `--password <PASSWORD>`: Password, at most 20 characters.
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
+- `--password-stdin`: Read the password from the first line of standard input.
 
 ### bacnet reinit
 
@@ -456,7 +476,8 @@ Arguments:
 
 Options:
 
-- `--password <PASSWORD>`: Password, at most 20 characters.
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
+- `--password-stdin`: Read the password from the first line of standard input.
 
 ### bacnet alarms
 

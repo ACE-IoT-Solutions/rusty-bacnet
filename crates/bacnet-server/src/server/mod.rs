@@ -41,8 +41,8 @@ use bacnet_services::alarm_event::EventNotificationRequest;
 #[cfg(test)]
 use bacnet_services::common::BACnetPropertyValue;
 #[cfg(test)]
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
 use bacnet_services::who_is::{DeviceInstanceRange, IAmRequest, WhoIsRequest};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bip::{BipMode, BipMulticast, BipTransport};
@@ -70,12 +70,12 @@ use bacnet_device_core::cov::CovNotificationKind;
 use bacnet_device_core::cov::{CovCounters, CovPolicy};
 use bacnet_device_core::cov::{CovSubscription, CovSubscriptionSnapshot};
 use bacnet_device_core::event::GetEventInformationBudget;
+use bacnet_network::router_learning::{RouterLearning, RouterReports};
 use confirmed_request_tracker::{
     ConfirmedRequestAdmission, ConfirmedRequestTracker, PendingConfirmedRequest,
 };
 pub use device_bindings::DeviceBinding;
 use device_bindings::{DeviceBindingTable, register_configured_binding};
-use learned_router_cache::LearnedRouterCache;
 use lso_replay::{LsoAdmission, PendingLsoReplay};
 use notification_transactions::{
     InitiationRestricted, NotificationTransactions, NotificationWorkerResult,
@@ -266,10 +266,26 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     network: Option<Arc<NetworkLayer<T>>>,
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
-    transport_cleanup_error: Option<String>,
+    transport_cleanup_error: Option<Box<str>>,
+    /// Set by a stop that found objects whose storage may hold less than
+    /// they served, and returned by the stop that finishes (#2921).
+    /// Boxed, and the text above a `Box<str>`, so that the two take the
+    /// 24 bytes the text took as a `String`: a node holds its server
+    /// inline, and its size is pinned for the instruction counts
+    /// (`bacnet-endpoint`, `node_builder_tests.rs`).
+    unsaved_at_stop: Option<Box<Error>>,
+    /// What this server's BACnet/SC TLS configuration can negotiate, for
+    /// its PICS (#2871); `None` on every other link.
+    pub(crate) sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,
     network_number_task: Option<JoinHandle<()>>,
+    /// The checks of [`Self::learned_routers`] (#2831).
+    router_task: Option<JoinHandle<()>>,
     /// Shared object database.
     db: Arc<RwLock<ObjectDatabase>>,
+    /// Marks the database as served, which fixes its claimed
+    /// Protocol_Revision (#2846): from the start's success to the stop, or
+    /// to the drop.
+    serving: Option<bacnet_objects::database::ServingInternal>,
     /// The node that stopped this server took its handle on the database
     /// back (`__endpoint_into_database`, #2766): its drop lets go of none.
     database_handed_back: bool,
@@ -287,8 +303,9 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Operational cap of 255 concurrent confirmed COV notification workers.
     /// Invoke-ID ownership is handled by `notification_transactions`.
     cov_in_flight: Arc<Semaphore>,
-    /// Bounded DNET-to-router cache learned from admitted notification terminals.
-    learned_routers: Arc<Mutex<LearnedRouterCache>>,
+    /// The routers this server's own requests to other networks go through,
+    /// learned and replaced only through its own router query (#2831).
+    learned_routers: Arc<RouterLearning>,
     /// Invoke-ID ownership and terminal admission for confirmed notifications.
     notification_transactions: Arc<NotificationTransactions>,
     /// Server-lifetime exact inbound ConfirmedRequest duplicate state.
@@ -304,6 +321,8 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Lifetime totals of undelivered event notifications (#1142).
     event_suppressions: Arc<event_suppression::EventSuppressions>,
     mutation_decisions: Arc<crate::mutation::MutationDecisions>,
+    /// The gate on changes to the BACnet/SC ports this server holds (#2852).
+    sc_ports: Arc<sc_port_gate::ScPortGate>,
     dispatch_task: Option<JoinHandle<()>>,
     request_tasks: Arc<request_tasks::RequestTasks>,
     cov_purge_task: Option<JoinHandle<()>>,
@@ -385,8 +404,10 @@ pub use dcc_disable_rate::DccDisableRateLimit;
 mod dcc_timer;
 pub use dcc_outcomes::DccOutcomeCounters;
 pub use dcc_policy::{DccPolicy, DccSource, DccSourceRestriction};
+mod password_throttle;
 use dcc_timer::CommState;
 pub use dcc_timer::DccState;
+pub use password_throttle::{PasswordFailureLimit, PasswordThrottle, ReinitOutcomeCounters};
 mod binding_probes;
 mod device_bindings;
 mod discovery;
@@ -411,9 +432,10 @@ mod confirmed_answer;
 #[cfg(test)]
 mod event_timestamp_tests;
 mod handles;
-mod learned_router_cache;
 mod lifecycle;
 mod local_authorization;
+#[cfg(test)]
+mod router_replacement_tests;
 pub use local_authorization::LocalAuthorizationResult;
 mod local_writes;
 mod network_port;
@@ -444,6 +466,8 @@ pub use notification_transactions::{
 mod requests;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
+mod sc_port_files;
+mod sc_port_gate;
 #[cfg(test)]
 pub(crate) use requests::{EXECUTED_CONFIRMED, EXECUTED_UNCONFIRMED};
 #[cfg(test)]
@@ -519,6 +543,8 @@ mod channel_remote_write_tests;
 mod channel_run_tests;
 #[cfg(test)]
 mod channel_wire_tests;
+#[cfg(test)]
+mod claim_on_router_tests;
 #[cfg(test)]
 mod color_channel_member_tests;
 #[cfg(test)]
@@ -691,6 +717,8 @@ mod remote_write_answer_tests;
 mod remote_write_discovery_tests;
 #[cfg(test)]
 mod run_cycle_tests;
+#[cfg(test)]
+mod sc_identity_tests;
 #[cfg(test)]
 mod schedule_create_retry_tests;
 #[cfg(test)]

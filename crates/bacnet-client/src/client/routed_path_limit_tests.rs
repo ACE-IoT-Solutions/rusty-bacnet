@@ -281,7 +281,7 @@ async fn routed_sizing_uses_conservative_and_configured_forwarded_envelopes() {
     inject_simple_ack(&inbound, &router, DNET, &dadr, configured.invoke_id).await;
     assert!(configured_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -290,7 +290,7 @@ async fn subminimum_path_cap_fails_before_registration_or_emission() {
     let router = vec![2; 6];
     let dadr = vec![3; 6];
     let (transport, _inbound, mut outbound) = harness(&[1; 6], 1490);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -319,7 +319,7 @@ async fn subminimum_path_cap_fails_before_registration_or_emission() {
 #[tokio::test]
 async fn configured_capacity_exhaustion_fails_before_registration_or_emission() {
     let (transport, _inbound, mut outbound) = harness(&[1; 6], 1490);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -364,8 +364,9 @@ async fn reason_4_completes_exact_caller_learns_bound_and_does_not_retry() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 3,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(40))
+                    .with_apdu_retries(3),
                 ..ClientConfig::default()
             },
             transport,
@@ -431,7 +432,7 @@ async fn reason_4_completes_exact_caller_learns_bound_and_does_not_retry() {
     inject_simple_ack(&inbound, &router, DNET, &dadr, reset.invoke_id).await;
     assert!(reset_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -536,7 +537,7 @@ async fn unmatched_controls_and_direct_requests_do_not_change_path_policy() {
     .await;
     assert!(direct_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -602,7 +603,7 @@ async fn same_path_serializes_while_a_second_router_remains_concurrent() {
     inject_simple_ack(&inbound, &router_a, DNET, &dadr_b, blocked.invoke_id).await;
     assert!(blocked_task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -615,8 +616,9 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 100,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(100))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             transport,
@@ -690,7 +692,7 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     assert!(proof.await.unwrap().unwrap().is_empty());
 
     assert_eq!(client.tsm.lock().pending_count(), 0);
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 

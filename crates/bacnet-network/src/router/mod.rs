@@ -318,10 +318,11 @@ pub struct BACnetRouter {
 /// a spawned task.
 ///
 /// The lock behind it isn't reentrant. Don't call [`BACnetRouter::table`]
-/// again while holding one, nor from a [`ControlAuthorizer`], which runs
-/// while that lock is held: the call waits for the lock already held, and
-/// on the same thread that is forever. The router's other `&self` methods
-/// take no lock, so they are safe to call meanwhile: the counts
+/// or [`BACnetRouter::counters_and_decisions`] while holding one, nor from
+/// a [`ControlAuthorizer`], which runs while that lock is held: the call
+/// waits for the lock already held, and on the same thread that is
+/// forever. These `&self` methods take no lock, so they are safe to call
+/// meanwhile: the counts
 /// ([`BACnetRouter::counters`] and the four drop counts),
 /// [`BACnetRouter::now`] and [`BACnetRouter::control_snapshot`].
 pub struct RouterTableGuard<'a> {
@@ -409,6 +410,20 @@ impl BACnetRouter {
         self.shared.gate.snapshot()
     }
 
+    /// [`counters`](Self::counters) and
+    /// [`control_snapshot`](Self::control_snapshot) as of one moment (#2843).
+    /// A frame's decision is counted as the gate makes it, and the engine's
+    /// counts of the same frame, its `denied` among them, as the frame ends,
+    /// both under the engine's lock; read apart, a policy denial can show
+    /// without its `denied`. This reads both under that lock, so it waits
+    /// for a frame in progress: unlike the two, don't call it while a
+    /// [`RouterTableGuard`] lives on the same thread, nor from a
+    /// [`ControlAuthorizer`].
+    pub fn counters_and_decisions(&self) -> (Counters, control_policy::ControlDecisionCounters) {
+        let _engine = self.shared.engine.lock();
+        (self.shared.engine.counters(), self.shared.gate.snapshot())
+    }
+
     /// The engine's counts since start: the four drop counts below, and
     /// what else the engine counts, such as the frames it refused as
     /// malformed, the relays a spent hop count stopped, the rejects it sent,
@@ -449,17 +464,18 @@ impl BACnetRouter {
     /// NPDUs refused on any port since start because an address in them was
     /// past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN):
     /// their DLEN or SLEN (#1141), or the link-layer source MAC the port's
-    /// transport reported (#1198). Saturates at `u64::MAX`.
+    /// transport reported (#1198); also those from an empty source MAC
+    /// (#2851). Saturates at `u64::MAX`.
     ///
     /// Such an NPDU is neither forwarded nor delivered locally, and a network
     /// message in it changes no route. When its DLEN or SLEN is the long one
     /// and it names a specific DNET, the router also answers the sender with
     /// Reject-Message-To-Network reason 6, `ADDRESSING_ERROR` (Clause 6.4.4),
     /// the way it rejects a DNET it cannot reach. A global broadcast, or an
-    /// NPDU without a DNET, is only dropped. So is a frame from an over-long
-    /// link-layer source MAC: that is a fault in the transport, not in the
-    /// NPDU, and the router sends nothing back to such a MAC. No built-in
-    /// transport reports one.
+    /// NPDU without a DNET, is only dropped. So is a frame from an empty or
+    /// over-long link-layer source MAC: that is a fault in the transport, not
+    /// in the NPDU, and the router sends nothing back to such a MAC. No
+    /// built-in transport reports one.
     pub fn address_length_drops(&self) -> u64 {
         self.counters().address_length_drops
     }

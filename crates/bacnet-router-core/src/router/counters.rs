@@ -16,7 +16,8 @@ use crate::node::Count;
 #[non_exhaustive]
 pub struct Counters {
     /// Frames refused because the link source, the DLEN or the SLEN was
-    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198).
+    /// past [`MAX_MAC_LEN`](crate::MAX_MAC_LEN) (#1141, #1198), or the link
+    /// source was empty (#2851).
     pub address_length_drops: u32,
     /// Frames dropped for a DADR beside DNET 0xFFFF (#1379).
     pub global_broadcast_dadr_drops: u32,
@@ -51,7 +52,8 @@ pub struct Counters {
     /// Who-Is-Router searches for unknown networks queued.
     pub solicitations: u32,
     /// Outputs that couldn't be written: longer than the scratch, or with
-    /// a field no NPDU may carry, such as an SNET of 0.
+    /// a field no NPDU may carry, such as an SNET of 0. Local deliveries
+    /// whose reply can't be addressed count here too.
     pub write_failures: u32,
     /// Sends left out because their egress port can't carry them: by the
     /// router's own check (R1), or refused by the port as too long, at once

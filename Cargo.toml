@@ -11,6 +11,7 @@ members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -21,11 +22,18 @@ members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     # The MCP server (#2066): out of default-members, with the CLI.
     "crates/bacnet-mcp",
     "crates/bacnet-integration-tests",
+    # The tests' one PKI (publish = false, #2917): a dev-dependency of the
+    # published crates, and a dependency of the unpublished benchmarks only.
+    "crates/bacnet-test-pki",
+    # The tests' timing helpers (publish = false, #2917): a dev-dependency
+    # only, on Tokio alone, so every crate's tests can take it.
+    "crates/bacnet-test-support",
     "crates/rusty-bacnet",
     "crates/bacnet-cli",
     "benchmarks",
@@ -50,8 +58,11 @@ members = [
 # bacnet-cli has heavy deps (clap, ratatui) — excluded from default builds, as is
 # bacnet-mcp, which brings the MCP SDK (rmcp) and only the CLI's `mcp` feature uses.
 # Use `cargo nextest run -p rusty-bacnet`. The samples, the firmware link test
-# and the no_std harness are left out too: `--workspace` runs build them, and
-# `-p` picks one.
+# and the no_std harness are left out too, and so are the benchmarks
+# (#2925): with them, a test run of the default members takes 223 packages
+# in place of 144, and a build 194 in place of 89 (criterion, sysinfo, clap
+# and more; `cargo tree` on the host, 2026-12-11). `--workspace` runs build
+# them, and `-p` picks one, as in `cargo bench -p bacnet-benchmarks`.
 default-members = [
     "crates/bacnet-time",
     "crates/bacnet-npdu",
@@ -63,6 +74,7 @@ default-members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -73,14 +85,16 @@ default-members = [
     "crates/bacnet-device-core",
     "crates/bacnet-server",
     "crates/bacnet-endpoint",
+    "crates/bacnet-ops-core",
     "crates/bacnet-ops",
     "crates/bacnet-tool",
     "crates/bacnet-integration-tests",
-    "benchmarks",
+    "crates/bacnet-test-pki",
+    "crates/bacnet-test-support",
 ]
 
 [workspace.package]
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -100,27 +114,34 @@ categories = ["network-programming", "embedded"]
 # bacnet-time versions on its own (#1768): this is its version, which moves
 # only when its API changes, not the workspace version below it.
 bacnet-time = { version = "0.13.1", path = "crates/bacnet-time" }
-bacnet-npdu = { version = "0.18.0", path = "crates/bacnet-npdu" }
-bacnet-types = { version = "0.18.0", path = "crates/bacnet-types", default-features = false }
-bacnet-encoding = { version = "0.18.0", path = "crates/bacnet-encoding", default-features = false }
-bacnet-services = { version = "0.18.0", path = "crates/bacnet-services", default-features = false }
-bacnet-mstp-codec = { version = "0.18.0", path = "crates/bacnet-mstp-codec", default-features = false }
-bacnet-mstp-core = { version = "0.18.0", path = "crates/bacnet-mstp-core", default-features = false }
-bacnet-bip-codec = { version = "0.18.0", path = "crates/bacnet-bip-codec", default-features = false }
-bacnet-bip-core = { version = "0.18.0", path = "crates/bacnet-bip-core" }
-bacnet-router-core = { version = "0.18.0", path = "crates/bacnet-router-core" }
-bacnet-transport = { version = "0.18.0", path = "crates/bacnet-transport" }
-bacnet-network = { version = "0.18.0", path = "crates/bacnet-network" }
-bacnet-endpoint-core = { version = "0.18.0", path = "crates/bacnet-endpoint-core" }
-bacnet-client = { version = "0.18.0", path = "crates/bacnet-client" }
-bacnet-runtime = { version = "0.18.0", path = "crates/bacnet-runtime" }
-bacnet-objects = { version = "0.18.0", path = "crates/bacnet-objects", default-features = false }
-bacnet-device-core = { version = "0.18.0", path = "crates/bacnet-device-core", default-features = false }
-bacnet-server = { version = "0.18.0", path = "crates/bacnet-server" }
-bacnet-endpoint = { version = "0.18.0", path = "crates/bacnet-endpoint" }
-bacnet-ops = { version = "0.18.0", path = "crates/bacnet-ops" }
-bacnet-tool = { version = "0.18.0", path = "crates/bacnet-tool" }
-bacnet-mcp = { version = "0.18.0", path = "crates/bacnet-mcp", default-features = false }
+bacnet-npdu = { version = "0.19.0", path = "crates/bacnet-npdu" }
+bacnet-types = { version = "0.19.0", path = "crates/bacnet-types", default-features = false }
+bacnet-encoding = { version = "0.19.0", path = "crates/bacnet-encoding", default-features = false }
+bacnet-services = { version = "0.19.0", path = "crates/bacnet-services", default-features = false }
+bacnet-mstp-codec = { version = "0.19.0", path = "crates/bacnet-mstp-codec", default-features = false }
+bacnet-mstp-core = { version = "0.19.0", path = "crates/bacnet-mstp-core", default-features = false }
+bacnet-bip-codec = { version = "0.19.0", path = "crates/bacnet-bip-codec", default-features = false }
+bacnet-bip-core = { version = "0.19.0", path = "crates/bacnet-bip-core" }
+bacnet-sc-codec = { version = "0.19.0", path = "crates/bacnet-sc-codec" }
+bacnet-router-core = { version = "0.19.0", path = "crates/bacnet-router-core" }
+bacnet-transport = { version = "0.19.0", path = "crates/bacnet-transport" }
+bacnet-network = { version = "0.19.0", path = "crates/bacnet-network" }
+bacnet-endpoint-core = { version = "0.19.0", path = "crates/bacnet-endpoint-core" }
+bacnet-client = { version = "0.19.0", path = "crates/bacnet-client" }
+bacnet-runtime = { version = "0.19.0", path = "crates/bacnet-runtime" }
+bacnet-objects = { version = "0.19.0", path = "crates/bacnet-objects", default-features = false }
+bacnet-device-core = { version = "0.19.0", path = "crates/bacnet-device-core", default-features = false }
+bacnet-server = { version = "0.19.0", path = "crates/bacnet-server" }
+bacnet-endpoint = { version = "0.19.0", path = "crates/bacnet-endpoint" }
+bacnet-ops-core = { version = "0.19.0", path = "crates/bacnet-ops-core" }
+bacnet-ops = { version = "0.19.0", path = "crates/bacnet-ops" }
+bacnet-tool = { version = "0.19.0", path = "crates/bacnet-tool" }
+bacnet-mcp = { version = "0.19.0", path = "crates/bacnet-mcp", default-features = false }
+# The tests' certificates (#2917). Never published, so no version: `cargo
+# publish` leaves a dev-dependency without one out of the published manifest.
+bacnet-test-pki = { path = "crates/bacnet-test-pki" }
+# The tests' deadlines and waits (#2917); never published, as above.
+bacnet-test-support = { path = "crates/bacnet-test-support" }
 thiserror = { version = "2", default-features = false }
 bitflags = "2"
 # 1.10.1: Bytes::from_owner (1.9) without its to_vec owner leak (#2743).
@@ -135,14 +156,27 @@ pyo3 = { version = "0.29", features = ["multiple-pymethods"] }
 # configured trust anchors and hands tungstenite the TLS stream. A tungstenite
 # TLS feature would add native root loading, which links Apple's Security
 # framework on macOS and so stops the zig cross-build of the release (#944).
-tokio-tungstenite = "0.29"
-tokio-rustls = "0.26"
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+tokio-tungstenite = "0.30"
+# 0.26.6: 0.26.5 batches reads and loses some of their errors (#2871).
+# No default features: they include `tls12`, which compiles TLS 1.2 into
+# library builds. BACnet/SC here is TLS 1.3 only, and its configurations list
+# their cipher suites themselves, so the feature could only add dead code
+# (another crate in a build can still turn it on; nothing depends on it).
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
+rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "logging", "std"] }
+# rustls's own certificate types and path checker, for the tests (#2917):
+# the test PKI hands out the types, and tests read the checker's errors by
+# type. rustls already builds both with these features.
+rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
 # Clears private-key buffers on drop (#2621); already in the lock file via rustls.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+# Constant-time password comparison (#2915); already in the lock file via
+# rustls. No default features: the server needs neither `std` nor `i128`.
+subtle = { version = "2.6.1", default-features = false }
 futures-core = "0.3"
 futures-util = "0.3"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 smallvec = "1"
 serde = { version = "1", default-features = false }
 serde_json = "1"

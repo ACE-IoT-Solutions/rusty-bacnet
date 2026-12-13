@@ -1,6 +1,6 @@
 //! Post-ingress composition publishes each cleanup owner before fallible work.
 use super::*;
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     pub(super) fn start_roles(
         &mut self,
         receivers: bacnet_endpoint_core::endpoint_ingress::IngressReceivers,
@@ -11,19 +11,14 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.egress = Some(egress.clone());
         // Role registration shares ONE coordinator + ONE egress. No second
         // demultiplexer, no role-side Invoke-ID allocation: the client on
-        // the session's seat and the source Audit's notification pool
-        // reserve from `self.coordinator`. A full server's pool is its own, and the
-        // source Audit sends through it (#2617): the server completes and
-        // joins those records. A session with no server has a pool only for
-        // its source Audit.
-        let server_pool = self
+        // the session's seat reserves from `self.coordinator`. The source
+        // Audit sends through the full server's pool (#2617), which
+        // completes and joins those records: a Reporter needs a Device,
+        // and a node with a Device always runs a server.
+        let source_pool = self
             .server
             .as_ref()
             .map(|server| Arc::clone(server.notification_pool()));
-        self.notifications = (server_pool.is_none() && self.source_audit_reporter.is_some())
-            .then(|| NotificationTransactions::with_coordinator(Arc::clone(&self.coordinator)));
-        let notifications = self.notifications.clone();
-        let source_pool = server_pool.or_else(|| notifications.clone());
         let (source_audit, source_recipient) = if let Some(selected) = self.source_audit_reporter {
             use crate::source_audit::recipient::SourceLink;
             let mut routes = source_routes.take().expect("preflight routes");
@@ -56,7 +51,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                 routes,
                 broadcast,
                 egress.clone(),
-                source_pool.as_ref().expect("source worker owner"),
+                source_pool
+                    .as_ref()
+                    .expect("a Reporter's node runs a server"),
                 self.client_config.max_apdu_length,
             )?;
             (Some(source), Some(recipient))
@@ -65,25 +62,43 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         };
         self.source_audit = source_audit.clone();
         self.source_recipient = source_recipient.clone();
-        // A maximum APDU length no request can state is refused here, with
-        // the start, not left for the first `client()` to find.
-        bacnet_encoding::apdu::max_apdu_header_at_or_below(u32::from(
-            self.client_config.max_apdu_length,
-        ))?;
-
-        // Routed source Audit bindings' routers, which router announcements
-        // teach here, and traffic at ingress (#2371).
+        // Routed source Audit bindings' routers, learned and replaced only
+        // through the session's own router query (#2831), whose answers
+        // come from the link's controls; each step waits the APDU timeout.
+        // A check's Who-Is waits out the node's DeviceCommunicationControl.
         let routers = source_recipient
             .as_ref()
             .map(|runtime| Arc::clone(runtime.routes.routers()))
             .filter(|routers| !routers.is_empty());
-        self.network_number_task = receivers.network_controls.map(|mut controls| {
+        let ingress = self.ingress.as_ref();
+        let link = ingress.and_then(EndpointIngress::started_network);
+        self.router_task = routers.zip(link.clone()).map(|(routers, link)| {
+            let learning = Arc::clone(routers.learning());
+            let reports = receivers.router_reports.clone();
+            let dcc = ingress.and_then(EndpointIngress::node_dcc);
+            let wait = self.config.requests.apdu_timeout();
+            tokio::spawn(async move {
+                let may_initiate = || !dcc.as_ref().is_some_and(|dcc| dcc.is_restricted());
+                learning.run(&link, &reports, may_initiate, wait).await;
+            })
+        });
+        // The node's one Number owner (#2839): it takes the number only from
+        // the answers to the node's own What-Is-Network-Number, a seated
+        // client's included, and a new one only after the router check,
+        // which hears its answers among the link's router reports and waits
+        // the APDU timeout. Its question and its router query go on the
+        // started link, as router learning's do; its answers go through
+        // the egress, as they always did.
+        let numbers = receivers.network_controls.zip(link);
+        self.network_number_task = numbers.map(|(mut controls, link)| {
+            use bacnet_network::network_number::{NumberOwner, NumberWaits};
             let egress = egress.clone();
             let registration_lease = self.registered_port_lease.upgrade();
-            // The owner copies its state into the layer's number slot after
-            // each control, where the client and source routes read it
-            // (#1403).
-            let mut owner = bacnet_server::network_number::NetworkNumberOwner::new(
+            // The store copies its state into the layer's number slot each
+            // time it is read or changed, where the client and source
+            // routes read it (#1403).
+            let slot = egress.local_network_number().clone();
+            let store = bacnet_server::network_number::NodeNumber::new(
                 self.registered_network_port.map(|oid| {
                     (
                         Arc::clone(
@@ -94,8 +109,15 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                         oid,
                     )
                 }),
-            )
-            .publishing_to(egress.local_network_number().clone());
+                slot.clone(),
+            );
+            let wait = self.config.requests.apdu_timeout();
+            let mut owner = NumberOwner::new(
+                store,
+                slot.clone(),
+                NumberWaits::for_node(wait),
+                receivers.router_reports.clone(),
+            );
             // A changed number may change whether the source recipient
             // resolves; its Reporter's health follows at once (#1461).
             let source = source_recipient.as_ref().map(Arc::downgrade);
@@ -105,46 +127,27 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             let seat_number = receivers.seat_number.clone();
             tokio::spawn(async move {
                 let _registration_lease = registration_lease;
-                use bacnet_server::network_number::NumberTurn;
-                loop {
-                    // A control, or the answer a broadcast question left
-                    // waiting (#2597).
-                    let control = match owner.next(&mut controls).await {
-                        NumberTurn::Closed => break,
-                        NumberTurn::Control(control) => control,
-                        NumberTurn::Answer(answer) => {
-                            if let Some(npdu) = answer
-                                && let Err(error) = egress.send_network_number_is(npdu).await
-                            {
-                                tracing::debug!(%error, "Network-Number-Is broadcast failed");
-                            }
-                            continue;
-                        }
-                    };
-                    if let Some(routers) = &routers {
-                        routers.observe_control(&control);
-                    }
-                    let before = egress.local_network_number().get();
-                    let reply = owner.handle(control).await;
-                    if egress.local_network_number().get() != before {
+                // A control, the answer a broadcast question left waiting
+                // (#2597), or the close of a window of answers.
+                while let Some(turn) = owner.next(&mut controls).await {
+                    let before = slot.get();
+                    let reply = owner.take(turn, &link).await;
+                    if slot.get() != before {
                         seat_number.published();
-                    }
-                    let source = source.as_ref().and_then(std::sync::Weak::upgrade);
-                    // Held across the lock wait below, so it goes off the
-                    // runtime even when the task is aborted there (#1561).
-                    let database = database
-                        .as_ref()
-                        .and_then(std::sync::Weak::upgrade)
-                        .map(bacnet_server::caller_waits::HeldDatabase::new);
-                    if let (true, Some(source), Some(database)) = (
-                        egress.local_network_number().get() != before,
-                        source,
-                        database,
-                    ) {
-                        source.number_changed(&*database.read().await);
+                        let source = source.as_ref().and_then(std::sync::Weak::upgrade);
+                        // Held across the lock wait below, so it goes off
+                        // the runtime even when the task is aborted there
+                        // (#1561).
+                        let database = database
+                            .as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .map(bacnet_server::caller_waits::HeldDatabase::new);
+                        if let (Some(source), Some(database)) = (source, database) {
+                            source.number_changed(&*database.read().await);
+                        }
                     }
                     if let Some(npdu) = reply
-                        && let Err(error) = egress.send_network_number_is(npdu).await
+                        && let Err(error) = egress.send_network_number_is(npdu.to_vec()).await
                     {
                         tracing::debug!(%error, "Network-Number-Is broadcast failed");
                     }
@@ -157,7 +160,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             inbound: receivers.inbound_requests,
             terminal: receivers.terminal_or_segment,
             policy: receivers.policy_outcomes,
-            notifications: notifications.clone(),
             coordinator: Arc::clone(&self.coordinator),
             shared: Arc::clone(&self.shared),
             local_network: egress.local_network_number().clone(),
@@ -178,7 +180,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.egress = Some(egress);
         self.source_audit = source_audit;
         self.source_recipient = source_recipient;
-        self.notifications = notifications;
         self.dispatch_task = Some(task);
         self.cancel_tx = Some(cancel_tx);
         Ok(())

@@ -14,8 +14,9 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::*;
 use crate::device::Device;
-use crate::target::format_mac;
 use crate::write::{Priority, WritePolicy};
+use bacnet_types::data_link::DataLink;
+use bacnet_types::mac_text::MacText;
 
 /// A device with one analog input on 127.0.0.1, at a port of its own.
 async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
@@ -38,7 +39,7 @@ async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
 #[tokio::test]
 async fn a_bip_client_connects_and_reads_over_loopback() {
     let mut server = lab_device(2560).await;
-    let address = format_mac(server.local_mac());
+    let address = MacText::new(Some(DataLink::Bip), server.local_mac()).to_string();
     let client: Client = Client::bip()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
@@ -122,7 +123,7 @@ async fn a_watch_renews_early_enough_for_the_clients_own_timers() {
     assert_eq!(client.request_budget(), Duration::from_secs(80));
     let watch = client.watch([]).unwrap();
     let control = watch.control();
-    let hubs = client.shared.watch_pool.lock().unwrap().drain();
+    let (hubs, _) = client.shared.watch_pool.lock().unwrap().drain();
     assert_eq!(hubs.len(), 1);
     assert_eq!(hubs[0].options().renewal_margin, Duration::from_secs(150));
     drop((hubs, control, watch));
@@ -188,6 +189,43 @@ fn the_sc_builder_takes_its_settings() {
             .limits(RequestLimits::new(10))
             .connect()
     };
+}
+
+/// The hardening settings of the configuration `Client::sc` takes, by
+/// this crate's own names, so an application sets them with no direct
+/// `bacnet-transport` dependency (#2871, #2889, #2855); a limit out of
+/// range, or a bad set of pins, reaches an `OpsError` by `?` with the
+/// transport's message.
+#[cfg(feature = "sc-tls")]
+#[test]
+fn the_sc_hardening_settings_need_only_this_crate() {
+    use crate::{
+        ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin, ScNodeTlsConfig,
+        ScPeerChainLimit,
+    };
+    fn harden(
+        tls: ScNodeTlsConfig,
+        count: usize,
+        pin: ScKeyPin,
+    ) -> Result<ScNodeTlsConfig, OpsError> {
+        Ok(tls
+            .with_key_exchange_policy(ScKeyExchangePolicy::HybridRequired)?
+            .with_peer_chain_limit(ScPeerChainLimit::new(count)?)?
+            .with_hub_name_check(ScHubNameCheck::Off)?
+            .with_hub_key_pins(ScHubKeyPins::new([pin])?)?)
+    }
+    let pin = ScKeyPin::from_sha256([1; 32]);
+    let error = OpsError::from(ScHubKeyPins::new([pin, pin]).unwrap_err());
+    assert!(error.to_string().contains("is given twice"), "{error}");
+    let _ = harden;
+    assert_eq!(ScPeerChainLimit::default().get(), 4);
+    let error = OpsError::from(ScPeerChainLimit::new(17).unwrap_err());
+    assert!(
+        error
+            .to_string()
+            .contains("must be from 1 to 16 certificates, got 17"),
+        "{error}"
+    );
 }
 
 /// TLS material the SC configuration refuses reaches an `OpsError` by `?`,

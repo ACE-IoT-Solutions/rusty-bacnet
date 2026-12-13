@@ -29,8 +29,8 @@ use bacnet_objects::log_reporting::BufferReadyReport;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::staging::StagingWritePlan;
 use bacnet_objects::traits::{
-    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, Clocks, CommandRunner,
-    CovReportedProperty, CovReporting, EnrollmentEval, EventReporting, LifeSafety,
+    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, ClaimToken, Clocks,
+    CommandRunner, CovReportedProperty, CovReporting, EnrollmentEval, EventReporting, LifeSafety,
     LifeSafetyOperationEffect, LifeSafetyOperationOutcome, LocalInput, LocalInputValue, LogBuffer,
     ReliabilityEval, ScheduleRunner, StagingSource, Timed,
 };
@@ -43,6 +43,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue, Time};
+use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 #[path = "access_batch.rs"]
 mod access_batch;
@@ -195,6 +196,28 @@ impl BACnetObject for Probe {
         self.called("property_metadata", ());
         Cow::Borrowed(&METADATA)
     }
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.called("check_claim", (claimed,));
+        // Unlike the default, which takes every claim.
+        Err(RevisionError::ChannelValue {
+            object: self.oid,
+            claimed,
+            needs: ProtocolRevision::R24,
+        })
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: ProtocolRevision,
+        _: &ClaimToken,
+    ) -> Result<(), RevisionError> {
+        self.called("tell_claim", (claimed,));
+        // Unlike the default, which takes every claim.
+        Err(RevisionError::ChannelValue {
+            object: self.oid,
+            claimed,
+            needs: ProtocolRevision::HIGHEST,
+        })
+    }
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.called("timed", ());
         Some(self)
@@ -231,6 +254,11 @@ impl BACnetObject for Probe {
         self.called("event_reporting_mut", ());
         Some(self)
     }
+    fn event_standing(&self) -> bacnet_objects::traits::EventStanding {
+        self.called("event_standing", ());
+        // Unlike the default, which is Unknown.
+        bacnet_objects::traits::EventStanding::Active
+    }
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         self.called("enrollment_eval", ());
         Some(self)
@@ -266,6 +294,11 @@ impl BACnetObject for Probe {
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.called("durable_writes", ());
         self.audit_log.durable_writes()
+    }
+    fn holds_storage_lock(&self) -> bool {
+        self.called("holds_storage_lock", ());
+        // Not the default's answer.
+        true
     }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.called("file_configuration", ());

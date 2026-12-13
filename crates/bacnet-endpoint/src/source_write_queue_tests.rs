@@ -1,5 +1,7 @@
 use super::super::queued::gated;
 use super::*;
+use crate::Node;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use tokio::sync::{Notify, Semaphore};
 /// An audited write whose caller goes away while it waits in the egress
@@ -11,14 +13,18 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
     let entered = Arc::new(Notify::new());
     let gate = Arc::new(Semaphore::new(0));
-    let mut session = EndpointSession::new(
-        gated(transport, Arc::clone(&entered), Arc::clone(&gate)),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(write_database(false))
-    .with_source_audit_reporter(selected());
+    let mut session = Node::builder(Prebuilt::new(gated(
+        transport,
+        Arc::clone(&entered),
+        Arc::clone(&gate),
+    )))
+    .device(crate::DeviceIdentity::new(123, 42).unwrap())
+    .database(write_database(false))
+    .server(read_only_server())
+    .source_audit_reporter(selected())
+    .build()
+    .await
+    .unwrap();
     session.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 30002),
@@ -51,10 +57,10 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
             None,
         )
         .unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     let client = client_of(&session);
     let caller = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
-    eventually(WAIT, "the request holds its lease", async || {
+    wait_until_for(WAIT, "the request holds its lease", async || {
         session.active_leases() == 1
     })
     .await;
@@ -89,8 +95,9 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
 }
 
 /// With no source Audit a write is its caller's alone: when the caller
-/// goes away its lease is released and its request, queued or in the
-/// link's hands, doesn't reach the peer.
+/// goes away its request, queued or in the link's hands, doesn't reach the
+/// peer, and its lease is held as any dropped request's is (#3037), until
+/// the node stops.
 #[tokio::test(start_paused = true)]
 async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends() {
     for queued in [true, false] {
@@ -99,11 +106,14 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
         let entered = Arc::new(Notify::new());
         let gate = Arc::new(Semaphore::new(0));
-        let mut session = EndpointSession::new(
-            gated(transport, entered.clone(), gate.clone()),
-            SessionRole::ClientOnly,
-            SessionConfig::default(),
-        )
+        let mut session = Node::builder(Prebuilt::new(gated(
+            transport,
+            entered.clone(),
+            gate.clone(),
+        )))
+        .silent_client()
+        .build()
+        .await
         .unwrap();
         let mut peer = NetworkLayer::new(peer);
         let mut received = peer.start().await.unwrap();
@@ -126,23 +136,27 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
                     None,
                 )
                 .unwrap();
-            timeout(WAIT, entered.notified()).await.unwrap();
+            bounded_for(WAIT, entered.notified()).await;
             drop(blocker);
         }
         let client = client_of(&session);
         let task = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
-        eventually(WAIT, "the request holds its lease", async || {
+        wait_until_for(WAIT, "the request holds its lease", async || {
             session.active_leases() == 1
         })
         .await;
         if !queued {
-            timeout(WAIT, entered.notified()).await.unwrap();
+            bounded_for(WAIT, entered.notified()).await;
         } else {
             tokio::task::yield_now().await;
         }
         task.abort();
         let _ = task.await;
-        assert_eq!(session.active_leases(), 0);
+        wait_until_for(WAIT, "the request's lease is held", async || {
+            session.coordinator().held_count() == 1
+        })
+        .await;
+        assert_eq!(session.active_leases(), 1);
         // Flush with an owned completion so absence is not a scheduling guess.
         let marker = session
             .egress
@@ -158,11 +172,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             )
             .unwrap();
         gate.add_permits(3);
-        timeout(WAIT, marker.complete())
-            .await
-            .unwrap()
-            .result
-            .unwrap();
+        bounded_for(WAIT, marker.complete()).await.result.unwrap();
         let expected = if queued { 2 } else { 1 };
         for _ in 0..expected {
             let envelope = receive(&mut received).await;
@@ -179,6 +189,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             "only explicit markers may remain"
         );
         session.stop().await.unwrap();
+        assert_eq!(session.active_leases(), 0, "the node's stop ends the hold");
         peer.stop().await.unwrap();
     }
 }

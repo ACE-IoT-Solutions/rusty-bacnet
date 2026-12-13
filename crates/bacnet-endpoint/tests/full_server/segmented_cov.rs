@@ -43,7 +43,7 @@ fn parts(invoke_id: u8) -> [Apdu; 2] {
 }
 
 async fn wait_for(log: &SendLog, peer: &MacAddr, want: impl Fn(&Apdu) -> bool) {
-    eventually(WAIT, "an answer from the node", async || {
+    wait_until_for(WAIT, "an answer from the node", async || {
         sent_to(log, peer).iter().any(&want)
     })
     .await;
@@ -54,18 +54,19 @@ async fn requesters_abort_leaves_the_nodes_outbound_read_alive_and_dcc_allows_re
     let wire = Wire::new();
     let port = wire.port(NODE);
     let log = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(
-                DeviceIdentity::new(NODE_DEVICE, 42)
-                    .unwrap()
-                    .with_segmentation(Segmentation::SEGMENTED_RECEIVE),
-            )
-            .with_server(
-                BACnetServer::generic_builder()
-                    .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
-            );
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(
+            DeviceIdentity::new(NODE_DEVICE, 42)
+                .unwrap()
+                .with_segmentation(Segmentation::SEGMENTED_RECEIVE),
+        )
+        .server(
+            BACnetServer::generic_builder()
+                .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
+        )
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
     let mut events = client.cov_notifications();
@@ -81,7 +82,7 @@ async fn requesters_abort_leaves_the_nodes_outbound_read_alive_and_dcc_allows_re
     let peer = Wire::mac(PEER);
     let read = client.read_property(&peer, ai1(), PropertyIdentifier::PRESENT_VALUE, None);
     let requester = async {
-        eventually(WAIT, "the node's outstanding read", async || {
+        wait_until_for(WAIT, "the node's outstanding read", async || {
             !requests(&log, ConfirmedServiceChoice::READ_PROPERTY).is_empty()
         })
         .await;
@@ -116,7 +117,7 @@ async fn requesters_abort_leaves_the_nodes_outbound_read_alive_and_dcc_allows_re
         Some(RejectReason::UNRECOGNIZED_SERVICE)
     );
 
-    let mut operator = BACnetClient::generic_builder()
+    let operator = BACnetClient::generic_builder()
         .transport(wire.port(OTHER).build())
         .build()
         .await
@@ -158,17 +159,15 @@ async fn stopping_the_node_destroys_the_blocked_worker_while_its_client_is_retai
     let port = wire.port(NODE);
     let handle = port.handle();
     let log = port.sent();
-    let mut session = EndpointSession::new(
-        port.build(),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(
-        DeviceIdentity::new(NODE_DEVICE, 42)
-            .unwrap()
-            .with_segmentation(Segmentation::SEGMENTED_RECEIVE),
-    );
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(
+            DeviceIdentity::new(NODE_DEVICE, 42)
+                .unwrap()
+                .with_segmentation(Segmentation::SEGMENTED_RECEIVE),
+        )
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     // The policy is retained by dispatch and the worker. When both tasks
     // release it the weak marker stops upgrading, even with the client alive.

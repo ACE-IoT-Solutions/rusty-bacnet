@@ -177,7 +177,7 @@ async fn sc_hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: [u8; 6]) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 fn hub_npdu(source: Option<[u8; 6]>) -> ScMessage {
@@ -209,13 +209,13 @@ async fn sc_hub_relayed_origin_is_verified_and_unknown_origin_dropped() {
         let msg = hub_npdu(source);
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
     // Valid relayed origin delivers verified.
     let valid = hub_npdu(Some([0x22; 6]));
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &valid);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 
     let received = timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -234,37 +234,19 @@ async fn sc_hub_relayed_origin_is_verified_and_unknown_origin_dropped() {
 #[cfg(feature = "sc-tls")]
 #[tokio::test]
 async fn sc_direct_peer_is_verified_post_handshake() {
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use bacnet_test_pki::{Ca, Spec};
     // Minimal in-test CA (no committed keys).
-    let mut ca_params =
-        rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SANs are valid");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let ca_der: CertificateDer<'static> = ca_cert.der().clone();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-
-    let issue = |sans: Vec<String>| {
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> =
-            rustls::pki_types::pem::PemObject::pem_slice_iter(cert.pem().as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![ca_der.clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    let ca = Ca::new();
+    let issue = |names: &[&str]| {
+        let leaf = ca.leaf(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap()
     };
 
     let listener_vmac = [0xAA; 6];
     let listener_uuid = [9; 16];
     let dial_vmac = [0x22; 6];
     let dial_uuid = [7; 16];
-    let listener_tls = issue(vec!["localhost".into(), "127.0.0.1".into()]);
+    let listener_tls = issue(&["localhost", "127.0.0.1"]);
     let config = DirectAcceptConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         listener_vmac,
@@ -276,7 +258,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
         "wss://localhost:{}/.bacnet/sc",
         listener.local_addr().port()
     );
-    let dial_tls = issue(vec!["node".into()]);
+    let dial_tls = issue(&["node"]);
     let ws = timeout(
         Duration::from_secs(5),
         super::sc_tls::TlsWebSocket::connect_direct(&url, dial_tls),
@@ -288,7 +270,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -300,7 +282,7 @@ async fn sc_direct_peer_is_verified_post_handshake() {
         .unwrap();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("direct NPDU timed out")

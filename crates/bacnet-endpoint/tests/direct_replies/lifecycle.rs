@@ -1,4 +1,6 @@
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{port::DirectResponseScope, sc::WebSocketPort};
 use std::time::Duration;
 
@@ -11,10 +13,13 @@ use std::time::Duration;
 async fn session_pending_response(stop: bool) {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database("owned"));
+        .database(database("owned"))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut a = f.peer(ca.tls("A"), None).await;
     let admitted = f.capture(&mut a, &read_name(10), None).await;
@@ -23,10 +28,8 @@ async fn session_pending_response(stop: bool) {
     let guard = database.write().await;
     f.feed(admitted).await;
     let server = session.server().unwrap();
-    bounded(async {
-        while server.request_admission_counters().confirmed_active == 0 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the request to be admitted", async || {
+        server.request_admission_counters().confirmed_active != 0
     })
     .await;
     let read = a.ws.recv();
@@ -36,7 +39,7 @@ async fn session_pending_response(stop: bool) {
         tokio::pin!(stopping);
         let _ = futures_util::poll!(&mut stopping);
         drop(guard);
-        bounded(stopping).await.unwrap();
+        bounded_for(STEP, stopping).await.unwrap();
     } else {
         drop(session);
         drop(guard);

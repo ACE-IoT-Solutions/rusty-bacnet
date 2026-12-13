@@ -2,10 +2,11 @@
 //! refusals, and a session whose recipient Device sits behind a
 //! `BACnetRouter`, every link an in-memory loopback on paused time.
 use super::*;
-use crate::session::bus_port::bus_port;
 use crate::source_audit::routers::SourceRoute;
+use crate::{Node, read_only_server};
 use bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination;
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
+use bacnet_transport::link::{BipLink, MstpLink, Prebuilt, ScSocketLink};
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::network_number::NetworkNumber;
 
@@ -93,25 +94,28 @@ fn a_routed_binding_on_this_network_goes_direct() {
     }
 }
 
-/// Every builder refuses a routed binding to the global network, and those
-/// with a bare `build_transport` refuse any routed binding.
+/// Every builder refuses a routed binding to the global network before
+/// its link is opened.
 #[test]
 fn the_builders_check_routed_bindings() {
     let device = oid(ObjectType::DEVICE, 999);
     for network in [REMOTE, 0xFFFF] {
         let mac = MacAddr::from_slice(&STATION);
-        let sc = crate::sc::ScEndpointBuilder::new([2; 6], [0x11; 16])
+        let (socket, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
+        let sc = reporting(ScSocketLink::new(socket, [2; 6], [0x11; 16]))
             .source_audit_routed_device_binding(device, network, mac.clone())
-            .validate_only();
-        let (line, _peer) = LoopbackSerial::pair();
-        let mstp = crate::mstp::MstpEndpointBuilder::new(line, 3)
-            .source_audit_routed_device_binding(device, network, mac.clone())
-            .build_session()
+            .prepare()
             .map(drop)
             .map_err(Error::from);
-        let bip = crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+        let (line, _peer) = LoopbackSerial::pair();
+        let mstp = reporting(MstpLink::new(line, 3))
+            .source_audit_routed_device_binding(device, network, mac.clone())
+            .prepare()
+            .map(drop)
+            .map_err(Error::from);
+        let bip = reporting(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
             .source_audit_routed_device_binding(device, network, mac)
-            .build_session_over(bus_port())
+            .prepare()
             .map(drop)
             .map_err(Error::from);
         let expected = network == REMOTE;
@@ -119,70 +123,56 @@ fn the_builders_check_routed_bindings() {
             assert_eq!(result.is_ok(), expected, "{link} {network}");
         }
     }
-    let mac = MacAddr::from_slice(&STATION);
-    let (line, _peer) = LoopbackSerial::pair();
-    assert!(
-        crate::mstp::MstpEndpointBuilder::new(line, 3)
-            .source_audit_routed_device_binding(device, REMOTE, mac.clone())
-            .build_transport()
-            .is_err()
-    );
-    assert!(
-        crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-            .source_audit_routed_device_binding(device, REMOTE, mac)
-            .build_transport()
-            .is_err()
-    );
 }
 
-/// A session's start refuses a routed binding to the global network.
+/// A node refuses a routed binding to the global network on a prebuilt
+/// link too, whose own address the build learns only once it is opened.
+/// (Before #2617 PR 5b the session's start refused it; the build checks
+/// the bindings against the opened link now.)
 #[tokio::test(start_paused = true)]
 async fn a_session_refuses_a_routed_binding_to_the_global_network() {
     let (transport, _peer) = LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
-    let mut session =
-        EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-            .unwrap()
-            .with_database(provisioned())
-            .with_source_audit_routed_device_binding(
-                oid(ObjectType::DEVICE, 999),
-                0xFFFF,
-                MacAddr::from_slice(&STATION),
-            )
-            .with_source_audit_reporter(selected());
-    assert!(denied(session.start().await.map_err(Error::from)));
+    let built = reporting(Prebuilt::new(transport))
+        .source_audit_routed_device_binding(
+            oid(ObjectType::DEVICE, 999),
+            0xFFFF,
+            MacAddr::from_slice(&STATION),
+        )
+        .build()
+        .await
+        .map(drop);
+    assert!(denied(built.map_err(Error::from)));
 }
 
 /// The session on network 1, a `BACnetRouter` between networks 1 and 2,
 /// and Device 999 as station 5 on network 2.
 struct Site {
-    session: EndpointSession<LoopbackTransport>,
+    session: Node<LoopbackTransport>,
     router: BACnetRouter,
     peer: NetworkLayer<LoopbackTransport>,
     rx: bacnet_network::layer::ApduReceiver,
     /// The MAC of each unicast the session sends; a broadcast adds none.
     unicasts: tokio::sync::mpsc::UnboundedReceiver<MacAddr>,
+    /// The Who-Is probes the station received ([`Site::receive`]).
+    probes: usize,
 }
 
 impl Site {
     /// The session's Reporter records `operations`, confirmed or not, to
     /// Device 999, bound behind the router.
     async fn start(confirmed: bool, operations: &[AuditOperation]) -> Self {
-        let config = SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
-            ..SessionConfig::default()
-        };
-        Self::start_with(SessionRole::Both, confirmed, operations, config).await
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0);
+        Self::start_with(confirmed, operations, requests).await
     }
 
-    /// [`Site::start`], with a session of `role` and the session's
-    /// `config`. A server role runs a full server that lets any peer write
-    /// and carries out ReinitializeDevice.
+    /// [`Site::start`], with the node's `requests`. The node runs a full
+    /// server that lets any peer write and carries out ReinitializeDevice.
     async fn start_with(
-        role: SessionRole,
         confirmed: bool,
         operations: &[AuditOperation],
-        config: SessionConfig,
+        requests: RequestSettings,
     ) -> Self {
         let (mut near, router_near) =
             LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
@@ -213,20 +203,24 @@ impl Site {
                 None,
             )
             .unwrap();
-        let mut session = EndpointSession::new(near, role, config)
-            .unwrap()
-            .with_database(db)
-            .with_source_audit_routed_device_binding(
+        let mut session = Node::builder(Prebuilt::new(near))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .requests(requests)
+            .database(db)
+            .server(
+                allowing()
+                    .on_reinitialize(|_, _| Ok(()))
+                    .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
+            )
+            .source_audit_reporter(selected())
+            .source_audit_routed_device_binding(
                 oid(ObjectType::DEVICE, 999),
                 REMOTE,
                 MacAddr::from_slice(&STATION),
             )
-            .with_source_audit_reporter(selected());
-        if role != SessionRole::ClientOnly {
-            session = session
-                .device(crate::DeviceIdentity::new(123, 42).unwrap())
-                .with_server(allowing().on_reinitialize(|_, _| Ok(())));
-        }
+            .build()
+            .await
+            .unwrap();
         session.start().await.unwrap();
         let mut peer = NetworkLayer::new(station);
         let rx = peer.start().await.unwrap();
@@ -236,6 +230,7 @@ impl Site {
             peer,
             rx,
             unicasts,
+            probes: 0,
         }
     }
 
@@ -251,13 +246,34 @@ impl Site {
     }
 
     /// The next APDU the peer receives: through the router, from the
-    /// session.
+    /// session. A Who-Is, which a check of the router sends the station
+    /// through it (#2831), is passed over and counted.
     async fn receive(&mut self) -> ReceivedApdu {
-        let received = timeout(WAIT, self.rx.recv()).await.unwrap().unwrap();
-        let source = received.source_network.clone().unwrap();
-        assert_eq!(source.mac_address.as_slice(), SESSION);
-        assert_eq!(received.source_mac.as_slice(), ROUTER_FAR);
-        received
+        loop {
+            let received = bounded_for(WAIT, self.rx.recv()).await.unwrap();
+            let source = received.source_network.clone().unwrap();
+            assert_eq!(source.mac_address.as_slice(), SESSION);
+            assert_eq!(received.source_mac.as_slice(), ROUTER_FAR);
+            if received.apdu.as_ref() == [0x10, 0x08] {
+                self.probes += 1;
+                continue;
+            }
+            return received;
+        }
+    }
+
+    /// Wait until the session's router queries have learned the router: the
+    /// router alone answers two of them a minute apart, each waiting the
+    /// three seconds a step waits at least.
+    async fn learns_the_router(&self) {
+        let two_queries = Duration::from_secs(70);
+        wait_until_for(
+            two_queries,
+            "the router queries learn the router",
+            async || self.learned().is_some(),
+        )
+        .await;
+        assert_eq!(self.learned().as_deref(), Some(&ROUTER_NEAR[..]));
     }
 
     /// Send `pdu` from the peer to the session, through the router.
@@ -275,6 +291,44 @@ impl Site {
             )
             .await
             .unwrap();
+    }
+
+    /// The station restricts the session's initiation (`true`) or enables
+    /// it again with a DeviceCommunicationControl under `invoke_id`, which
+    /// the session's server takes without a password, and the answer
+    /// comes back.
+    async fn dcc(&mut self, restricted: bool, invoke_id: u8) {
+        let enable_disable = if restricted {
+            bacnet_types::enums::EnableDisable::DISABLE_INITIATION
+        } else {
+            bacnet_types::enums::EnableDisable::ENABLE
+        };
+        let mut service = BytesMut::new();
+        bacnet_services::device_mgmt::DeviceCommunicationControlRequest {
+            time_duration: None,
+            enable_disable,
+            password: None,
+        }
+        .encode(&mut service)
+        .unwrap();
+        let request = Apdu::ConfirmedRequest(ConfirmedRequest {
+            segmented: false,
+            more_follows: false,
+            segmented_response_accepted: false,
+            max_segments: None,
+            max_apdu_length: 480,
+            invoke_id,
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice: ConfirmedServiceChoice::DEVICE_COMMUNICATION_CONTROL,
+            service_request: service.freeze(),
+        });
+        self.send(request, true).await;
+        let answer = decode_apdu(self.receive().await.apdu).unwrap();
+        assert!(
+            matches!(&answer, Apdu::SimpleAck(ack) if ack.invoke_id == invoke_id),
+            "{answer:?}"
+        );
     }
 
     async fn acknowledge(&self, invoke_id: u8) {
@@ -298,11 +352,12 @@ impl Site {
 }
 
 /// The Reporter's records reach Device 999 behind the router: the first
-/// with the link's broadcast MAC, since no router is known yet. The peer's
-/// routed ReinitializeDevice teaches the session its network's router, so
-/// the record of that reset, the SimpleAck and the next local report all go
-/// to the router as unicasts. Each record names its requester, or this
-/// device for a local reset.
+/// with the link's broadcast MAC, since no router is known yet, which has
+/// the session ask its router query; the router's answer teaches it the
+/// router (#2831). The record of the peer's routed ReinitializeDevice, the
+/// SimpleAck and the next local report then all go to the router as
+/// unicasts. Each record names its requester, or this device for a local
+/// reset.
 #[tokio::test(start_paused = true)]
 async fn a_reporter_records_resets_to_a_device_behind_a_router() {
     let mut site = Site::start(false, &[AuditOperation::DEVICE_RESET]).await;
@@ -312,7 +367,7 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
     assert_eq!(first.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(first.source_device, this_device);
     assert!(site.sent_unicasts().is_empty(), "no router was known yet");
-    assert_eq!(site.learned(), None);
+    site.learns_the_router().await;
 
     let mut service = BytesMut::new();
     bacnet_services::device_mgmt::ReinitializeDeviceRequest {
@@ -367,42 +422,52 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
 }
 
 /// A confirmed record's answer comes back through the router naming Device
-/// 999's network and MAC, completes the record and teaches the router. A
-/// record through that router that gets no answer fails as a direct one
-/// does, setting COMMUNICATION_FAILURE, and the router is forgotten: the
-/// next record goes with the broadcast MAC again, and its answer clears
-/// the failure and teaches the router anew.
+/// 999's network and MAC and completes the record; it teaches nothing, the
+/// session's router query does (#2831). A record through that router that
+/// gets no answer fails as a direct one does, setting COMMUNICATION_FAILURE,
+/// and the router is kept: silence starts a check of it, which finds it
+/// still answering the query, so the next record goes through it and its
+/// answer clears the failure.
 #[tokio::test(start_paused = true)]
-async fn a_confirmed_routed_record_learns_its_router_and_fails_like_a_direct_one() {
+async fn a_confirmed_routed_record_keeps_its_router_and_fails_like_a_direct_one() {
     let mut site = Site::start(true, &[AuditOperation::DEVICE_RESET]).await;
     for (round, answer) in [(0, true), (1, false), (2, true)] {
         site.session.report_device_reset_local().await.unwrap();
         let (record, invoke) = notification(&site.receive().await, true);
         assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
         let unicasts = site.sent_unicasts();
-        if round == 1 {
-            assert_eq!(unicasts, [MacAddr::from_slice(&ROUTER_NEAR)]);
+        // Round 2 may carry the check's Who-Is through the router too.
+        if round == 0 {
+            assert!(unicasts.is_empty(), "no router was known yet");
         } else {
-            assert!(unicasts.is_empty(), "round {round} knew a router");
+            assert!(!unicasts.is_empty(), "round {round}");
+            assert!(unicasts.iter().all(|mac| mac.as_slice() == ROUTER_NEAR));
         }
         let site = &site;
         if answer {
             site.acknowledge(invoke.unwrap()).await;
-            eventually(WAIT, "the answer completes the record", async || {
+            wait_until_for(WAIT, "the answer completes the record", async || {
                 reliability(&site.session).await == Reliability::NO_FAULT_DETECTED.to_raw()
-                    && site.learned().is_some()
             })
             .await;
-            assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
         } else {
             let failed = Reliability::COMMUNICATION_FAILURE.to_raw();
-            eventually(Duration::from_secs(10), "no answer fails it", async || {
+            wait_until_for(Duration::from_secs(10), "no answer fails it", async || {
                 reliability(&site.session).await == failed
             })
             .await;
-            assert_eq!(site.learned(), None, "the failed router is forgotten");
+        }
+        site.learns_the_router().await;
+    }
+    // The silent round started a check: a Who-Is to the station through the
+    // router, which found the router still answering the router query.
+    tokio::time::sleep(WAIT).await;
+    while let Ok(received) = site.rx.try_recv() {
+        if received.apdu.as_ref() == [0x10, 0x08] {
+            site.probes += 1;
         }
     }
+    assert_eq!(site.probes, 1);
     site.stop().await;
 }
 
@@ -433,7 +498,7 @@ async fn lost_routed_records_are_counted_and_summarized_there() {
     bacnet_encoding::primitives::encode_app_unsigned(&mut count, 2);
     assert_eq!(summary.current_value, Some(count.to_vec()));
     let session = &site.session;
-    eventually(WAIT, "the summary clears the failure", async || {
+    wait_until_for(WAIT, "the summary clears the failure", async || {
         reliability(session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
@@ -474,18 +539,17 @@ async fn an_audited_read_of_a_routed_station_names_its_network() {
     site.stop().await;
 }
 
-/// A peer's Reject or Error came back through the learned router: the
-/// record fails, setting COMMUNICATION_FAILURE, but the router stays, so the
-/// next record goes to it as a unicast. Only a lost delivery forgets it.
+/// A peer's Reject or Error came back through the known router: the record
+/// fails, setting COMMUNICATION_FAILURE, but the router stays, so the next
+/// record goes to it as a unicast. Nothing but two checks of the session's
+/// own replaces it (#2831).
 #[tokio::test(start_paused = true)]
 async fn a_refused_record_keeps_its_router() {
     let mut site = Site::start(true, &[AuditOperation::DEVICE_RESET]).await;
     site.session.report_device_reset_local().await.unwrap();
     let (_, invoke) = notification(&site.receive().await, true);
     site.acknowledge(invoke.unwrap()).await;
-    // Idle the paused runtime, so every task has handled the answer.
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
+    site.learns_the_router().await;
     for refusal in ["Reject", "Error", "none"] {
         site.session.report_device_reset_local().await.unwrap();
         let (_, invoke) = notification(&site.receive().await, true);
@@ -533,21 +597,18 @@ async fn a_refused_record_keeps_its_router() {
     site.stop().await;
 }
 
-/// The session learns a network's router at its ingress, whichever role
-/// takes the traffic (#2617): an answer from there that no lease of the
-/// session's holds, which any station may send, teaches nothing; a request
-/// from there, which the server takes, does.
+/// Nothing that arrives from a network teaches its router (#2831): not an
+/// answer from there that no lease of the session's holds, nor a request
+/// from there, which the server takes and answers through the station it
+/// came from. With no record to send, the session asks no router query.
 #[tokio::test(start_paused = true)]
-async fn only_a_request_or_a_held_answer_teaches_the_router() {
+async fn no_request_or_answer_teaches_the_router() {
     let mut site = Site::start(false, &[AuditOperation::READ]).await;
     let stray = Apdu::SimpleAck(SimpleAck {
         invoke_id: 99,
         service_choice: ConfirmedServiceChoice::WRITE_PROPERTY,
     });
     site.send(stray, false).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(site.learned(), None, "a stray answer taught a router");
-
     let mut service = BytesMut::new();
     bacnet_services::read_property::ReadPropertyRequest {
         object_identifier: oid(ObjectType::DEVICE, 123),
@@ -570,25 +631,31 @@ async fn only_a_request_or_a_held_answer_teaches_the_router() {
     site.send(request, true).await;
     let answer = decode_apdu(site.receive().await.apdu).unwrap();
     assert!(matches!(answer, Apdu::ComplexAck(ack) if ack.invoke_id == 4));
-    assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
+    // The answer went back to the station the request came through.
+    assert_eq!(site.sent_unicasts(), [MacAddr::from_slice(&ROUTER_NEAR)]);
+    tokio::time::sleep(WAIT).await;
+    assert_eq!(
+        site.learned(),
+        None,
+        "a request or a stray answer taught it"
+    );
     site.stop().await;
 }
 
-/// A client-only site whose session reads the station behind the router:
-/// the site, the read, its invoke ID and its request.
+/// A site whose session reads the station behind the router: the site, the
+/// read, its invoke ID and its request. (Before #2617 PR 5b this session
+/// was client-only; a node that reports source Audit serves its Device.)
 async fn client_only_read() -> (
     Site,
     tokio::task::JoinHandle<Result<(), Error>>,
     u8,
     ReadPropertyRequest,
 ) {
-    let config = SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
-        ..SessionConfig::default()
-    };
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(1))
+        .with_apdu_retries(0);
     let operations = [AuditOperation::READ];
-    let mut site = Site::start_with(SessionRole::ClientOnly, false, &operations, config).await;
+    let mut site = Site::start_with(false, &operations, requests).await;
     assert_eq!(site.learned(), None);
     let client = site.session.client().unwrap();
     let read = tokio::spawn(async move {
@@ -607,77 +674,23 @@ async fn client_only_read() -> (
     (site, read, invoke, rp)
 }
 
-/// A client-only session, whose own dispatch takes the answers to its
-/// requests, learns the router from such an answer at its ingress too
-/// (#2617): the answer to its read of the station there teaches it, and one
-/// with the read's invoke ID but another service, which admission refuses
-/// too, doesn't.
+/// A session's read of the station there is answered through the router
+/// and teaches nothing; the record of that read goes by broadcast, and the
+/// session's router query learns the router (#2831). (Before #2617 PR 5b
+/// this ran on a client-only session, whose own dispatch took the answers.)
 #[tokio::test(start_paused = true)]
-async fn a_client_only_session_learns_the_router_from_an_answer() {
-    let (site, read, invoke, rp) = Box::pin(client_only_read()).await;
-    let other_service = Apdu::SimpleAck(SimpleAck {
-        invoke_id: invoke,
-        service_choice: ConfirmedServiceChoice::WRITE_PROPERTY,
-    });
-    site.send(other_service, false).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(site.learned(), None, "another service's answer taught it");
+async fn a_client_only_session_learns_the_router_only_by_its_query() {
+    let (mut site, read, invoke, rp) = Box::pin(client_only_read()).await;
     site.send(ack(invoke, &rp), false).await;
     assert!(read.await.unwrap().is_ok());
-    assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
-    site.stop().await;
-}
-
-/// An Error is matched by its service too: one naming another service
-/// teaches no router, one naming the read's does.
-#[tokio::test(start_paused = true)]
-async fn an_error_teaches_the_router_only_for_the_leases_service() {
-    let (site, read, invoke, _) = Box::pin(client_only_read()).await;
-    let error = |service| {
-        Apdu::Error(ErrorPdu {
-            invoke_id: invoke,
-            service_choice: service,
-            error_class: ErrorClass::PROPERTY,
-            error_code: ErrorCode::UNKNOWN_PROPERTY,
-            error_data: Bytes::new(),
-        })
-    };
-    site.send(error(ConfirmedServiceChoice::WRITE_PROPERTY), false)
-        .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(site.learned(), None, "another service's Error taught it");
-    site.send(error(ConfirmedServiceChoice::READ_PROPERTY), false)
-        .await;
-    assert!(read.await.unwrap().is_err());
-    assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
-    site.stop().await;
-}
-
-/// A segmented Complex-ACK's first segment carries its service after the
-/// sequence number and window: it is matched by its peer and invoke ID, as
-/// admission matches it, and teaches the router.
-#[tokio::test(start_paused = true)]
-async fn a_held_segment_teaches_the_router() {
-    let (site, read, invoke, _) = Box::pin(client_only_read()).await;
-    let segment = Apdu::ComplexAck(ComplexAck {
-        segmented: true,
-        more_follows: true,
-        invoke_id: invoke,
-        sequence_number: Some(0),
-        proposed_window_size: Some(1),
-        service_choice: ConfirmedServiceChoice::READ_PROPERTY,
-        service_ack: Bytes::from_static(&[0x0c, 0, 0, 0, 1]),
-    });
-    site.send(segment, false).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let learned = site.learned();
+    let (record, _) = notification(&site.receive().await, false);
+    assert_eq!(record.operation, AuditOperation::READ);
     assert_eq!(
-        learned.as_deref(),
-        Some(&ROUTER_NEAR[..]),
-        "a held segment didn't teach"
+        site.sent_unicasts(),
+        [MacAddr::from_slice(&ROUTER_NEAR)],
+        "only the read itself: the record went by broadcast"
     );
-    read.abort();
-    let _ = read.await;
+    site.learns_the_router().await;
     site.stop().await;
 }
 

@@ -147,15 +147,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             self.seg_ack_senders.lock().insert(
                 key,
                 SegmentAckRoute {
-                    owner: owner.clone(),
+                    owner: owner.identity(),
                     sender: seg_ack_tx.clone(),
                 },
             );
         }
 
         // Tseg: the segment timeout, which defaults to the APDU timeout.
-        let timeout_duration = Duration::from_millis(self.config.segment_timeout_ms());
-        let max_ack_retries = self.config.apdu_retries;
+        let timeout_duration = self.config.requests.segment_timeout();
+        let max_ack_retries = self.config.requests.apdu_retries();
         // Segment zero goes alone, carrying the window this side proposes;
         // the receiver's answer to it grants the window every later group
         // uses (Clause 5.4.4.1), unless this peer once left it unanswered

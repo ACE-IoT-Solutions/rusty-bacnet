@@ -116,18 +116,19 @@ async fn strict_worker_declines_multiple_and_checks_the_current_lease_at_complet
 /// to a client stop racing the node's remaining cleanup.
 #[tokio::test(start_paused = true)]
 async fn coordinated_close_retains_the_blocked_workers_join_for_client_stop() {
-    let mut lab = lab(true).await;
+    let lab = lab(true).await;
     let handle = lab.client.transport().handle();
     handle.block_next_send();
     lab.from(&PEER, &segments(17, COV, &cov_body(52), 8, 1)[0])
         .await;
     handle.wait_blocked().await;
     let table = lab.table().unwrap();
-    {
+    let _held = {
         let mut tsm = lab.client.tsm.lock();
-        tsm.close_coordinated();
+        let held = tsm.close_coordinated();
         assert!(tsm.request_reassembly.as_ref().unwrap().task.is_some());
-    }
+        held
+    };
     lab.client.stop().await.unwrap();
     assert!(table.upgrade().is_none());
     assert!(lab.table().is_none());

@@ -30,12 +30,12 @@
 //!    own, so a refusal can hand it back. The link is let go of first, so a
 //!    Network Port it published can be withdrawn once its lease has gone
 //!    (`Link::abandon`, the second wait: a transport of the server's own is
-//!    stopped, which needs the network layer's only handle, so nothing may
-//!    clone it before this point; a seat's link is the node's and stays up);
-//!    then the outputs are released and the database handed back. A failed
-//!    `abandon` is only logged. Dropped during `abandon`, the stop goes no
-//!    further, the outputs are released, and the database goes with the
-//!    start.
+//!    stopped through the network layer's shared reference, on a task of
+//!    its own (#2637); a seat's link is the node's and stays up); then the
+//!    outputs are released and the database handed back. A failed
+//!    `abandon` is only logged. Dropped during `abandon`, the stop runs on
+//!    to its end on its task, the outputs are released, and the database
+//!    goes with the start.
 //! 4. **Assemble** ([`BACnetServer::assemble`], no wait, no early return).
 //!    The request limiters keep the start's identity. The database is shared
 //!    ([`StartedOutputs::share`]); nothing after this can refuse, so nothing
@@ -107,6 +107,7 @@ pub(super) struct Linked<T: TransportPort + 'static, A> {
     pub(super) apdu_rx: A,
     pub(super) network_controls:
         Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
+    pub(super) router_reports: RouterReports,
     pub(super) notification_transactions: Arc<NotificationTransactions>,
     pub(super) seated: Option<Seated>,
     pub(super) execution: crate::device_view::DeviceExecution,
@@ -133,7 +134,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // transport, before mutating the database or starting network work.
         // No binding takes a group address (#1493). A node checks the same
         // before its own link starts (#2617).
-        let checked = settings::check(&mut config, &db, configured_device_bindings, transport);
+        let checked = settings::check(
+            &mut config,
+            &db,
+            configured_device_bindings,
+            transport,
+            L::STARTED,
+        );
         let settings::StartSettings {
             device_bindings,
             segment_timeout,
@@ -202,6 +209,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             network,
             apdu_rx,
             network_controls,
+            router_reports,
             notification_transactions,
             seated,
             execution,
@@ -215,6 +223,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // later does not rebind it.
         let device_instance = Some(config.device.instance());
         let (discovery_limiter, time_sync_limiter) = request_limiters(&config, device_instance);
+        // Served from here: no refusal is left that hands the database
+        // back (#2846).
+        let serving = Some(outputs.db().serve_internal());
+        // This server alone may change the BACnet/SC ports it serves, and
+        // puts a written value into effect only when it answers
+        // ReinitializeDevice (#2852).
+        let sc_owner = (outputs.db()).own_sc_ports_internal(config.on_reinitialize.is_some());
+        let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_owner, outputs.db()));
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());
         let cov_table = Arc::new(RwLock::new(
@@ -222,18 +238,22 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 .with_max_apdu_length(u32::from(config.device.max_apdu_length()) as usize)
                 .with_flight_timing(config.cov_flight_timing()),
         ));
-        let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::default());
+        let seg_ack_senders = Arc::new(segmented_send::SegmentedSendRegistry::new(
+            config
+                .request_admission_policy
+                .max_segmented_responses_per_peer,
+        ));
         let seg_send_permits = Arc::new(Semaphore::new(MAX_SEG_SENDERS));
 
         let cov_in_flight = Arc::new(Semaphore::new(255));
-        let learned_routers = Arc::new(Mutex::new(LearnedRouterCache::new()));
+        let learned_routers = Arc::new(RouterLearning::new());
         let confirmed_request_tracker = Arc::new(ConfirmedRequestTracker::default());
         let device_bindings = Arc::new(RwLock::new(device_bindings));
         // ENABLE at every start, the node's too on a seat (#2617).
         let comm_state = Arc::new(CommState::new(node_dcc));
         let dcc_timer: Arc<Mutex<crate::server::dcc_timer::TimerSlot>> =
             Arc::new(Mutex::new(Default::default()));
-        let dcc_outcomes = Arc::new(dcc_outcomes::DccOutcomes::default());
+        let dcc_outcomes = Arc::new(dcc_outcomes::DccOutcomes::new(config.password_throttle));
         let event_suppressions = Arc::new(super::event_suppression::EventSuppressions::default());
         let mutation_decisions = Arc::new(crate::mutation::MutationDecisions::default());
 
@@ -244,7 +264,15 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             &db,
             &config,
             &target_audit,
+            &router_reports,
         );
+        let router_task = Some(tasks::spawn_router_learning(
+            &learned_routers,
+            &network,
+            router_reports,
+            &comm_state,
+            &config,
+        ));
         let network_dispatch = Arc::clone(&network);
         let config_dispatch = Arc::clone(&config);
         let notification_transactions_dispatch = Arc::clone(&notification_transactions);
@@ -274,6 +302,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 confirmed_event_repeats: Arc::default(),
                 received_event_log: Arc::default(),
                 mutation_decisions: Arc::clone(&mutation_decisions),
+                sc_ports: Arc::clone(&sc_ports),
                 warnings: Arc::default(),
                 config: Arc::clone(&config_dispatch),
                 execution,
@@ -393,8 +422,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             broadcaster,
             transport_cleanup: None,
             transport_cleanup_error: None,
+            unsaved_at_stop: None,
+            sc_tls: None,
             network_number_task,
+            router_task,
             db,
+            serving,
             database_handed_back: false,
             cov_table,
             cov_counters,
@@ -410,6 +443,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             dcc_outcomes,
             event_suppressions,
             mutation_decisions,
+            sc_ports,
             dispatch_task: Some(dispatch_task),
             request_tasks,
             cov_purge_task: Some(cov_purge_task),

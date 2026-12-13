@@ -190,24 +190,26 @@ class HubMtlsTests(MtlsFixture):
     async def test_constructor_signature_and_required_ca(self):
         parameters = inspect.signature(ScHub).parameters
         self.assertEqual(list(parameters), ["listen", "cert", "key", "vmac", "ca_cert", "device_uuid",
-                                            "max_clients", "max_handshakes", "admission_policy",
+                                            "max_clients", "max_handshakes", "max_handshakes_per_source",
+                                            "admission_policy",
                                             "graceful_disconnect_ack_ms", "graceful_ws_close_ms",
                                             "graceful_overall_ms", "handshake_tls_ms",
                                             "handshake_websocket_upgrade_ms",
                                             "handshake_connect_request_ms",
-                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'relay_send_budget_ms', 'certificate_bindings'])
+                  'probe_scan_interval_ms', 'probe_idle_age_ms', 'probe_ack_age_ms', 'probe_send_budget_ms', 'probe_liveness_bound_ms', 'broadcast_sender_burst', 'broadcast_sender_per_second', 'broadcast_global_burst', 'broadcast_global_per_second', 'control_rate_limit', 'relay_send_budget_ms', 'certificate_bindings', 'key_exchange', 'peer_chain_limit', 'authentication'])
         self.assertIsNone(parameters["ca_cert"].default)
         self.assertEqual(parameters["ca_cert"].kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         self.assertIsNone(parameters["device_uuid"].default)
         self.assertEqual(parameters["device_uuid"].kind, inspect.Parameter.KEYWORD_ONLY)
         for name, default in [("max_clients", 256), ("max_handshakes", 256),
+                              ("max_handshakes_per_source", 8),
                               ("admission_policy", "allow_all"),
                               ("graceful_disconnect_ack_ms", 5000),
                               ("graceful_ws_close_ms", 5000), ("graceful_overall_ms", 15000),
                               ("handshake_tls_ms", 10000),
                               ("handshake_websocket_upgrade_ms", 10000),
                               ("handshake_connect_request_ms", 10000),
-                              ('probe_scan_interval_ms', 30000), ('probe_idle_age_ms', 60000), ('probe_ack_age_ms', 5000), ('probe_send_budget_ms', 5000), ('probe_liveness_bound_ms', 360000), ('broadcast_sender_burst', 1024), ('broadcast_sender_per_second', 128), ('broadcast_global_burst', 4096), ('broadcast_global_per_second', 512), ('relay_send_budget_ms', 5000), ('certificate_bindings', None)]:
+                              ('probe_scan_interval_ms', 30000), ('probe_idle_age_ms', 60000), ('probe_ack_age_ms', 5000), ('probe_send_budget_ms', 5000), ('probe_liveness_bound_ms', 360000), ('broadcast_sender_burst', 1024), ('broadcast_sender_per_second', 128), ('broadcast_global_burst', 4096), ('broadcast_global_per_second', 512), ('control_rate_limit', None), ('relay_send_budget_ms', 5000), ('certificate_bindings', None)]:
             with self.subTest(name=name):
                 self.assertEqual(parameters[name].default, default)
                 self.assertEqual(parameters[name].kind, inspect.Parameter.KEYWORD_ONLY)

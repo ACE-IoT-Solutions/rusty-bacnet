@@ -31,7 +31,7 @@ fn group_source_link(
 /// with `process_id` as its invoke ID too.
 fn notification_from(source: u8, process_id: u32) -> ReceivedNpdu {
     let mut body = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process_id,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
@@ -82,7 +82,7 @@ async fn a_confirmed_request_from_a_group_source_is_ignored_and_counted() {
     let (inbound_tx, inbound_rx) = mpsc::channel(8);
     let (sends, mut sent) = mpsc::unbounded_channel();
     let link = group_source_link(inbound_rx, sends);
-    let mut client = BACnetClient::start(ClientConfig::default(), link)
+    let client = BACnetClient::start(ClientConfig::default(), link)
         .await
         .unwrap();
     let mut notifications = client.cov_notifications();

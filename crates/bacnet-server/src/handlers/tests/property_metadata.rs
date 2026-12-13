@@ -70,7 +70,8 @@ fn rpm_property_ids(
 
     let mut response_bytes = BytesMut::new();
     handle_read_property_multiple(db, &request_bytes, &mut response_bytes).unwrap();
-    let ack = ReadPropertyMultipleACK::decode(&response_bytes).unwrap();
+    let ack =
+        ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&response_bytes)).unwrap();
     let results = &ack.list_of_read_access_results[0].list_of_results;
     for result in results {
         // A log's Log_Buffer is present, but only ReadRange (and, for an
@@ -200,6 +201,7 @@ fn rpm_metadata_selectors_are_exact_for_time_value() {
             PropertyIdentifier::CURRENT_COMMAND_PRIORITY,
         ]
     );
+    // A commandable Value requires its command rows (#2959).
     assert_eq!(
         rpm_property_ids(&db, oid, PropertyIdentifier::REQUIRED),
         vec![
@@ -208,6 +210,9 @@ fn rpm_metadata_selectors_are_exact_for_time_value() {
             PropertyIdentifier::OBJECT_TYPE,
             PropertyIdentifier::PRESENT_VALUE,
             PropertyIdentifier::STATUS_FLAGS,
+            PropertyIdentifier::PRIORITY_ARRAY,
+            PropertyIdentifier::RELINQUISH_DEFAULT,
+            PropertyIdentifier::CURRENT_COMMAND_PRIORITY,
         ]
     );
     assert_eq!(
@@ -216,9 +221,6 @@ fn rpm_metadata_selectors_are_exact_for_time_value() {
             PropertyIdentifier::DESCRIPTION,
             PropertyIdentifier::OUT_OF_SERVICE,
             PropertyIdentifier::RELIABILITY,
-            PropertyIdentifier::PRIORITY_ARRAY,
-            PropertyIdentifier::RELINQUISH_DEFAULT,
-            PropertyIdentifier::CURRENT_COMMAND_PRIORITY,
         ]
     );
 }
@@ -422,16 +424,14 @@ fn rpm_metadata_analog_required_optional_and_budgeted_bytes_agree() {
                 P::RELINQUISH_DEFAULT,
                 P::CURRENT_COMMAND_PRIORITY,
             ];
-            if kind == ObjectType::ANALOG_OUTPUT {
-                requires.extend(commandable);
-            } else if kind == ObjectType::ANALOG_VALUE {
-                expected_optional.splice(1..1, commandable);
-            }
+            // A commandable Value requires the command rows as an Output
+            // does, and FAULT_OUT_OF_RANGE its limits (#2959).
             if kind != ObjectType::ANALOG_INPUT {
+                requires.extend(commandable);
                 requires.extend([P::VALUE_SOURCE, P::VALUE_SOURCE_ARRAY, P::LAST_COMMAND_TIME]);
             }
             if configuration & 1 != 0 && kind != ObjectType::ANALOG_OUTPUT {
-                expected_optional.extend([P::FAULT_HIGH_LIMIT, P::FAULT_LOW_LIMIT]);
+                requires.extend([P::FAULT_HIGH_LIMIT, P::FAULT_LOW_LIMIT]);
             }
             if configuration & 2 != 0 {
                 expected_optional.push(P::MIN_PRES_VALUE);
@@ -543,16 +543,17 @@ fn rpm_metadata_binary_required_optional_and_budgeted_bytes_agree() {
                     P::OUT_OF_SERVICE,
                 ];
                 requires.extend(INTRINSIC_REQUIRED);
+                // Both are commandable, which requires the command rows
+                // (#2959).
+                requires.extend([
+                    P::PRIORITY_ARRAY,
+                    P::RELINQUISH_DEFAULT,
+                    P::CURRENT_COMMAND_PRIORITY,
+                ]);
                 if oid.object_type() == ObjectType::BINARY_OUTPUT {
                     all.insert(23, P::POLARITY);
                     all.insert(5, P::FEEDBACK_VALUE);
-                    requires.extend([
-                        P::PRIORITY_ARRAY,
-                        P::RELINQUISH_DEFAULT,
-                        P::CURRENT_COMMAND_PRIORITY,
-                        P::POLARITY,
-                        P::FEEDBACK_VALUE,
-                    ]);
+                    requires.extend([P::POLARITY, P::FEEDBACK_VALUE]);
                 } else {
                     all.push(P::ALARM_VALUE);
                     requires.push(P::ALARM_VALUE);
@@ -669,12 +670,13 @@ fn rpm_metadata_multistate_required_optional_and_budgeted_bytes_agree() {
                 P::RELINQUISH_DEFAULT,
                 P::CURRENT_COMMAND_PRIORITY,
             ];
+            // Required on a commandable Value as on an Output (#2959).
             if kind != ObjectType::MULTI_STATE_INPUT {
                 all.splice(21..21, commands);
+                requires.extend(commands);
             }
             if kind == ObjectType::MULTI_STATE_OUTPUT {
                 all.insert(5, P::FEEDBACK_VALUE);
-                requires.extend(commands);
                 requires.push(P::FEEDBACK_VALUE);
             } else {
                 all.push(P::ALARM_VALUES);

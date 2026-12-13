@@ -30,6 +30,11 @@ const ROUTER: u8 = 1;
 const ASKER: u8 = 99;
 /// A step on the paused clock that gives every node's tasks a turn.
 const TURN: Duration = Duration::from_millis(5);
+/// Past the window a node gives the answers to its question (the longest
+/// a node may hold its answer, 10 s, which outlasts its default APDU
+/// timeout, and a 2 s margin) and the router check after it, at most a
+/// client's 6 s APDU timeout, with a little more (#2826, #2839).
+const PAST_THE_WINDOW: Duration = Duration::from_millis(18_500);
 
 fn number_is(number: u16, flag: u8) -> Vec<u8> {
     let [high, low] = number.to_be_bytes();
@@ -231,12 +236,17 @@ async fn a_router_and_five_nodes_give_one_answer() {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
+    // The announcement teaches nothing by itself. Each node, client or
+    // server, asks about it, and takes the router's answer when its
+    // question's window closes and its router check finds no router to
+    // the segment's own network (#2826, #2839).
     let announced = segment.answers();
-    assert_eq!(announced.len(), 1, "{announced:?}");
-    assert_eq!(
-        (announced[0].from, announced[0].number, announced[0].flag),
-        (ROUTER, NETWORK, 1)
-    );
+    assert_eq!(announced.len(), 1 + NODES.len(), "{announced:?}");
+    for heard in &announced {
+        assert_eq!((heard.from, heard.number, heard.flag), (ROUTER, NETWORK, 1));
+    }
+    tokio::time::sleep(PAST_THE_WINDOW).await;
+    assert_eq!(segment.answers(), []);
     each_answers_when_asked_alone(&segment).await;
 
     let asked = Instant::now();
@@ -266,12 +276,20 @@ async fn without_a_router_the_first_node_answers_for_all() {
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
     assert_eq!(segment.answers(), []);
 
-    // A station announces the number, as configured there; the nodes learn
-    // it, and none answers an announcement.
+    // A station announces the number, as configured there. No node takes
+    // it as it comes: each asks about it (#2826, #2839), and no node can
+    // answer another's question yet. The station answers them, and every
+    // node takes that answer when its window closes and no router has
+    // answered that it routes there.
     segment.say(None, &number_is(NETWORK, 1)).await;
+    tokio::time::sleep(TURN).await;
+    segment.say(None, &number_is(NETWORK, 1)).await;
+    tokio::time::sleep(PAST_THE_WINDOW).await;
     let announced = segment.answers();
-    assert_eq!(announced.len(), 1, "{announced:?}");
-    assert_eq!(announced[0].from, ASKER);
+    assert_eq!(announced.len(), 2, "{announced:?}");
+    for heard in &announced {
+        assert_eq!((heard.from, heard.number, heard.flag), (ASKER, NETWORK, 1));
+    }
     each_answers_when_asked_alone(&segment).await;
 
     queue_answer_waits([5, 3, 7, 2, 9].map(Duration::from_secs));

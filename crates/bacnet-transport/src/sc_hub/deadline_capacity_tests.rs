@@ -18,7 +18,7 @@ async fn hub_admission_abort_before_first_poll_reclaims_slot() {
     let task = tokio::spawn(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -50,7 +50,7 @@ async fn hub_admission_abort_during_tls_reclaims_slot() {
     let mut operation = Box::pin(super::connection::serve_connection(
         tcp,
         address,
-        tls.acceptor,
+        tls.acceptor.into(),
         super::context::HubConnectionContext {
             hub: ([0x10; 6], [0x10; 16]),
             clients: clients(),
@@ -97,7 +97,7 @@ impl CountedHub {
         let task = tokio::spawn(super::connection::accept_loop_with_counter(
             super::context::HubListener {
                 listener,
-                tls_acceptor: tls.acceptor.clone(),
+                tls_acceptor: tls.acceptor.clone().into(),
                 timeouts,
             },
             ([0x10; 6], [0x10; 16]),
@@ -120,6 +120,8 @@ impl CountedHub {
                 admission,
                 clients,
                 active,
+                key_exchange: tls.hub_config.key_exchange(),
+                authentication: tls.hub_config.authentication_policy(),
             },
         }
     }
@@ -141,10 +143,12 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
         &tls,
         timeouts,
         // Split-capacity accounting: 512 stalled handshakes stay under the
-        // 512-handshake bound and the 256 + 512 = 768 total.
+        // 512-handshake bound and the 256 + 512 = 768 total. They all come
+        // from loopback, so the per-source cap is lifted to the hub-wide one.
         ScHubAdmissionLimits {
             max_clients: 256,
             max_handshakes: 512,
+            max_handshakes_per_source: 512,
         },
     )
     .await;
@@ -152,7 +156,7 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
     for admitted in 1..=512 {
         let mut tcp = connect_loopback(hub.address).await;
         // TCP connect completion is not admission. Observe the production counter.
-        until(|| hub.active.load(Ordering::Acquire) == admitted).await;
+        until!(|| hub.active.load(Ordering::Acquire) == admitted).await;
         if admitted % 2 == 0 {
             tcp.write_all(&[0x16, 0x03, 0x03, 0, 16, 1]).await.unwrap();
         }
@@ -167,7 +171,7 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
     assert_eq!(hub.active.load(Ordering::Acquire), 512);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(301)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     tokio::time::resume();
     drop(stalled);
 
@@ -183,7 +187,7 @@ async fn hub_actual_512_stalled_slots_expire_and_legitimate_mtls_recovers() {
         "established clients must retain their active slot"
     );
     ws.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     assert!(hub.clients.lock().await.is_empty());
 }
 
@@ -198,32 +202,35 @@ async fn hub_phase_error_upgrade_timeout_and_connect_timeout_release_slots() {
     .unwrap();
     let hub = CountedHub::start(&tls, timeouts).await;
     let mut bad_tls = connect_loopback(hub.address).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     bad_tls.write_all(b"not a TLS record").await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     let mut bad_http = tls.connect_tls(connect_loopback(hub.address).await).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     bad_http.write_all(b"invalid HTTP\r\n\r\n").await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     let _idle_http = tls.connect_tls(connect_loopback(hub.address).await).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     let mut ws = tls.websocket(hub.address).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(5002)).await;
     assert!(matches!(
         poll_io(ws.next()).await,
         Some(Ok(Message::Close(_)))
     ));
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     assert!(hub.clients.lock().await.is_empty());
     assert_eq!(
         hub.hub.status().await.outcomes,
         ScHubOutcomeCounts {
+            // The bad HTTP request is refused (#2888); the bad TLS record
+            // and the idle upgrade are not refusals.
+            websocket_upgrade_refusals: 1,
             websocket_timeouts: 1,
             connect_timeouts: 1,
             ..ScHubOutcomeCounts::default()
@@ -239,13 +246,13 @@ async fn hub_tls_rejection_of_a_writing_peer_drops_it_and_releases_the_slot() {
     let tls = TestTls::new();
     let hub = CountedHub::start(&tls, ScHubHandshakeTimeouts::default()).await;
     let mut peer = connect_loopback(hub.address).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     let writer = tokio::spawn(async move {
         peer.write_all(b"not a TLS record").await.unwrap();
         let junk = [0x17u8; 4096];
         while peer.write_all(&junk).await.is_ok() {}
     });
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     // The hub dropped the socket, so the writer's sends start failing.
     tokio::time::timeout(Duration::from_secs(5), writer)
         .await

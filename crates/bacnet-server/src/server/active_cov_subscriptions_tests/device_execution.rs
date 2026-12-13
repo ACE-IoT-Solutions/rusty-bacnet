@@ -156,10 +156,12 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
             .iter()
             .filter(|row| row.property_identifier == property)
             .collect();
+        // The server runs the COV services, which require both lists
+        // (#2959).
         assert_eq!(
             rows.len(),
             3,
-            "ALL, OPTIONAL, explicit indexed; never REQUIRED"
+            "ALL, REQUIRED, explicit indexed; never OPTIONAL"
         );
         assert_eq!(rows[2].property_array_index, None);
         assert_eq!(
@@ -197,7 +199,8 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
     let pics = wire
         .server
         .generate_pics(&crate::pics::PicsConfig::default())
-        .await;
+        .await
+        .unwrap();
     let device = pics
         .supported_object_types
         .iter()
@@ -211,10 +214,7 @@ async fn assert_profile(wire: &mut Wire, target: ObjectIdentifier, clock: bool) 
             .collect();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].access.readable && !rows[0].access.writable);
-        assert_eq!(
-            rows[0].access.optional,
-            [ACTIVE, MULTIPLE].contains(&property)
-        );
+        assert!(!rows[0].access.optional);
     }
     let executors: Vec<_> = pics
         .supported_services
@@ -445,7 +445,9 @@ fn device_execution_view_rpm_budgets_count_canonical_rows_and_preserve_output() 
     .unwrap()
     .read(&db, Some(&view), &mut out, 4096, |_, _, _, _| {})
     .unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&out).unwrap();
+    let ack =
+        bacnet_services::rpm::ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&out))
+            .unwrap();
     let properties: Vec<_> = ack.list_of_read_access_results[0]
         .list_of_results
         .iter()
@@ -498,7 +500,9 @@ fn device_execution_view_keeps_context_free_helpers_on_raw_declared_profile() {
     .unwrap();
     let mut raw = BytesMut::new();
     crate::handlers::handle_read_property_multiple(&db, &request, &mut raw).unwrap();
-    let ack = bacnet_services::rpm::ReadPropertyMultipleACK::decode(&raw).unwrap();
+    let ack =
+        bacnet_services::rpm::ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&raw))
+            .unwrap();
     let rows = &ack.list_of_read_access_results[0].list_of_results;
     assert!(
         !rows

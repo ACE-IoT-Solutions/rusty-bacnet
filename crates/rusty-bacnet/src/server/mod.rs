@@ -108,6 +108,9 @@ pub struct BACnetServer {
     /// server takes its endpoint's session lock in the same way (#2617).
     inner: ServerHost,
     device_instance: u32,
+    /// The Protocol_Revision the device claims (#2846): every `add_*`
+    /// call is held to it, and the Device is built with it at start.
+    protocol_revision: bacnet_types::protocol_revision::ProtocolRevision,
     segmentation_supported: bacnet_types::enums::Segmentation,
     apdu_segment_timeout_ms: u64,
     device_name: String,
@@ -139,6 +142,9 @@ pub struct BACnetServer {
     sc_client_key: Option<String>,
     sc_heartbeat_interval_ms: Option<u64>,
     sc_heartbeat_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
+    /// of every hub dial.
+    sc_tls: crate::tls::ScNodeTlsSettings,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The MS/TP keywords, `serial_port` included.
@@ -152,6 +158,9 @@ pub struct BACnetServer {
     dcc_source_restriction: Option<server::DccSourceRestriction>,
     dcc_disable_rate_limit: Option<server::DccDisableRateLimit>,
     reinit_password: Option<String>,
+    /// The throttle on wrong DCC and ReinitializeDevice passwords
+    /// (`password_throttle`, #2915).
+    password_throttle: server::PasswordThrottle,
     /// The `on_reinitialize` and `after_reinitialize` callables (#1566).
     reinitialize: Option<Arc<crate::reinitialize::PyReinitialize>>,
     request_admission_policy: server::RequestAdmissionPolicy,
@@ -176,6 +185,9 @@ pub struct BACnetServer {
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
     audit_recipient: Arc<std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>>,
+    /// The Device's Audit_Level and Auditable_Operations, set beside the
+    /// recipient (`configure_audit_recipient`, #2960).
+    audit_recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
     device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
     /// Freeze forwarding and Reporter settings at ownership transfer, including startup in flight.
     forwarding_configuration_started: Arc<AtomicBool>,
@@ -218,8 +230,9 @@ impl BACnetServer {
     /// and name against the Device and the objects kept so far, under the
     /// same lock as the check that the server takes objects (#2748).
     /// Every `add_*` builder ends here, so each raises at the call: a
-    /// ValueError for a repeated identifier or name, a BacnetError for an
-    /// instance no object may have.
+    /// ValueError for a repeated identifier or name, or for an object or
+    /// property a later Protocol_Revision than the server's claim added
+    /// (#2846); a BacnetError for an instance no object may have.
     fn push_pending(&self, object: Box<dyn BACnetObject + Send>) -> PyResult<()> {
         let name = object.object_name().to_string();
         let identifier = object.object_identifier();
@@ -261,7 +274,10 @@ impl BACnetServer {
         let mut pending = self.lock_pending();
         self.check_takes_objects()?;
         let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, identity.0)?;
         let object = admit(identity, taken, check, build)?;
+        // The rows too: a property a later revision added (#2846).
+        crate::protocol_revision::check_object(self.protocol_revision, object.as_ref())?;
         kept()?;
         pending.push(object);
         Ok(())
@@ -274,6 +290,7 @@ impl BACnetServer {
         let pending = self.lock_pending();
         self.check_takes_objects()?;
         let taken = self.taken(&pending);
+        crate::protocol_revision::check_type(self.protocol_revision, object_type)?;
         admit((object_type, instance, name), taken, || Ok(()), || Ok(()))
     }
 
@@ -361,6 +378,7 @@ mod server_methods {
     mod audit_log_methods;
     mod averaging_methods;
     mod binary_io_methods;
+    mod binding_conflicts;
     mod channel_methods;
     mod clock_zone;
     mod constructor;
@@ -378,6 +396,7 @@ mod server_methods {
     mod loop_methods;
     mod network_port;
     mod notification_forwarder;
+    mod password_throttle;
     mod policy_dict;
     mod program_methods;
     mod registration;

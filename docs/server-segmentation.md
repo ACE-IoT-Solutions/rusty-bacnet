@@ -46,6 +46,9 @@ protocol expiry is not yet due, so the local cap sends `OTHER`. A noninitial
 segment received after removal still gets the normal invalid-state Abort;
 segment zero can start a fresh transfer. The existing 128 global / 16 per-peer
 slots, 4 MiB saved-payload budget and 256-segment limit remain in force.
+Segmented responses have caps of their own: at most 128 senders live at once,
+and at most `max_segmented_responses_per_peer` (8 by default) for one peer
+([request admission](request-admission.md#segmented-responses)).
 
 The full server reassembles with `bacnet_endpoint_core::segmented_request`,
 the receiver its clients use too (#2742). It acknowledges segment zero at
@@ -131,7 +134,7 @@ timeouts for each request that spans more than one window.
 
 `DeviceIdentity` is shared by full servers and endpoints, with a 5000 ms
 segment timeout. `with_apdu_segment_timeout_ms(...)` changes both. An
-`EndpointSession` takes any of the four modes (#2617): its full server follows
+`Node` takes any of the four modes (#2617): its full server follows
 the table above, and its client follows the same identity, accepting segmented
 answers only when the Device receives segments, sending segmented requests only
 when it transmits them, and taking the identity's Tseg as its segment timeout.
@@ -140,7 +143,10 @@ timeout and retries stay the session's. When the Device receives segments, the
 session's client also reassembles a segmented COV notification of either form
 (#2646) with the full server's receiver, acknowledging as the full server
 does, all with the server bit set, and answers the whole notification as one
-that came in one APDU. A segmented ConfirmedEventNotification is the full
+that came in one APDU. While no client is attached, the full server
+reassembles it instead and answers it in the client's place, counting it once
+in `ServerSeatCounters::unclaimed_cov_notifications` (#3029). A segmented
+ConfirmedEventNotification is the full
 server's to reassemble and answer; once it is whole the server hands it to the
 session's client, which publishes it to `event_notifications()` once per
 transmission and answers nothing, as with one that came in one APDU (#2743).

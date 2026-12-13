@@ -121,7 +121,7 @@ fn project_read_result(
                                 result.object_identifier,
                                 property.to_raw(),
                                 index,
-                                value_bytes.into(),
+                                bytes::Bytes::copy_from_slice(&value_bytes),
                             )
                         });
                         decode_error = Some(error.into_value(py));

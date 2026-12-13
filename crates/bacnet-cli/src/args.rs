@@ -16,14 +16,35 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 mod export;
 mod mcp;
+pub(crate) mod password;
 
 pub(crate) use export::ExportFormat;
 pub(crate) use mcp::McpAction;
+use password::PasswordArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FileReadAccess {
     Stream,
     Record,
+}
+
+/// The tier `--accept-tier` names (#2979).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AcceptTier {
+    /// T1 and T2 changes.
+    T2,
+    /// Every tier.
+    T3,
+}
+
+impl AcceptTier {
+    /// The highest tier it accepts.
+    pub(crate) fn tier(self) -> bacnet_tool::safety::Tier {
+        match self {
+            Self::T2 => bacnet_tool::safety::Tier::T2,
+            Self::T3 => bacnet_tool::safety::Tier::T3,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -38,15 +59,32 @@ pub(crate) struct Cli {
     #[arg(skip)]
     pub(crate) command_name: Option<String>,
 
+    /// The profile a `write` or `writem` runs on, loaded by the write
+    /// guard before anything is sent (#2979).
+    #[cfg(feature = "tui")]
+    #[arg(skip)]
+    pub(crate) write_profile: Option<Box<crate::commands::write::WriteProfile>>,
+
     /// Let commands that change a device run: writes, object and file
     /// changes, alarm acknowledgment, time sync and unregister, and (with
     /// --yes or a typed confirmation) communication control and reinitialize.
-    /// The TUI ignores it: its writes need an armed write session.
+    /// A write or writem also needs --profile, and above T1 a typed
+    /// confirmation or --accept-tier. The TUI ignores it: its writes need an
+    /// armed write session.
     #[arg(long, global = true)]
     pub(crate) allow_write: bool,
 
+    /// Send a write or writem of this tier or lower without a typed
+    /// confirmation: t2 accepts T1 and T2 changes, t3 every tier but a
+    /// write for a person only (a Command object's Present_Value), which
+    /// goes only at a terminal. Off a terminal a T2 or T3 change needs it;
+    /// --allow-write alone covers T1.
+    #[arg(long, global = true, value_name = "TIER")]
+    pub(crate) accept_tier: Option<AcceptTier>,
+
     /// Confirm communication control and reinitialize without typing the
-    /// target; they need it when stdin is not a terminal.
+    /// target; they need it when stdin is not a terminal. It never stands
+    /// in for --accept-tier.
     #[arg(long, global = true)]
     pub(crate) yes: bool,
 
@@ -71,8 +109,14 @@ pub(crate) struct Cli {
     #[arg(short, long, default_value = "255.255.255.255", global = true)]
     pub(crate) broadcast: Ipv4Addr,
 
-    /// APDU timeout in milliseconds.
-    #[arg(short, long, default_value_t = 6000, global = true)]
+    /// APDU timeout in milliseconds (1 to 4294967295).
+    #[arg(
+        short,
+        long,
+        default_value_t = 6000,
+        global = true,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_TIMEOUT_MS)
+    )]
     pub(crate) timeout: u64,
 
     /// Least time in milliseconds from the latest request to a device
@@ -84,7 +128,7 @@ pub(crate) struct Cli {
         default_value_t = 0,
         global = true,
         value_parser = clap::value_parser!(u64)
-            .range(..=bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS)
+            .range(..=MAX_MIN_INTERVAL_MS)
     )]
     pub(crate) min_interval_ms: u64,
 
@@ -200,6 +244,59 @@ pub(crate) struct Cli {
           value_parser = crate::transport::parse_sc_connect_timeout_arg)]
     pub(crate) sc_connect_timeout: Option<u64>,
 
+    /// SC TLS key-exchange policy: prefer-hybrid offers the hybrid
+    /// post-quantum groups first and still accepts classical ones;
+    /// classical-only is for a hub or middlebox known to mishandle the
+    /// larger hybrid offer, never an answer to one failed handshake;
+    /// hybrid-required refuses a hub without a hybrid group and is outside
+    /// the standard's required profile (default prefer-hybrid). Refused off
+    /// BACnet/SC: it needs --sc or a profile named with tui --profile, and
+    /// mcp, offline sc-check, capture and mstp-ports refuse it; sc-check
+    /// --connect takes it.
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_key_exchange_arg)]
+    pub(crate) sc_key_exchange: Option<bacnet_transport::sc::ScKeyExchangePolicy>,
+
+    /// SC TLS authentication policy: any-supported (the default) verifies
+    /// every signature algorithm the TLS library supports; ml-dsa-required
+    /// verifies ML-DSA-65 and ML-DSA-87 alone, so it needs an ML-DSA CA
+    /// file, certificate and key and --sc-key-exchange hybrid-required, and
+    /// it refuses a hub that has only the standard's required profile: for
+    /// a site whose every SC device verifies ML-DSA. Refused off BACnet/SC
+    /// as --sc-key-exchange is, except that sc-check takes it offline too,
+    /// to check a set of files against the policy.
+    #[arg(long, global = true, value_name = "POLICY",
+          value_parser = crate::transport::parse_sc_authentication_arg)]
+    pub(crate) sc_authentication: Option<bacnet_transport::sc::ScAuthenticationPolicy>,
+
+    /// SC peer chain limit: the most certificates the hub may present in
+    /// the TLS handshake, its own included, 1 to 16 (default 4). A longer
+    /// chain is refused before any of it is checked. Refused off BACnet/SC,
+    /// and taken by sc-check --connect, as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "COUNT",
+          value_parser = crate::transport::parse_sc_peer_chain_limit_arg)]
+    pub(crate) sc_peer_chain_limit: Option<bacnet_transport::sc::ScPeerChainLimit>,
+
+    /// SC hub name check: required (the default) refuses a hub whose
+    /// certificate does not name the --sc-url host; off accepts it once the
+    /// chain, dates and key usage have passed, and warns for each
+    /// connection. With no --sc-hub-key-pin, any holder of a certificate
+    /// from a trusted CA who can take the hub's address can then pose as
+    /// the hub. Hub dials only. Refused off BACnet/SC, and taken by sc-check
+    /// --connect, as --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "CHECK",
+          value_parser = crate::transport::parse_sc_hub_name_check_arg)]
+    pub(crate) sc_hub_name_check: Option<bacnet_transport::sc::ScHubNameCheck>,
+
+    /// SC hub key pin, repeatable up to 8: spki-sha256: and 64 hex digits
+    /// (sc-check prints a certificate file's as spki_sha256). The hub's key
+    /// must match one, in addition to every other check. Hub dials only.
+    /// Refused off BACnet/SC, and taken by sc-check --connect, as
+    /// --sc-key-exchange is.
+    #[arg(long, global = true, value_name = "PIN",
+          value_parser = crate::transport::parse_sc_key_pin_arg)]
+    pub(crate) sc_hub_key_pin: Vec<bacnet_transport::sc::ScKeyPin>,
+
     /// SC trusted site CA PEM file (required for SC; no system-root fallback; read up to 1 MiB).
     // Validate emptiness only when constructing an SC client, not for discovery
     // or a feature-disabled build. Preserve native OS path bytes.
@@ -286,25 +383,35 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-    /// What `--allow-write` and `--yes` allow.
+    /// What `--allow-write`, `--yes` and `--accept-tier` allow.
     pub(crate) fn policy(&self) -> crate::core::guard::Policy {
         crate::core::guard::Policy {
             allow_write: self.allow_write,
             yes: self.yes,
+            accept: self.accept_tier.map(AcceptTier::tier),
         }
     }
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Inspect local SC credential files offline; no hub or transport identity is needed.
+    /// Inspect local SC credential files offline; with --connect, then dial the hub once.
     ///
     /// Requires --sc-cert; --sc-ca and --sc-key are optional. This advisory
     /// inventory does not establish TLS acceptance or change connection policy.
+    /// --connect also needs --sc-ca, --sc-key, --sc-url, --sc-vmac and
+    /// --sc-device-uuid.
     ScCheck {
         /// Inspect at this signed Unix second instead of sampling the clock.
         #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
         at_unix: Option<i64>,
+        /// After an inventory without errors, dial the hub at --sc-url once,
+        /// report what TLS negotiated or which phase of the dial failed
+        /// (exit 5), and disconnect. Takes --sc-connect-timeout,
+        /// --sc-key-exchange, --sc-authentication, --sc-peer-chain-limit,
+        /// --sc-hub-name-check and --sc-hub-key-pin.
+        #[arg(long, conflicts_with = "at_unix")]
+        connect: bool,
     },
 
     /// Open the full-screen terminal UI (read-only until W arms writes).
@@ -507,9 +614,19 @@ pub(crate) enum Command {
         specs: Vec<String>,
     },
 
-    /// Write a property.
+    /// Write a property, through the profile's ledger and audit log.
+    ///
+    /// Needs --allow-write and --profile. The write is read first and
+    /// previewed at its tier, as in the TUI: T1 goes at once, T2 asks for y
+    /// and T3 for the device instance typed at a terminal; off a terminal
+    /// T2 and T3 need --accept-tier.
     #[command(alias = "wp")]
     Write {
+        /// The profile whose transport, write policy and workspace (its
+        /// ledger and audit log) the write uses; transport flags are
+        /// refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Object specifier.
@@ -523,9 +640,16 @@ pub(crate) enum Command {
         priority: Option<bacnet_ops::Priority>,
     },
 
-    /// Write multiple properties (WritePropertyMultiple).
+    /// Write multiple properties (WritePropertyMultiple), as write does.
+    ///
+    /// A batch is at least T2, so off a terminal it needs --accept-tier t2,
+    /// or t3 when one of its writes is T3.
     #[command(alias = "wpm")]
     Writem {
+        /// The profile whose transport, write policy and workspace the
+        /// writes use, as write's.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
         /// Target device.
         target: String,
         /// Each object, then its comma-separated writes, each with an
@@ -564,9 +688,8 @@ pub(crate) enum Command {
         /// Duration in minutes.
         #[arg(long)]
         duration: Option<u16>,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// Reinitialize device.
@@ -575,9 +698,8 @@ pub(crate) enum Command {
         target: String,
         /// State: coldstart, warmstart.
         state: String,
-        /// Password, at most 20 characters.
-        #[arg(long, value_parser = DevicePassword)]
-        password: Option<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
     },
 
     /// List the objects with an active event or an unacknowledged
@@ -786,35 +908,162 @@ pub(crate) enum Command {
     },
 }
 
-/// The `--password` of `control` and `reinit`: refused at parse time when
-/// longer than the requests carry (#2085) or empty (#2094), so nothing is
-/// resolved or sent.
-/// Its error names the limit but never echoes the password, which clap's
-/// mapped parsers would.
-#[derive(Clone, Copy)]
-struct DevicePassword;
+/// The longest request pacing interval, in the milliseconds the flag and a
+/// profile take: `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
+pub(crate) const MAX_MIN_INTERVAL_MS: u64 =
+    bacnet_client::client::RequestSettings::MAX_MIN_REQUEST_INTERVAL.as_millis() as u64;
 
-impl TypedValueParser for DevicePassword {
-    type Value = String;
+/// The longest APDU timeout: a Device states it in 32 bits of milliseconds,
+/// and the client refuses more (and zero).
+pub(crate) const MAX_TIMEOUT_MS: u64 = u32::MAX as u64;
 
-    fn parse_ref(
-        &self,
-        cmd: &clap::Command,
-        arg: Option<&clap::Arg>,
-        value: &std::ffi::OsStr,
-    ) -> Result<String, clap::Error> {
-        use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_valid};
-        let password = clap::builder::StringValueParser::new().parse_ref(cmd, arg, value)?;
-        if password_valid(&password) {
-            return Ok(password);
+/// A profile's `timeout_ms`, held to the range `--timeout` takes.
+#[cfg(feature = "tui")]
+pub(crate) fn check_timeout_ms(timeout_ms: u64) -> Result<(), String> {
+    if (1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        Ok(())
+    } else {
+        Err(format!(
+            "timeout_ms must be 1 to {MAX_TIMEOUT_MS}, got {timeout_ms}"
+        ))
+    }
+}
+
+/// The hardening settings of a BACnet/SC TLS configuration, as flags: the
+/// argument id, the flag, what it sets and the profile key that sets it
+/// otherwise (#2871, #2889, #2855, #2872). The hub name check can weaken a
+/// configuration, which needs the refusal as much: an ignored opt-out would
+/// let an operator believe the stack follows its default when it does not.
+const SC_HARDENING_FLAGS: [(&str, &str, &str, &str); 5] = [
+    (
+        "sc_authentication",
+        "--sc-authentication",
+        "authentication policy",
+        "authentication",
+    ),
+    (
+        "sc_key_exchange",
+        "--sc-key-exchange",
+        "policy",
+        "key_exchange",
+    ),
+    (
+        "sc_peer_chain_limit",
+        "--sc-peer-chain-limit",
+        "limit",
+        "peer_chain_limit",
+    ),
+    (
+        "sc_hub_name_check",
+        "--sc-hub-name-check",
+        "hub name check",
+        "hub_name_check",
+    ),
+    (
+        "sc_hub_key_pin",
+        "--sc-hub-key-pin",
+        "hub key pins",
+        "hub_key_pins",
+    ),
+];
+
+/// Accept each of [`SC_HARDENING_FLAGS`] exactly where it reaches a
+/// BACnet/SC TLS configuration, and refuse it everywhere else (#2871,
+/// #2889): a hardening setting must not be accepted and then do nothing.
+///
+/// It reaches one with `--sc`, and through a profile named with
+/// `tui --profile NAME` (resolving a profile that is not an SC one refuses
+/// it). A terminal session without a name, plain `bacnet` included, runs on
+/// the flags alone once a transport flag is given, and the flag is one.
+/// `sc-check --connect` dials with both and takes them without `--sc`.
+/// Four commands make no BACnet/SC connection from the command line at all,
+/// `--sc` or not: `sc-check` without `--connect` is offline, `capture` and
+/// `mstp-ports` open no BACnet link, and `mcp` takes its transport from a
+/// profile only (`serve --profile` refuses transport flags, `serve
+/// --passive`, `connect` and `authorize` build no link).
+///
+/// `--sc-authentication` is the one flag offline `sc-check` takes (#2872):
+/// there it is the policy the files are checked against, so it does
+/// something without a connection.
+fn check_sc_hardening(matches: &clap::ArgMatches, named_profile: bool) -> Result<(), clap::Error> {
+    use clap::error::ErrorKind::ArgumentConflict;
+    for (id, flag, what, key) in SC_HARDENING_FLAGS {
+        if matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
+            continue;
         }
-        let name = arg.map_or_else(|| "--password".to_owned(), ToString::to_string);
-        let why = if password.is_empty() {
-            format!("{name} is empty; leave it out to send no password\n")
-        } else {
-            format!("{name} exceeds the {MAX_PASSWORD_CHARS}-character limit\n")
-        };
-        Err(clap::Error::raw(clap::error::ErrorKind::ValueValidation, why).with_cmd(cmd))
+        if let Some(("sc-check", command)) = matches.subcommand()
+            && command.get_flag("connect")
+        {
+            // `sc-check --connect` dials with it (#2889).
+            continue;
+        }
+        if id == "sc_authentication" && matches.subcommand_name() == Some("sc-check") {
+            // Offline, the files are checked against it.
+            continue;
+        }
+        if let Some((name @ ("mcp" | "sc-check" | "capture" | "mstp-ports"), _)) =
+            matches.subcommand()
+        {
+            let profile = if name == "mcp" {
+                format!("; an MCP server takes the {what} from its profile's `{key}`")
+            } else {
+                String::new()
+            };
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} does nothing with `bacnet {name}`, which makes no BACnet/SC \
+                     connection from the command line{profile}\n"
+                ),
+            ));
+        }
+        if !(matches.get_flag("sc") || named_profile) {
+            return Err(clap::Error::raw(
+                ArgumentConflict,
+                format!(
+                    "{flag} applies only to BACnet/SC: give --sc, or name a BACnet/SC profile \
+                     with `tui --profile NAME`\n"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse `--sc-authentication` with a key-exchange policy it cannot run
+/// under (#2872), by the transport's own rule and before anything is read
+/// or dialled. Two cases are left to a later check of the same rule: a
+/// profile named with `tui --profile` may set the key exchange itself, so
+/// the resolved profile is checked; and offline `sc-check` makes no
+/// connection, so no key exchange is in play.
+fn check_sc_authentication_pairing(
+    matches: &clap::ArgMatches,
+    named_profile: bool,
+) -> Result<(), clap::Error> {
+    use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
+    let given = |id| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    let offline_check = matches
+        .subcommand_matches("sc-check")
+        .is_some_and(|command| !command.get_flag("connect"));
+    if !given("sc_authentication") || named_profile || offline_check {
+        return Ok(());
+    }
+    let Some(policy) = matches.get_one::<ScAuthenticationPolicy>("sc_authentication") else {
+        return Ok(());
+    };
+    let key_exchange = matches
+        .get_one::<ScKeyExchangePolicy>("sc_key_exchange")
+        .copied()
+        .unwrap_or_default();
+    match bacnet_ops::sc_report::authentication_needs(*policy, key_exchange) {
+        Some(needed) => Err(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "--sc-authentication {policy} needs --sc-key-exchange {needed}, and the \
+                 key-exchange policy here is {key_exchange}\n"
+            ),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -843,6 +1092,16 @@ pub(crate) fn capture_sources(matches: &clap::ArgMatches) -> Result<Vec<String>,
     }
     crate::mstp::check_matches(matches)?;
     crate::routed_paths::check_matches(matches)?;
+    check_sc_hardening(matches, named_profile)?;
+    check_sc_authentication_pairing(matches, named_profile)?;
+    // The pins as one set, by the transport's rules (#2855): each flag's
+    // value parsed alone, so a ninth or a repeated pin is refused here.
+    if let Some(pins) = matches.get_many::<bacnet_transport::sc::ScKeyPin>("sc_hub_key_pin") {
+        let pins: Vec<_> = pins.copied().collect();
+        crate::transport::sc_hub_key_pins(&pins).map_err(|why| {
+            clap::Error::raw(clap::error::ErrorKind::ValueValidation, format!("{why}\n"))
+        })?;
+    }
     if matches
         .get_one::<std::net::SocketAddrV4>("nat_global_address")
         .is_some()
@@ -864,3 +1123,9 @@ mod reference;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_check_tests;
+
+#[cfg(test)]
+mod authentication_tests;

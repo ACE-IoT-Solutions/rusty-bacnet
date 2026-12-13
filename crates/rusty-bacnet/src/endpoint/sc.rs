@@ -7,14 +7,18 @@
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::ScHubLink;
+use bacnet_endpoint::{Node, RequestSettings};
+use bacnet_transport::any::AnyTransport;
 use bacnet_transport::sc::{ScHubDialer, ScLinkMonitor, ScReconnectConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::app_transport::AppTransport;
 use crate::endpoint::common::{
     PendingObject, build_database, build_identity, build_pending_boxes, not_running, owner_error,
     parse_device_uuid, parse_segmentation, pending_group, with_sc_port,
@@ -49,6 +53,10 @@ struct ScEndpointConfig {
     failover_hub: Option<String>,
     /// The `sc_connect_timeout_ms` bound, if given; the dialer's 10 s if not.
     connect_timeout_ms: Option<u64>,
+    /// The `sc_key_exchange` policy (#2871), `sc_authentication` policy
+    /// (#2872), `sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
+    /// `sc_hub_key_pins` (#2855) of every hub dial.
+    tls: crate::tls::ScNodeTlsSettings,
 }
 
 impl ScEndpointConfig {
@@ -64,6 +72,7 @@ impl ScEndpointConfig {
             Some(config.ca_cert.as_str()),
             Some(config.client_cert.as_str()),
             Some(config.client_key.as_str()),
+            &config.tls,
         )
         .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
         let boxes = build_pending_boxes(&objects)?;
@@ -78,32 +87,42 @@ impl ScEndpointConfig {
         if let Some(ms) = config.connect_timeout_ms {
             hubs = hubs.connect_timeout_ms(ms);
         }
-        let mut builder = ScEndpointBuilder::new(config.vmac, config.device_uuid)
-            .role(SessionRole::Both)
+        let mut link = ScHubLink::new(hubs, config.vmac, config.device_uuid).heartbeat(
+            Duration::from_millis(config.heartbeat_interval_ms),
+            Duration::from_millis(config.heartbeat_timeout_ms),
+        );
+        if let Some(reconnect) = config.reconnect.clone() {
+            link = link.reconnect(reconnect);
+        }
+        let requests = RequestSettings::new()
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link)
             .queue_capacity(config.queue_capacity)
-            .min_request_interval_ms(config.min_request_interval_ms)
-            .heartbeat(config.heartbeat_interval_ms, config.heartbeat_timeout_ms)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
-        if let Some(reconnect) = config.reconnect.clone() {
-            builder = builder.reconnect(reconnect);
+        if let Some(source) = &config.source_audit {
+            builder = source.select(
+                builder,
+                |_| None,
+                |mac| <[u8; 6]>::try_from(mac.as_slice()).ok(),
+            );
         }
         // The next start builds the objects again (#2766).
         let session = Box::pin(
-            builder.connect_hub_session_wrapped(hubs, crate::app_transport::AppTransport::from),
+            builder
+                .map_transport(crate::app_transport::AppTransport::from)
+                .server(config.server.builder())
+                .build(),
         )
         .await
         .map_err(|refused| to_py_err(refused.into()))?;
         // Subscribed before the lifecycle starts the session, so the first
         // connection_events() call sees the first connected (#1908).
-        if let Some(link) = session.sc_link() {
+        if let Some(link) = &session.link().sc {
             first_events.keep(link.connection_events());
         }
-        let session = match &config.source_audit {
-            Some(source) => source.select(session),
-            None => session,
-        };
-        Ok(Running::new(config.server.install(session)))
+        Ok(Running::new(session))
     }
 }
 
@@ -131,7 +150,7 @@ async fn sc_link(session: &tokio::sync::RwLock<Option<Running>>) -> PyResult<ScL
         .read()
         .await
         .as_ref()
-        .and_then(|session| session.sc_link())
+        .and_then(|session| session.link().sc.clone())
         .ok_or_else(|| not_running("endpoint not started — use 'async with' or await start()"))
 }
 
@@ -141,7 +160,7 @@ impl PyScEndpoint {
     }
 
     fn vmac_hex(&self) -> String {
-        bacnet_ops::octets::hex_sep(&self.config.vmac, ":")
+        bacnet_ops::format::sc_port::vmac_text(&self.config.vmac)
     }
 }
 
@@ -163,7 +182,16 @@ impl PyScEndpoint {
     ///     sc_heartbeat_interval_ms / sc_heartbeat_timeout_ms: Heartbeat timing
     ///         (defaults 30000/60000; interval 3000..=300000, timeout>interval).
     ///     network_number / network_port_instance: SC port entry (instance 2
-    ///         by convention, VIRTUAL type).
+    ///         by convention). Its Network_Type reads 64, a proprietary
+    ///         value, below protocol revision 24, and SECURE_CONNECT from 24.
+    ///         Its MAC_Address is the VMAC the link connected with, which a
+    ///         hub's duplicate refusal can change (#2852).
+    ///     operational_certificate_file / issuer_certificate_files /
+    ///         certificate_signing_request_file: Keyword-only (default
+    ///         None), the File instances the port's certificate rows name
+    ///         (#2852): one, a pair and one, all four distinct; each left out
+    ///         keeps its default, 4194299, (4194300, 4194301) and 4194302.
+    ///         The Files themselves come with protocol revision 24.
     ///     max_apdu / segmentation / apdu_segment_timeout_ms / device name:
     ///         Identity knobs (same defaults as BIP). The raw receive ceiling
     ///         resolves against the SC link before Device construction or
@@ -194,6 +222,11 @@ impl PyScEndpoint {
     ///         `"network:0xMAC[:one-station]"` or `RoutedTarget` (#2371, #2738). An address
     ///         `audit_recipient` takes another node's VMAC: never the
     ///         broadcast or all-zero VMAC or this endpoint's own.
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24, but no higher than 23 on
+    ///         BACnet/SC for now (#2852); any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     reconnect / sc_failover_hub / sc_connect_timeout_ms: Keyword-only
     ///         (default None), named and checked as on `BACnetClient`
     ///         (#1946): an `ScReconnect` to redial a lost hub, a failover
@@ -215,9 +248,13 @@ impl PyScEndpoint {
         sc_heartbeat_timeout_ms=60000,
         network_number=0,
         network_port_instance=2,
+        operational_certificate_file=None,
+        issuer_certificate_files=None,
+        certificate_signing_request_file=None,
         max_apdu=1476,
         segmentation=None,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         queue_capacity=256,
         read_work_limit=256,
         min_request_interval_ms=0,
@@ -233,7 +270,12 @@ impl PyScEndpoint {
         audit_device_bindings=None,
         reconnect=None,
         sc_failover_hub=None,
-        sc_connect_timeout_ms=None
+        sc_connect_timeout_ms=None,
+        sc_key_exchange="prefer-hybrid",
+        sc_peer_chain_limit=4,
+        sc_hub_name_check="required",
+        sc_hub_key_pins=None,
+        sc_authentication="any-supported"
     ))]
     fn new(
         device_instance: u32,
@@ -249,9 +291,13 @@ impl PyScEndpoint {
         sc_heartbeat_timeout_ms: u64,
         network_number: u32,
         network_port_instance: u32,
+        operational_certificate_file: Option<u32>,
+        issuer_certificate_files: Option<(u32, u32)>,
+        certificate_signing_request_file: Option<u32>,
         max_apdu: u16,
         segmentation: Option<PySegmentation>,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: i128,
         queue_capacity: usize,
         read_work_limit: usize,
         min_request_interval_ms: u64,
@@ -273,7 +319,25 @@ impl PyScEndpoint {
         reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
         sc_failover_hub: Option<String>,
         sc_connect_timeout_ms: Option<u64>,
+        sc_key_exchange: &str,
+        sc_peer_chain_limit: usize,
+        sc_hub_name_check: &str,
+        sc_hub_key_pins: Option<Vec<String>>,
+        sc_authentication: &str,
     ) -> PyResult<Self> {
+        let key_exchange = crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?;
+        let tls = crate::tls::ScNodeTlsSettings {
+            tls: crate::tls::ScTlsSettings {
+                key_exchange,
+                authentication: crate::tls::authentication_arg(
+                    ("sc_authentication", sc_authentication),
+                    ("sc_key_exchange", key_exchange),
+                )?,
+                peer_chain_limit: crate::tls::peer_chain_limit_arg(sc_peer_chain_limit)?,
+            },
+            hub_name_check: crate::tls::hub_name_check_arg(sc_hub_name_check)?,
+            hub_key_pins: crate::tls::hub_key_pins_arg(sc_hub_key_pins.unwrap_or_default())?,
+        };
         let server = super::server_role::ServerKeywords::parse(
             mutation_policy,
             read_work_limit,
@@ -336,6 +400,7 @@ impl PyScEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, true),
         )?
         .resolve(
             bacnet_transport::sc::ScTransport::<
@@ -343,7 +408,18 @@ impl PyScEndpoint {
             >::LOCAL_RECEIVE_APDU_CAPACITY,
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let identity = with_sc_port(identity, network_port_instance, network_number, vmac)?;
+        let profile = crate::sc_identity::port_profile(
+            operational_certificate_file,
+            issuer_certificate_files,
+            certificate_signing_request_file,
+        )?;
+        let identity = with_sc_port(
+            identity,
+            network_port_instance,
+            network_number,
+            vmac,
+            profile,
+        )?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
             audit_recipient,
@@ -374,6 +450,7 @@ impl PyScEndpoint {
                 reconnect: reconnect.map(|options| options.config.clone()),
                 failover_hub: sc_failover_hub,
                 connect_timeout_ms: sc_connect_timeout_ms,
+                tls,
             },
             first_events: Arc::default(),
         })
@@ -496,7 +573,7 @@ impl PyScEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "sc",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -554,7 +631,7 @@ impl PyScEndpoint {
                 dict.set_item("transport", "sc")?;
                 dict.set_item(
                     "local_address",
-                    bacnet_ops::octets::hex_sep(&config.vmac, ":"),
+                    bacnet_ops::format::sc_port::vmac_text(&config.vmac),
                 )?;
                 dict.set_item("active_leases", snapshot.1)?;
                 dict.set_item("ingress_policy", snapshot.0.ingress_policy)?;
@@ -600,6 +677,33 @@ impl PyScEndpoint {
         })
     }
 
+    /// Observe the accepted active SC Hub without network I/O, as
+    /// `BACnetClient.sc_peer_info()` does (#2889). Returns None while the
+    /// hub link is down; raises RuntimeError before start or after close.
+    /// The frozen result is historical and does not keep the endpoint alive.
+    fn sc_peer_info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.lifecycle.session.clone();
+        crate::py_async::future_into_py(py, async move {
+            let info = {
+                let guard = inner.read().await;
+                // The session's server runs on the endpoint's one link.
+                let Some(AnyTransport::Sc(transport)) = guard
+                    .as_ref()
+                    .and_then(|session| session.server())
+                    .and_then(|server| server.transport())
+                    .and_then(AppTransport::link)
+                else {
+                    return Err(not_running(
+                        "endpoint not started — use 'async with' or await start()",
+                    ));
+                };
+                transport.hub_peer_info().await
+            };
+            // No lifecycle lease or runtime object crosses the Python return.
+            Ok(info.map(crate::sc_peer::PyScPeerInfo))
+        })
+    }
+
     /// Broadcast one I-Am via the hub relay.
     fn broadcast_i_am<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.lifecycle.session.clone();
@@ -624,6 +728,13 @@ impl PyScEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

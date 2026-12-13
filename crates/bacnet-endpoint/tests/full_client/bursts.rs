@@ -18,6 +18,9 @@ const DEEP: usize = 4_096;
 /// small enough that each burst here overflows it.
 const SMALL: usize = 16;
 
+/// The default queue size today, as `NodeBuilder::queue_capacity` gives it.
+const DEFAULT: usize = 256;
+
 /// [`lab`] with queues of `capacity`, a receive queue [`DEEP`] frames deep
 /// and no COV reporting.
 async fn burst_lab(capacity: usize) -> Lab {
@@ -27,18 +30,15 @@ async fn burst_lab(capacity: usize) -> Lab {
     let peer = peer_server(peer_port.build()).await;
     let port = wire.port_with_queue(NODE, DEEP);
     let (node_sent, node_link) = (port.sent(), port.handle());
-    let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
-    input.set_present_value(20.0);
-    let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let config = SessionConfig {
-        queue_capacity: capacity,
-        ..SessionConfig::default()
-    };
-    let mut session = EndpointSession::new(port.build(), SessionRole::Both, config)
-        .unwrap()
+    let (identity, database) = node_database();
+    let mut session = Node::builder(Prebuilt::new(port.build()))
         .device(identity)
-        .with_database(database);
+        .database(database)
+        .server(read_only_server())
+        .queue_capacity(capacity)
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     Lab {
         wire,
@@ -141,7 +141,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
         Kind::ReadFromMany,
         Kind::StrayAnswers,
     ];
-    let capacities = [SMALL, SessionConfig::default().queue_capacity];
+    let capacities = [SMALL, DEFAULT];
     for (capacity, kind) in capacities
         .into_iter()
         .flat_map(|capacity| kinds.map(|kind| (capacity, kind)))
@@ -211,7 +211,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
                 .expect(&what);
 
             drop(client);
-            let mut other = other;
+            let other = other;
             other.stop().await.unwrap();
             stop(lab).await;
         }
@@ -231,7 +231,7 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
         lab.wire.deliver(&node, Kind::StrayAnswers.frame(i));
     }
     let drive = async {
-        eventually(WAIT, "the peer's answer held for the node", async || {
+        wait_until_for(WAIT, "the peer's answer held for the node", async || {
             lab.wire.held(&node) == 101
         })
         .await;
@@ -255,7 +255,7 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
 async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     let lab = burst_lab(SMALL).await;
     let client = lab.session.client().unwrap();
-    let mut other = other_client(&lab.wire).await;
+    let other = other_client(&lab.wire).await;
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
 
     lab.wire.hold(&node);
@@ -264,7 +264,7 @@ async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     }
     let drive = async {
         // The peer's answer to the client, and the other node's request.
-        eventually(WAIT, "both reads held for the node", async || {
+        wait_until_for(WAIT, "both reads held for the node", async || {
             lab.wire.held(&node) == 502
         })
         .await;
@@ -323,7 +323,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
         .chain((500..1_000).map(|i| Kind::IAmFromMany.frame(i)));
     burst(&lab, frames);
 
-    let reply = tokio::time::timeout(WAIT, reply_rx).await.unwrap().unwrap();
+    let reply = bounded_for(WAIT, reply_rx).await.unwrap();
     let Apdu::ComplexAck(ack) = decode_apdu(decode_npdu(reply).unwrap().payload).unwrap() else {
         panic!("a ComplexACK");
     };
@@ -346,7 +346,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
     let mut answered = 0;
     let mut postponed = 0;
     for reply in replies {
-        match tokio::time::timeout(WAIT, reply).await.unwrap() {
+        match bounded_for(WAIT, reply).await {
             Ok(_) => answered += 1,
             Err(_) => postponed += 1,
         }
@@ -365,7 +365,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
 /// Once `count` requests have reached the server's seat, taken or dropped:
 /// how many its seat dropped, and how many its admission dropped.
 async fn offered(lab: &Lab, count: u64) -> (u64, u64) {
-    eventually(WAIT, "every request offered to the seat", async || {
+    wait_until_for(WAIT, "every request offered to the seat", async || {
         let seat = lab.session.server_seat_counters();
         seat.apdus + seat.full_drops == count
     })

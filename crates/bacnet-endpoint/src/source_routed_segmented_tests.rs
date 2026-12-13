@@ -12,22 +12,14 @@ use super::*;
 /// How far apart the session sends requests to one station.
 const INTERVAL: Duration = Duration::from_secs(5);
 
-/// The site, its client-only session pacing requests to one station
-/// `INTERVAL` apart and auditing writes.
+/// The site, its session pacing requests to one station `INTERVAL` apart
+/// and auditing writes. (Before #2617 PR 5b the session was client-only.)
 async fn paced_site() -> Site {
-    let config = SessionConfig {
-        apdu_timeout_ms: 3_000,
-        apdu_retries: 0,
-        min_request_interval_ms: 5_000,
-        ..SessionConfig::default()
-    };
-    Site::start_with(
-        SessionRole::ClientOnly,
-        false,
-        &[AuditOperation::WRITE],
-        config,
-    )
-    .await
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(3))
+        .with_apdu_retries(0)
+        .with_min_request_interval(std::time::Duration::from_secs(5));
+    Site::start_with(false, &[AuditOperation::WRITE], requests).await
 }
 
 type Client = Arc<bacnet_client::client::BACnetClient<LoopbackTransport>>;
@@ -106,31 +98,28 @@ fn paced(went: Duration) -> bool {
 async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     let mut site = paced_site().await;
     let full: Client = Arc::new(site.session.client().unwrap());
-    let seat = site
-        .session
-        .ingress
-        .as_ref()
-        .unwrap()
-        .server_seat(Arc::clone(&site.session.coordinator))
-        .unwrap();
     let source = Arc::clone(site.session.source_audit.as_ref().unwrap());
     let db = Arc::clone(site.session.database.as_ref().unwrap());
     let guard = db.write().await;
     let refused = write(&full);
-    eventually(WAIT, "the write holds a slot", async || {
+    wait_until_for(WAIT, "the write holds a slot", async || {
         source.available_operations() != 64
     })
     .await;
     let claimed = tokio::time::Instant::now();
     tokio::time::sleep(Duration::from_secs(10)).await;
-    seat.dcc.set(true);
+    // The station restricts the session's initiation through its server,
+    // which needs no database guard for it. (Before #2617 PR 5b the test
+    // set the node's state through a server seat of its own; the node's
+    // server holds its one seat now.)
+    site.dcc(true, 21).await;
     drop(guard);
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     let ended = tokio::time::Instant::now();
-    seat.dcc.set(false);
+    site.dcc(false, 22).await;
     assert!(
         site.rx.try_recv().is_err(),
         "the refused write sent nothing"
@@ -148,11 +137,10 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
         went - claimed
     );
     assert!(finish(&mut site, first).await > 1);
-    assert!(timeout(WAIT, next).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, next).await.unwrap().is_ok());
     let (record, _) = notification(&site.receive().await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     drop(full);
-    drop(seat);
     site.stop().await;
 }
 
@@ -188,7 +176,7 @@ async fn the_turn_travels_with_a_segmented_audited_write() {
         went - ended
     );
     assert!(finish(&mut site, second).await > 1);
-    assert!(timeout(WAIT, next).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, next).await.unwrap().is_ok());
     drop(full);
     site.stop().await;
 }

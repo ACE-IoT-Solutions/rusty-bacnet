@@ -6,11 +6,15 @@
 //! `device_recipient_unbound` when the device stays silent, or takes the
 //! notification when it answers; one that moved takes it at its new
 //! address, unless that address is a broadcast form on another network,
-//! which no confirmed request goes to (#2732).
+//! which no confirmed request goes to (#2732). A binding moves only once two
+//! checks a minute apart find the old address failing and the new one
+//! answering (#2825), whose reads need invoke IDs too: these tests move it
+//! in the table, as those checks would.
 //!
-//! Each test binds Device 9 from its I-Am, leases every invoke ID, and has
-//! AV-1 alarm confirmed to Device 9 (unconfirmed to the peer named by
-//! address), so the alarm waits for an ID.
+//! Each test binds Device 9 as its answer to the server's own Who-Is would,
+//! leases every invoke ID, and has AV-1 alarm confirmed to Device 9
+//! (unconfirmed to the peer named by address), so the alarm waits for an
+//! ID.
 
 use super::*;
 use crate::server::device_bindings::OBSERVED_BINDING_TTL;
@@ -34,11 +38,10 @@ fn sent_confirmed_to(h: &Harness, mac: &[u8]) -> bool {
 /// The server as above, AV-1's alarm waiting for an ID, and the leases.
 async fn waiting_for_an_id() -> (Harness, Vec<NotificationReservation>) {
     let mut h = start(true).await;
-    deliver(&h, &i_am(9), &DEVICE_9, None).await;
-    h.settle().await;
+    found(&h, 9, &DEVICE_9).await;
     let leases = h.server.notification_transactions.lease_every_invoke_id();
     h.write_pv(85.0, 0).await;
-    until("the wait for an ID", || waited(&h) == 1).await;
+    wait_until("the wait for an ID", async || waited(&h) == 1).await;
     (h, leases)
 }
 
@@ -52,7 +55,10 @@ async fn a_binding_refreshed_during_the_wait_still_takes_the_notification() {
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
     h.settle().await;
     drop(leases.pop());
-    until("the notification", || sent_confirmed_to(&h, &DEVICE_9)).await;
+    wait_until("the notification", async || {
+        sent_confirmed_to(&h, &DEVICE_9)
+    })
+    .await;
     assert_eq!(counted(&h), (0, 0));
     assert!(next_who_is_none(&h));
     drop(leases);
@@ -88,21 +94,22 @@ async fn a_lapsed_binding_that_answers_the_who_is_takes_the_notification() {
     drop(leases.pop());
     assert_eq!(next_who_is(&h).await, (None, targeted(9)));
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
-    until("the notification", || sent_confirmed_to(&h, &DEVICE_9)).await;
+    wait_until("the notification", async || {
+        sent_confirmed_to(&h, &DEVICE_9)
+    })
+    .await;
     assert_eq!(counted(&h), (0, 0));
     drop(leases);
     h.server.stop().await.unwrap();
 }
 
-/// Device 9 answers from another MAC during the wait: the notification goes
-/// there, not to the old address, with no Who-Is.
+/// Device 9's binding has moved during the wait: the notification goes to
+/// the new address, with no broadcast Who-Is.
 #[tokio::test(start_paused = true)]
 async fn a_binding_moved_during_the_wait_takes_the_notification_there() {
-    let (mut h, mut leases) = waiting_for_an_id().await;
-    deliver(&h, &i_am(9), &MOVED, None).await;
-    h.settle().await;
+    let (mut h, mut leases) = moved(None).await;
     drop(leases.pop());
-    until("the notification", || sent_confirmed_to(&h, &MOVED)).await;
+    wait_until("the notification", async || sent_confirmed_to(&h, &MOVED)).await;
     assert!(!sent_confirmed_to(&h, &DEVICE_9));
     assert_eq!(counted(&h), (0, 0));
     assert!(next_who_is_none(&h));
@@ -110,18 +117,32 @@ async fn a_binding_moved_during_the_wait_takes_the_notification_there() {
     h.server.stop().await.unwrap();
 }
 
-/// Device 9 answers during the wait through a router from `5:0xFF`, a
+/// The server waiting for an ID as above, then Device 9's binding moved to
+/// MOVED, relayed from `routed` when given, as two checks that struck move
+/// it (`binding_claims` has those).
+async fn moved(routed: Option<NpduAddress>) -> (Harness, Vec<NotificationReservation>) {
+    let (h, leases) = waiting_for_an_id().await;
+    let now = runtime_clock::now();
+    h.server.device_bindings.write().await.bind_found_at(
+        device(9),
+        &MOVED,
+        routed.as_ref(),
+        now,
+        |_| false,
+    );
+    (h, leases)
+}
+
+/// Device 9's binding moves during the wait to a router's `5:0xFF`, a
 /// broadcast form there: the address actually used is checked, so the
 /// confirmed notification is skipped and counted, its ID given back.
 #[tokio::test(start_paused = true)]
 async fn a_binding_moved_to_a_broadcast_form_is_skipped_and_counted() {
-    let (mut h, mut leases) = waiting_for_an_id().await;
     let station = NpduAddress {
         network: 5,
         mac_address: MacAddr::from_slice(&[0xFF]),
     };
-    deliver(&h, &i_am(9), &MOVED, Some(station)).await;
-    h.settle().await;
+    let (mut h, mut leases) = moved(Some(station)).await;
     drop(leases.pop());
     let skipped = || {
         h.server
@@ -129,7 +150,7 @@ async fn a_binding_moved_to_a_broadcast_form_is_skipped_and_counted() {
             .confirmed_broadcast_recipient
             == 1
     };
-    until("the skip", skipped).await;
+    wait_until("the skip", async || skipped()).await;
     assert_eq!(notifications(&h), vec![(OTHER.to_vec(), 7, false)]);
     assert_eq!(counted(&h), (0, 0));
     let transactions = &h.server.notification_transactions;
@@ -172,28 +193,34 @@ async fn a_rerouted_notification_waits_again_uncounted_and_once() {
         add_av2(db, 1);
     })
     .await;
-    deliver(&h, &i_am(9), &DEVICE_9, None).await;
-    h.settle().await;
+    found(&h, 9, &DEVICE_9).await;
     let transactions = Arc::clone(&h.server.notification_transactions);
     let mut leases = transactions.lease_every_invoke_id();
     h.write_pv(85.0, 0).await;
-    until("Device 9's wait", || waited(&h) == 1).await;
+    wait_until("Device 9's wait", async || waited(&h) == 1).await;
     tokio::time::sleep(OBSERVED_BINDING_TTL).await;
     tokio::join!(h.write_local_to(av2(), 85.0), async {
         assert_eq!(next_who_is(&h).await, (everywhere(), targeted(10)));
         deliver(&h, &i_am(10), &DEVICE_10, None).await;
-        until("Device 10's wait", || waited(&h) == 2).await;
+        wait_until("Device 10's wait", async || waited(&h) == 2).await;
     });
     drop(leases.pop());
-    until("Device 10's alarm", || first_sends_to(&h, &DEVICE_10) == 1).await;
+    wait_until("Device 10's alarm", async || {
+        first_sends_to(&h, &DEVICE_10) == 1
+    })
+    .await;
     assert_eq!(next_who_is(&h).await, (None, targeted(9)));
     deliver(&h, &i_am(9), &DEVICE_9, None).await;
     let second_wait = || transactions.waiting_for_ids() == 1;
-    until("Device 9's second wait", second_wait).await;
+    wait_until("Device 9's second wait", async || second_wait()).await;
+    // Unasked, this only cues a check of the binding (#2825).
     deliver(&h, &i_am(9), &MOVED, None).await;
     h.settle().await;
     drop(leases.pop());
-    until("Device 9's alarm", || first_sends_to(&h, &DEVICE_9) == 1).await;
+    wait_until("Device 9's alarm", async || {
+        first_sends_to(&h, &DEVICE_9) == 1
+    })
+    .await;
     assert_eq!(first_sends_to(&h, &MOVED), 0, "no third look");
     assert_eq!(waited(&h), 2, "Device 9's wait counted once");
     assert_eq!(counted(&h), (0, 0));

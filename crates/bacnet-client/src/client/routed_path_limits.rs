@@ -318,6 +318,15 @@ impl RoutedPathLimits {
             .is_some_and(|entry| entry.below_minimum_warned)
     }
 
+    /// Whether the path keeps a busy reject for its active request.
+    #[cfg(test)]
+    pub(super) fn busy_noted(&self, router_mac: &[u8], dnet: u16) -> bool {
+        self.state()
+            .entries
+            .get(&RoutedPathKey::new(router_mac, dnet))
+            .is_some_and(|entry| entry.busy.is_some())
+    }
+
     /// How many path entries exist, in use or idle.
     #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
@@ -702,9 +711,15 @@ impl Drop for RoutedPathLease {
     fn drop(&mut self) {
         let horizon = self.limits.quarantine_horizon;
         let mut state = self.limits.state();
+        let mut ended = (None, None);
         if let Some(entry) = state.entries.get_mut(&self.key) {
-            entry.active = None;
             entry.opening = None;
+            // A busy note is the active request's alone, so it goes with
+            // it. Left here it would keep that transaction's owner for as
+            // long as the client lives, and a lease held past a stop waits
+            // for the owner to go (#3024). Both are taken out here and
+            // dropped below.
+            ended = (entry.active.take(), entry.busy.take());
             match (entry.generation_end, entry.generation_attempts) {
                 (_, 0) | (GenerationEnd::Answered, 1) | (GenerationEnd::Refused, _) => {}
                 (GenerationEnd::Answered, _) => {
@@ -725,6 +740,10 @@ impl Drop for RoutedPathLease {
             }
             entry.reset_generation();
         }
+        drop(state);
+        // With the lock let go of: either's owner may be the transaction's
+        // last, and the last owner's drop starts a held lease's timer.
+        drop(ended);
     }
 }
 
@@ -737,11 +756,11 @@ pub(super) fn routed_path_quarantine_horizon(config: &ClientConfig) -> Duration 
     // Reuse the configured complete request/retry horizon instead of adding a
     // separate arbitrary stale-control timer: it is how long a path is held
     // after a generation that may still draw a reason 4, and how long an
-    // answered generation's largest frame gates one. A zero timeout still
-    // receives one millisecond, the existing configuration's millisecond
-    // granularity, so neither is ever skipped entirely.
-    let attempts = u64::from(config.apdu_retries).saturating_add(1);
-    Duration::from_millis(config.apdu_timeout_ms.saturating_mul(attempts).max(1))
+    // answered generation's largest frame gates one. The timeout is at
+    // least a millisecond (the build refuses less), so neither is ever
+    // skipped entirely.
+    let attempts = u32::from(config.requests.apdu_retries()) + 1;
+    config.requests.apdu_timeout().saturating_mul(attempts)
 }
 
 /// The NPCI a router adds when it forwards a request to the DADR: the fixed

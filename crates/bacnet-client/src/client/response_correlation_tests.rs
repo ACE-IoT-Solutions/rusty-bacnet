@@ -34,8 +34,9 @@ const SILENCE_WINDOW: Duration = Duration::from_millis(300);
 /// deliberately-unanswered cases quick.
 fn config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 2_000,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0),
         proposed_window_size: 1,
         ..ClientConfig::default()
     }
@@ -59,7 +60,7 @@ impl PeerLink {
         let (client_transport, mut transport) =
             LoopbackTransport::pair(CLIENT_MAC.to_vec(), PEER_MAC.to_vec());
         let rx = transport.start().await.expect("peer transport starts");
-        let mut client = BACnetClient::start(config, client_transport)
+        let client = BACnetClient::start(config, client_transport)
             .await
             .expect("client starts");
 
@@ -400,7 +401,7 @@ async fn segment_ack_with_server_false_does_not_advance_the_send_window() {
 
 #[tokio::test]
 async fn segmented_ack_for_an_unknown_invoke_id_is_aborted_not_reassembled() {
-    let (mut link, mut client) = PeerLink::idle(config()).await;
+    let (mut link, client) = PeerLink::idle(config()).await;
 
     // Clause 5.4.4.1's IDLE state has no transition into SEGMENTED_CONF, so a
     // segment for a transaction nobody issued must not open a reassembly
@@ -439,9 +440,9 @@ async fn segmented_ack_for_an_unknown_invoke_id_is_aborted_not_reassembled() {
 
 /// A stale SegmentACK must not abort a live request that reused its invoke ID.
 ///
-/// `release_invoke_id` drops a peer's allocator once every ID is free, so the
-/// next request to an idle peer reuses invoke ID 0. A duplicated SegmentACK
-/// from a finished segmented transfer then lands on a live *unsegmented*
+/// An invoke ID is leased again once its transaction ends, so a later
+/// request can hold the ID a finished segmented transfer used. A duplicated
+/// SegmentACK from that transfer then lands on a live *unsegmented*
 /// request, which has no `seg_ack_senders` entry — and Clause 5.4.4.3
 /// `SegmentACK_Received` treats the PDU as a duplicate and drops it, precisely
 /// so that this client does not abort its own healthy request at the peer.
@@ -530,7 +531,7 @@ async fn segment_ack_during_reassembly_aborts_the_transaction() {
 
 #[tokio::test]
 async fn segment_ack_for_an_unknown_invoke_id_is_aborted() {
-    let (mut link, mut client) = PeerLink::idle(config()).await;
+    let (mut link, client) = PeerLink::idle(config()).await;
 
     // The other half of Clause 5.4.4.1 UnexpectedSegmentInfoReceived: a
     // SegmentACK with 'server' = TRUE that answers no outstanding send.

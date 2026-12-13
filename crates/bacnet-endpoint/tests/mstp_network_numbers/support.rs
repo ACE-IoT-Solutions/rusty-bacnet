@@ -1,9 +1,10 @@
 //! One real serial/MAC owner; gates observe admission without replacing transport behavior.
 use crate::mstp_wire::{FrameType, MstpFrame, decode_frame, encode_frame};
 use bacnet_client::client::{BACnetClient, ClientConfig};
-use bacnet_endpoint::session::{EndpointSession, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{analog::AnalogInputObject, database::ObjectDatabase};
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     any::AnyTransport,
     mstp::{
@@ -217,7 +218,7 @@ pub enum Role {
 
 pub enum Owner {
     Server(Box<BACnetServer<TestTransport>>),
-    Endpoint(Box<EndpointSession<TestTransport>>),
+    Endpoint(Box<Node<TestTransport>>),
     Client(Box<BACnetClient<TestTransport>>),
 }
 impl Owner {
@@ -234,11 +235,13 @@ impl Owner {
                     .unwrap(),
             )),
             Role::Endpoint => {
-                let mut session =
-                    EndpointSession::new(transport, SessionRole::Both, Default::default())
-                        .unwrap()
-                        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
-                        .with_database(db);
+                let mut session = Node::builder(Prebuilt::new(transport))
+                    .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+                    .database(db)
+                    .server(read_only_server())
+                    .build()
+                    .await
+                    .unwrap();
                 link.bounded(session.start()).await.unwrap();
                 Self::Endpoint(Box::new(session))
             }
@@ -349,6 +352,27 @@ impl Peer {
                 other => panic!("unexpected frame {other:?}"),
             }
         }
+    }
+    /// Play the node's other master for `span` of paused time, as
+    /// [`Self::data`] does, while the node sends no data frame: the link
+    /// stays as busy as a real one while a standalone client's question
+    /// window runs (#2826). Then keep the next token the node passes, so
+    /// the node is idle, and takes the peer's next frames, when this
+    /// returns.
+    pub async fn quiet_for(&mut self, span: Duration) {
+        let link = self.link.clone();
+        let quiet = async {
+            loop {
+                let frame = self.next_data().await;
+                // The router check a client makes before it takes a number
+                // (Who-Is-Router-To-Network, #2826).
+                if !frame.data.starts_with(&[1, 0x80, 0x00]) {
+                    panic!("unexpected data frame {frame:?}; {}", link.report());
+                }
+            }
+        };
+        let _ = tokio::time::timeout(span, quiet).await;
+        self.await_token().await;
     }
     /// Wait until the node passes the token to the peer, answering its
     /// polls on the way: a master sends a request only while it holds the

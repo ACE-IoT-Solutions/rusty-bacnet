@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{ScConnectionState, ScTransport, WebSocketPort};
 use crate::sc_frame::encode_sc_message;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::sync::MutexExt;
 use bytes::BytesMut;
 
@@ -24,7 +24,61 @@ use bytes::BytesMut;
 /// that never reads cannot hold `stop` longer (#2520).
 pub(super) const STOP_SEND_BUDGET: Duration = Duration::from_secs(2);
 
+/// Why a transport whose start failed is closed: the start, a send and a
+/// direct listener's registration all say so with [`Lifecycle::Closed`]
+/// (#3027).
+pub(super) const FAILED_START: &str =
+    "an earlier BACnet/SC start failed and used the hub socket: a new transport is needed";
+
 impl<W: WebSocketPort> ScTransport<W> {
+    /// What `start` refuses before it touches a socket, in this order: the
+    /// reconnect configuration, the heartbeat timing, the NPDU admission
+    /// policy, the disconnect wait (#2852), the device UUID and the VMAC.
+    pub(super) fn check_start_settings(&self) -> Result<(), Error> {
+        if let Some(config) = &self.reconnect_config {
+            config.validate()?;
+        }
+
+        #[cfg(test)]
+        let validate_heartbeat_timing = !self.allow_test_heartbeat_timing;
+        #[cfg(not(test))]
+        let validate_heartbeat_timing = true;
+        if validate_heartbeat_timing {
+            super::heartbeat::validate_heartbeat_timing_ms(
+                self.heartbeat_interval_ms,
+                self.heartbeat_timeout_ms,
+            )?;
+        }
+
+        self.npdu_admission_policy.validate()?;
+        self.check_disconnect_wait()?;
+
+        if self.device_uuid == [0; 16] {
+            return Err(Error::invalid_config("SC device UUID is all-zero"));
+        }
+        if self.local_vmac == [0; 6] || self.local_vmac == crate::sc_frame::BROADCAST_VMAC {
+            return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
+        }
+        Ok(())
+    }
+
+    /// What a start that finds no hub socket refuses with. A running
+    /// transport is already started, and stays as it was (#2637). A start
+    /// that failed used the socket and kept no connection: the transport
+    /// does not start again, so a new one is needed (#3027), and a direct
+    /// listener's registration is refused the same way.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn start_refused(&self) -> Error {
+        if self.connection.is_some() {
+            return Error::state(
+                Lifecycle::AlreadyStarted,
+                "BACnet/SC transport already started",
+            );
+        }
+        Error::state(Lifecycle::Closed, FAILED_START)
+    }
+
     /// The stop, through `&self` (#2617). The direct links' shutdown and the
     /// listener's seal are idempotent, so the shared state they hang off
     /// stays until the transport drops; the hub socket is taken out of its
@@ -83,8 +137,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     }
 
     /// The orderly end of the hub connection, all before `budget`: a
-    /// Disconnect-Request when connected, a wait of at most the close grace
-    /// for its Disconnect-ACK (or NAK), which the receive task reads, then a
+    /// Disconnect-Request when connected, a wait of at most the disconnect
+    /// wait for its Disconnect-ACK (or NAK), which the receive task reads, then a
     /// close with 1000, as the requester does in Annex AB.6.2.2. The
     /// answering close is not awaited. The close also goes out when no
     /// Disconnect-Request does, as mid-reconnect, so the hub learns the
@@ -110,10 +164,10 @@ impl<W: WebSocketPort> ScTransport<W> {
         if let Some(msg) = disconnect_msg {
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &msg);
-            let sent = tokio::time::timeout_at(budget, ws.send(&buf)).await;
+            let sent = tokio::time::timeout_at(budget, ws.send(buf.freeze())).await;
             if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                 let answered = states.wait_for(|state| *state == ScConnectionState::Disconnected);
-                let wait = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
+                let wait = budget.min(tokio::time::Instant::now() + self.disconnect_wait);
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }
@@ -270,3 +324,7 @@ mod close_rule_tests;
 #[cfg(test)]
 #[path = "disconnect_wait_tests.rs"]
 mod disconnect_wait_tests;
+
+#[cfg(test)]
+#[path = "failed_start_tests.rs"]
+mod failed_start_tests;

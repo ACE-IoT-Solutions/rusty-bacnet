@@ -4,7 +4,7 @@ description: "The B/IP, SC and MS/TP endpoints and what their status reports, ge
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 One transport that runs both the client and server roles. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -52,6 +52,11 @@ segmenting) is the Device's APDU\_Segment\_Timeout, which both roles use
 while they segment. `client()` reassembles a segmented COV
 notification while the Device takes segments (#2646).
 
+The keyword-only `protocol_revision` (default 22) is the
+Protocol\_Revision the Device claims, 22, 23 or 24, as
+`BACnetServer`'s is (#2846); any other value raises ValueError naming
+the three. The `protocol_revision` property reads it.
+
 `device_instance` takes 0 to 4194302. Instance 4194303 is reserved, as
 no object may have it, so it, or anything larger, raises ValueError at
 construction (#2171).
@@ -65,6 +70,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### BipEndpoint.__init__
 
@@ -88,6 +94,7 @@ def __init__(
     registered_network_port: Optional[int] = None,
     *,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     share_port_by_address: bool = False,
     share_wildcard_port: bool = False,
@@ -192,6 +199,8 @@ else ValueError) paces the client role's confirmed requests to each
 destination exactly as `BACnetClient`'s keyword does (#1542). A
 retry keeps its request's turn; replies, notifications and
 unconfirmed requests aren't paced.
+`apdu_timeout_ms` (default 6000) must be 1 to 4294967295, the
+range a Device can state, else ValueError.
 
 ### BipEndpoint.add_analog_input
 
@@ -662,8 +671,9 @@ SC endpoint: one hub connection that both initiates and executes.
 
 `sc_device_uuid` is the single durable lifetime identity for both the
 hub dial and DEVICE\_UUID. Lifecycle, `segmentation` (default
-`SEGMENTED_BOTH`) and `apdu_segment_timeout_ms` mirror
-`BipEndpoint`.
+`SEGMENTED_BOTH`), `apdu_segment_timeout_ms` and
+`protocol_revision` mirror `BipEndpoint`, but a BACnetSC device
+can claim 22 or 23 only for now: 24 raises ValueError (#2852).
 `device_instance` takes 0 to 4194302, as there: 4194303 or more raises
 ValueError at construction (#2171).
 
@@ -671,6 +681,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### ScEndpoint.__init__
 
@@ -691,9 +702,13 @@ def __init__(
     sc_heartbeat_timeout_ms: int = 60000,
     network_number: int = 0,
     network_port_instance: int = 2,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
     max_apdu: int = 1476,
     segmentation: Optional[Segmentation] = None,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     queue_capacity: int = 256,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
@@ -710,6 +725,11 @@ def __init__(
     reconnect: Optional[ScReconnect] = None,
     sc_failover_hub: str | None = None,
     sc_connect_timeout_ms: int | None = None,
+    sc_key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    sc_peer_chain_limit: int = 4,
+    sc_hub_name_check: ScHubNameCheck = "required",
+    sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
@@ -735,6 +755,33 @@ keeps trying the primary and returns to it. `sc_connect_timeout_ms`
 (at least 1, default 10000) bounds each hub dial and Connect-Request.
 Follow the link with `connection_events()` and
 `connection_status()`.
+
+`sc_key_exchange` (#2871): the TLS key-exchange policy of every
+hub dial, an `ScKeyExchangePolicy` name; any other value raises
+ValueError.
+
+`sc_peer_chain_limit` (#2891): how many certificates the hub may
+present, its own included (default 4, 1 to 16; ValueError outside
+that, OverflowError when negative). A longer chain is refused
+before any of it is checked. It counts certificates, not bytes.
+
+`sc_hub_name_check` and `sc_hub_key_pins` (#2855): as on
+`BACnetClient`, on dials to either hub URL.
+
+`sc_authentication` (#2872): the TLS authentication policy of
+every hub dial, an `ScAuthenticationPolicy` name; any other value
+raises ValueError, and so does `"ml-dsa-required"` without
+`sc_key_exchange="hybrid-required"`.
+
+`network_port_instance`'s BACnet/SC Network Port reports the
+VMAC the link connected with as its MAC\_Address, which a hub's
+duplicate refusal can change (#2852).
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances its
+certificate rows point at: one, a pair and one, all four distinct
+and each left out keeping its default (4194299, (4194300, 4194301)
+and 4194302); a repeated or unaddressable instance raises
+ValueError. The Files themselves come with protocol revision 24.
 
 ### ScEndpoint.add_analog_input
 
@@ -1170,13 +1217,25 @@ Snapshot the SC hub link without I/O (#1946), as
 `BACnetClient.connection_status()` does. RuntimeError before start
 or after close.
 
+### ScEndpoint.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while the hub link
+is down. RuntimeError before start or after close. Historical results
+own data only. Observation time is not certificate validation time.
+
 ## MstpEndpoint
 
 MS/TP endpoint: one serial owner that both initiates and executes.
 
 Opens a real serial device via `TokioSerialPort` like the current
-wrappers. Lifecycle, `segmentation` (default `SEGMENTED_BOTH`) and
-`apdu_segment_timeout_ms` mirror `BipEndpoint`.
+wrappers. Lifecycle, `segmentation` (default `SEGMENTED_BOTH`),
+`apdu_segment_timeout_ms` and `protocol_revision` mirror
+`BipEndpoint`.
 `device_instance` takes 0 to 4194302, as there: 4194303 or more raises
 ValueError at construction (#2171).
 
@@ -1184,6 +1243,7 @@ Properties:
 
 - `device_instance: int`
 - `vendor_id: int`
+- `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
 ### MstpEndpoint.__init__
 
@@ -1206,6 +1266,7 @@ def __init__(
     apdu_retries: int = 3,
     *,
     apdu_segment_timeout_ms: int = 5000,
+    protocol_revision: int = 22,
     read_work_limit: int = 256,
     min_request_interval_ms: int = 0,
     mstp_extended_frames: bool = False,
@@ -1230,7 +1291,8 @@ def __init__(
 `read_work_limit`, `min_request_interval_ms`,
 `on_reinitialize`, `after_reinitialize`, `reinit_password`,
 `mutation_policy`, `cov_policy`, `time_sync_policy` and
-`device_storage_path` are as for `BipEndpoint`. Here
+`device_storage_path` are as for `BipEndpoint`, and so is the
+range of `apdu_timeout_ms`. Here
 `after_reinitialize` runs once the SimpleACK is queued, before the
 token sends it: stopping the endpoint at once can drop the reply, so
 wait a short while first.
@@ -1709,6 +1771,7 @@ Keys:
 - `client_seat_control_full_drops: int`: Network controls dropped the same way.
 - `server_seat_apdus: int`: APDUs handed to the endpoint's server (#2617), over the session's run.
 - `server_seat_full_drops: int`: APDUs the server's queue refused, never waited for, as the client's are counted: a confirmed request counted here went unanswered, and its requester's retry is its recovery.
+- `server_seat_unclaimed_cov_notifications: int`: Confirmed COV notifications of either form that came while no client was attached, which the server acknowledged in the client's place and dropped (#3029). One that doesn't decode draws the Reject a client gives it and isn't counted. A segmented one counts once, though each segment counts in `server_seat_apdus`.
 
 ## BipReceiveHealth
 

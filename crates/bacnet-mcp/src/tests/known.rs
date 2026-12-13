@@ -6,6 +6,7 @@ use std::time::Duration;
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_services::who_is::IAmRequest;
+use bacnet_test_support::wait_until;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, Segmentation, UnconfirmedServiceChoice};
@@ -49,15 +50,15 @@ pub(super) fn i_am_from(instance: u32, source: Option<NpduAddress>) -> BytesMut 
     npdu
 }
 
-/// Wait until `holds` is true of the lab, on the paused clock.
+/// Past the window in which the lab client takes the answers to its
+/// What-Is-Network-Number: the longest a node may hold its answer, 10 s,
+/// which outlasts its APDU timeout, the 2 s margin, and the router check
+/// after it, which listens 3 s at least (#2826, #2839).
+pub(super) const PAST_THE_WINDOW: Duration = Duration::from_millis(15_500);
+
+/// Wait until `holds` is true of the lab, stepping the paused clock.
 pub(super) async fn until(lab: &Lab, holds: impl Fn(&Lab) -> bool, what: &str) {
-    for _ in 0..1_000 {
-        if holds(lab) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("never: {what}");
+    wait_until(what, async || holds(lab)).await;
 }
 
 /// An address announcing another instance takes its old one out of the
@@ -145,12 +146,16 @@ async fn the_own_network_number_names_the_local_network() {
         .call("bacnet_describe_device", arguments.clone())
         .await;
     assert_eq!(result["isError"], json!(true), "not yet: {result}");
-    // A router on the link broadcasts this network's number, configured.
+    // A router on the link answers the client's question with this
+    // network's number, configured; the client takes it when the question's
+    // window, its APDU timeout, closes (#2826).
+    lab.low.what_is_network_number(None).await.unwrap();
     let says = bytes::Bytes::from_static(&[1, 0x80, 0x13, 0, 7, 1]);
     let inbox = lab.inbox.inbound().expect("started");
     let from = MacAddr::from_slice(&LAB_MAC);
     let frame = ReceivedNpdu::unverified(says, from, true, Vec::new(), None);
     inbox.send(frame).await.unwrap();
+    tokio::time::sleep(PAST_THE_WINDOW).await;
     until(&lab, |lab| lab.low.network_number() == Some(7), "learned").await;
     let result = lab.agent.call("bacnet_describe_device", arguments).await;
     assert_ne!(result["isError"], json!(true), "{result}");
@@ -216,8 +221,13 @@ async fn two_networks_holding_one_instance_are_two_devices() {
     let body = &by_instance["structuredContent"];
     assert_eq!(body["reason"], json!("ambiguous-device"), "{by_instance}");
     let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Ask the operator"), "{by_instance}");
     assert_eq!(
-        message, "device 1201 is claimed by 10.0.0.2:47808 and 2001:0x33; name one by its address",
+        body["claims"],
+        json!([
+            { "address": "10.0.0.2:47808", "confirmed": false },
+            { "address": "2001:0x33", "confirmed": false },
+        ]),
         "{by_instance}"
     );
     let routed = lab
@@ -248,7 +258,10 @@ async fn two_networks_holding_one_instance_are_two_devices() {
 
 /// With both networks allowed, `2001:instance` resolves within its
 /// network to the routed station, and the local one is still its own
-/// device: each call is pinned to the address it named.
+/// device: each call is pinned to the address it named. Announced only
+/// (nothing answers at the routed station), the claim is asked which
+/// device answers there and refused as unconfirmed, naming it (#2824);
+/// registered by hand, the application's own word, it is taken unasked.
 #[tokio::test(start_paused = true)]
 async fn a_scoped_instance_names_the_claim_on_its_network() {
     let mut lab = Lab::start(Policy::default()).await;
@@ -267,6 +280,31 @@ async fn a_scoped_instance_names_the_claim_on_its_network() {
     until(&lab, routed, "the routed claim is known").await;
     let ctx = lab.mcp.ctx();
     let call = Call::new(Duration::from_secs(5), ctx.account());
+    let unconfirmed = ctx
+        .device(&call, &DeviceArg::Text(format!("2001:{LAB}")))
+        .await
+        .map(|_| ())
+        .unwrap_err()
+        .json();
+    assert_eq!(
+        unconfirmed["reason"],
+        json!("unconfirmed-device"),
+        "{unconfirmed}"
+    );
+    assert_eq!(unconfirmed["claims"][0]["address"], json!("2001:0x33"));
+    assert_eq!(unconfirmed["claims"][0]["answer"], json!("silent"));
+    lab.low
+        .add_routed_device(bacnet_client::discovery::RoutedDeviceConfig {
+            instance: LAB,
+            router_mac: LAB_MAC.to_vec(),
+            remote_network: 2001,
+            remote_mac: vec![0x33],
+            max_apdu_length: 1476,
+            segmentation_supported: Segmentation::NO_SEGMENTATION,
+            max_segments_accepted: None,
+        })
+        .await
+        .unwrap();
     let routed = ctx
         .device(&call, &DeviceArg::Text(format!("2001:{LAB}")))
         .await

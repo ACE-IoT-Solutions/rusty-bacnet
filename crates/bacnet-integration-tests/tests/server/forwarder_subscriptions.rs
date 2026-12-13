@@ -147,7 +147,7 @@ fn framed(subscriptions: &[BACnetEventNotificationSubscription]) -> Vec<u8> {
 #[tokio::test]
 async fn forwarder_subscribed_recipients_list_services_and_reads_reach_the_client() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let forwarder = ObjectIdentifier::new(ObjectType::NOTIFICATION_FORWARDER, 1).unwrap();
     server
@@ -250,7 +250,7 @@ async fn forwarder_subscribed_recipients_list_services_and_reads_reach_the_clien
         .list_of_results
         .iter()
         .find(|result| result.property_identifier == SUBSCRIBED_RECIPIENTS)
-        .and_then(|result| result.property_value.clone());
+        .and_then(|result| result.property_value.as_deref().map(<[u8]>::to_vec));
     assert_eq!(served, Some(framed(&[renewal])));
 
     server.stop().await.unwrap();

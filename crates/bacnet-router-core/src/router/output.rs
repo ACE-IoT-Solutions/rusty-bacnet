@@ -58,7 +58,8 @@ pub struct Send<'a> {
 /// A link-layer destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dest<'a> {
-    /// One node, by its MAC on the port.
+    /// One node, by its MAC on the port: always 1 to
+    /// [`MAX_MAC_LEN`](crate::npdu::MAX_MAC_LEN) octets.
     Unicast(&'a [u8]),
     /// Every node on the port.
     Broadcast,
@@ -245,9 +246,22 @@ impl Current {
             priority,
             ..Self::NONE
         };
-        // Every MAC here came from a parsed frame, a port or a stored
-        // route, all within the bound, so none is lost.
-        let mac = |octets: &[u8]| Mac::from_slice(octets).unwrap_or(Mac::EMPTY);
+        // Every MAC here is within the bound, so the fallback never runs:
+        // a task's is a `Mac`; a forward's is a route's next hop (a `Mac`)
+        // or a parsed DADR, which the NPDU view bounds; an originate's DADR
+        // is refused past it before anything is written
+        // (`Storage::originate`). Were one longer, the empty fallback on a
+        // unicast would be a send to no one, so a debug build stops there.
+        // Kept infallible rather than checked so the receive path does no
+        // more work.
+        let mac = |octets: &[u8]| {
+            debug_assert!(
+                octets.len() <= crate::MAX_MAC_LEN,
+                "a {}-octet link destination",
+                octets.len()
+            );
+            Mac::from_slice(octets).unwrap_or(Mac::EMPTY)
+        };
         match target {
             Target::Toward(port, to) => {
                 current.port = port;
@@ -255,6 +269,9 @@ impl Current {
                 current.to = mac(to);
             }
             Target::Unicast(port, to) => {
+                // A task's target: an admitted link source or a decoded
+                // SADR, neither of them ever empty.
+                debug_assert!(!to.is_empty(), "a unicast to no MAC");
                 current.port = port;
                 current.to = mac(to);
             }
@@ -375,13 +392,13 @@ impl Outputs {
 
     /// The task at the front.
     pub(super) fn front(&self) -> Option<Task> {
-        self.tasks[..self.len].first().copied()
+        self.tasks.get(..self.len)?.first().copied()
     }
 
     /// Move the front task's cursor on.
     pub(super) fn advance(&mut self, cursor: u32) {
         self.front_is_continuation = false;
-        if let Some(task) = self.tasks[..self.len].first_mut() {
+        if let Some(task) = self.tasks.get_mut(..self.len).and_then(<[Task]>::first_mut) {
             task.cursor = cursor;
         }
     }
@@ -396,7 +413,9 @@ impl Outputs {
                 swap_apart(&mut self.tasks, at - 1, at);
             }
             self.len -= 1;
-            self.tasks[self.len] = Task::EMPTY;
+            if let Some(last) = self.tasks.get_mut(self.len) {
+                *last = Task::EMPTY;
+            }
         }
     }
 }
@@ -527,9 +546,15 @@ impl<
         }
         let mut write = BARE_HEADER;
         for read in (BARE_HEADER..self.out.current.len).step_by(2) {
-            let network = u16::from_be_bytes([self.scratch[read], self.scratch[read + 1]]);
+            // The list is whole pairs within the scratch.
+            let Some(&[high, low]) = self.scratch.get(read..read + 2) else {
+                break;
+            };
+            let network = u16::from_be_bytes([high, low]);
             if !self.isolated_network(network) {
-                self.scratch[write..write + 2].copy_from_slice(&network.to_be_bytes());
+                if let Some(pair) = self.scratch.get_mut(write..write + 2) {
+                    pair.copy_from_slice(&network.to_be_bytes());
+                }
                 write += 2;
             }
         }

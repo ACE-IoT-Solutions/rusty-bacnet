@@ -223,7 +223,7 @@ async fn a_client_that_sends_no_segments_refuses_a_request_that_needs_them() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
     let config = super::ClientConfig {
-        apdu_timeout_ms: 1000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(1)),
         segmentation: super::Segmentation::SEGMENTED_RECEIVE,
         ..super::ClientConfig::default()
     };
@@ -405,7 +405,7 @@ async fn authoritative_receive_peer_still_segments_successfully() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -460,7 +460,7 @@ async fn fitting_request_to_no_segmentation_peer_still_sends() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -532,7 +532,7 @@ async fn legacy_add_device_placeholder_does_not_refuse_segmented_request() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -641,7 +641,7 @@ async fn unknown_raw_capability_is_not_treated_as_no_segmentation() {
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()

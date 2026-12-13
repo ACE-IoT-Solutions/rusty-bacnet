@@ -351,7 +351,7 @@ async fn a_fence_follow_up_that_beats_the_initial_report_carries_it() {
     let Apdu::ConfirmedRequest(request) = f.sent.frame(0).apdu() else {
         panic!("confirmed COVNotificationMultiple");
     };
-    let report = bacnet_services::cov_multiple::COVNotificationMultipleRequest::decode(
+    let report = bacnet_services::cov_multiple::CovNotificationMultipleRequest::decode(
         &request.service_request,
     )
     .unwrap();
@@ -447,7 +447,7 @@ async fn a_panicking_follow_up_batch_leaves_the_task_running() {
     let fanout = crate::server::cov_fanout::CovFanout::new(
         &f.ctx(),
         &Default::default(),
-        &Arc::new(Mutex::new(LearnedRouterCache::new())),
+        &Arc::new(RouterLearning::new()),
         &Default::default(),
     );
     let task = tokio::spawn(fanout.run_revisits());

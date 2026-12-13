@@ -27,8 +27,8 @@ impl Registry {
         })
     }
 
-    pub(super) fn allows(&self, event: &COVEvent, local_network: Option<u16>) -> bool {
-        let COVEvent::Object(received) = event else {
+    pub(super) fn allows(&self, event: &CovEvent, local_network: Option<u16>) -> bool {
+        let CovEvent::Object(received) = event else {
             return false;
         };
         let n = &received.notification;

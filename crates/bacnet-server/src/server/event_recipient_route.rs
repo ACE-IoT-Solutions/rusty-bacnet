@@ -5,6 +5,7 @@ use bacnet_npdu::RemoteBroadcast;
 use bacnet_objects::notification_class::local_day_and_time;
 use bacnet_types::bitstring::DaysOfWeek;
 use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::mac_text::StationText;
 use bacnet_types::primitives::Time;
 use std::fmt;
 
@@ -54,11 +55,12 @@ impl fmt::Display for BroadcastStation {
     /// and for an unmarked form the mark lifts, how one station there is
     /// named.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:0x", self.network)?;
-        for octet in &self.mac {
-            write!(f, "{octet:02X}")?;
-        }
-        write!(f, ", {}", self.form)?;
+        write!(
+            f,
+            "{}, {}",
+            StationText::new(self.network, &self.mac),
+            self.form
+        )?;
         if self.one_station {
             f.write_str(", even marked one station")
         } else if self.form.lifted_by_one_station() {
@@ -137,6 +139,19 @@ pub(super) struct ConfirmedRecipientRoute {
 }
 
 impl ConfirmedRecipientRoute {
+    /// Record, on `operation`, the router every attempt on this route goes
+    /// through, so only an answer arriving from it completes the request
+    /// (#2831). A route to a station on this link, or one with no router
+    /// known, records nothing.
+    pub(super) fn record_next_hop(
+        &self,
+        operation: &super::notification_transactions::NotificationOperation,
+    ) {
+        if let Some((_, _, Some(router))) = &self.remote {
+            operation.route_through(Some(router));
+        }
+    }
+
     /// What a send on this route fails with when it names no next hop: a
     /// station on another network with no router known for it, a device
     /// that can't be placed (#1833), as the client reports one. The audit
@@ -148,9 +163,8 @@ impl ConfirmedRecipientRoute {
             CanonicalPeer::Direct(mac) => (0, mac.as_slice()),
             CanonicalPeer::Routed { network, address } => (*network, address.as_slice()),
         };
-        let hex: String = mac.iter().map(|octet| format!("{octet:02X}")).collect();
         Error::UnknownDevice {
-            device: format!("{network}:0x{hex}"),
+            device: StationText::new(network, mac).to_string(),
         }
     }
 

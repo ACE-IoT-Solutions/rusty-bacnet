@@ -1,0 +1,97 @@
+{
+  "before_pages": {
+    "el-1": {
+      "first_sequence_number": 1,
+      "instance": 1,
+      "item_count": 1,
+      "item_data_hex": "0ea47e0c0d07b40f2006430f1e0a05201f",
+      "object_type": 25,
+      "settings": {
+        "buffer_size": 20,
+        "description": "",
+        "notification_class": 9,
+        "total_record_count": 1
+      }
+    },
+    "tl-1": {
+      "first_sequence_number": 1,
+      "instance": 1,
+      "item_count": 1,
+      "item_data_hex": "0ea47e0c0d07b40f2006430f1e0a05201f",
+      "object_type": 20,
+      "settings": {
+        "buffer_size": 20,
+        "description": "ACE legacy trend \u03a9",
+        "log_interval": 12345,
+        "notification_class": 9,
+        "total_record_count": 1
+      }
+    },
+    "tlm-1": {
+      "first_sequence_number": 1,
+      "instance": 1,
+      "item_count": 4,
+      "item_data_hex": "0ea47e0c0d07b40f2006270f1e1e1c41ac00001f1f0ea47e0c0d07b40f2006310f1e1e1c41ac00001f1f0ea47e0c0d07b40f20063b0f1e1e1c41ac00001f1f0ea47e0c0d07b40f2006430f1e0a05201f",
+      "object_type": 27,
+      "settings": {
+        "buffer_size": 20,
+        "description": "ACE legacy multiple",
+        "notification_class": 9,
+        "total_record_count": 4
+      }
+    }
+  },
+  "device_instance": 1541001,
+  "purpose": "Synthetic stopped-server backup for forward log schema migration",
+  "runtime": {
+    "distribution": "ace-rusty-bacnet",
+    "extension_and_init_match_release_wheel": true,
+    "extension_sha256": "69c6f3ba23a19814230e98e12ab380c51198cf5c63b8157a8f01348aa401eb0e",
+    "module_sha256": "f617dd28ed177cdcf702eca83ea440444a18a1dd23dbb7117e16659aef09015e",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.13.14",
+    "release_asset": "ace_rusty_bacnet-0.18.0-cp313-cp313-macosx_11_0_arm64.whl",
+    "release_asset_sha256": "bd06e9e13e9ff500310c80364093c3788c4ce4221f9abc6f052b1500a2be0aab",
+    "release_asset_url": "https://github.com/ACE-IoT-Solutions/rusty-bacnet/releases/download/v0.18.0/ace_rusty_bacnet-0.18.0-cp313-cp313-macosx_11_0_arm64.whl",
+    "tag_commit": "88254e2ac52ff43e4aa318e62449d8d4487b7475",
+    "version": "0.18.0"
+  },
+  "slots": {
+    "el-1.slot0": {
+      "generation": 2,
+      "schema": 2,
+      "sha256": "d5b3952b55285bd1c3d7cc8f79f5e20dc06de32cbc0dde2724d8878b28feabea",
+      "size": 103
+    },
+    "el-1.slot1": {
+      "generation": 1,
+      "schema": 2,
+      "sha256": "858f3d909223237dfaf412bd5f602c66cc34124f6797bee18dc759ea5e00a7c2",
+      "size": 82
+    },
+    "tl-1.slot0": {
+      "generation": 4,
+      "schema": 3,
+      "sha256": "7a360b6c55581ae1eca888bf0ec3dd3599643804221c3b069af671355b27614e",
+      "size": 139
+    },
+    "tl-1.slot1": {
+      "generation": 3,
+      "schema": 3,
+      "sha256": "9d7c0cc6b72ba26baaa28905c8c223ecfcc2c64c4133d9b3daec0477fc2a5d0b",
+      "size": 118
+    },
+    "tlm-1.slot0": {
+      "generation": 2,
+      "schema": 3,
+      "sha256": "52e08670b9e7a92f95c487291045e88a4b278360d962ff979f14e82df14ef819",
+      "size": 204
+    },
+    "tlm-1.slot1": {
+      "generation": 3,
+      "schema": 3,
+      "sha256": "53e0d4490d581459e732a072540ab807c2521bd5b5c26a78e158cc05f1c8fe01",
+      "size": 225
+    }
+  }
+}

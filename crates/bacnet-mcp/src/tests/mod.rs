@@ -23,6 +23,7 @@ mod inventory;
 mod inventory_cost;
 mod inventory_limits;
 mod known;
+mod ledger_file;
 mod legacy;
 mod limits;
 mod listen;
@@ -33,11 +34,14 @@ mod paging;
 mod plan;
 mod protocol;
 mod resources;
+mod reverts;
 mod safety;
 mod schema;
 mod site;
+mod tiers;
 mod trends;
 mod unknown_choices;
+mod writers;
 mod writes;
 
 use std::collections::VecDeque;
@@ -414,8 +418,9 @@ impl Lab {
             Arc::clone(&faults),
         );
         let config = ClientConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let frames = recording.sent();
@@ -569,7 +574,7 @@ impl Lab {
             self.serving.await.unwrap();
         }
         drop(self.mcp);
-        let Ok(mut low) = Arc::try_unwrap(self.low) else {
+        let Ok(low) = Arc::try_unwrap(self.low) else {
             panic!("the server let go of the client");
         };
         low.stop().await.unwrap();

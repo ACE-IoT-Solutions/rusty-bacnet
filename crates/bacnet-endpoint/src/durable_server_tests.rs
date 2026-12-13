@@ -1,21 +1,21 @@
 //! A session's full server (#2617) and its objects' saves: the session's
 //! stop stops the server first, whose own stop waits for the saves while
 //! the link is still up, and a session dropped with its server, stopped or
-//! not, lets the database go off the runtime as a client-only one does.
+//! not, lets the database go off the runtime.
 use super::*;
 use bacnet_server::server::BACnetServer;
 
-/// A started session of both roles on the capture link, with Device 123,
-/// `class`, and a full server it built.
+/// A started session on the capture link, with Device 123, `class`, and a
+/// full server from the standalone default builder.
 async fn started_with_server(class: NotificationClass) -> Endpoint {
-    let mut endpoint = Endpoint::new(SessionRole::Both);
     let identity = crate::DeviceIdentity::new(123, 42).unwrap();
     let db = identity.build_database().unwrap();
-    endpoint.session = endpoint
-        .session
-        .with_database(db)
-        .device(identity)
-        .with_server(BACnetServer::generic_builder());
+    let mut endpoint = Endpoint::built(false, |node| {
+        node.device(identity)
+            .database(db)
+            .server(BACnetServer::generic_builder())
+    })
+    .await;
     add_class(&mut endpoint, class);
     endpoint.start(false).await;
     assert!(endpoint.session.server().is_some());
@@ -50,7 +50,7 @@ async fn stop_stops_the_server_first_while_the_link_is_up() {
             .unwrap(),
         "the stop held the runtime's thread"
     );
-    bounded(endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.session.stop()).await.unwrap();
     assert!(endpoint.session.server().is_none());
     assert!(endpoint.session.ingress_stopped);
     // The abandoned staged write was put back before the link went.
@@ -67,7 +67,7 @@ async fn a_session_dropped_with_its_server_lets_the_database_go_off_the_runtime(
         let (class, dropped_on) = reporting_class(&storage);
         let mut endpoint = started_with_server(class).await;
         if stop_first {
-            bounded(endpoint.session.stop()).await.unwrap();
+            bounded_for(STEP, endpoint.session.stop()).await.unwrap();
         }
         let db = database(&endpoint);
         let go = stage_held_save(&db, &storage).await;

@@ -147,6 +147,78 @@ fn faster_or_another_transport_needs_authorizing_again() {
     }
 }
 
+/// #2889: an MCP server takes the peer chain limit from its BACnet/SC
+/// profile only (every `mcp` action refuses the flag, args/tests.rs). A
+/// limit other than the default is part of the transport a consent covers,
+/// so it is authorized again, and it reaches the transport settings the
+/// server dials with.
+#[test]
+fn a_peer_chain_limit_is_authorized_and_reaches_the_server() {
+    use crate::tui::profile::sc::PeerChainLimit;
+    use bacnet_transport::sc::ScPeerChainLimit;
+    let files = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let mut profile =
+        crate::tui::profile::sc_tests::sc_profile(files.path(), "wss://hub.example.com");
+    profile.sc_mut().assign_identity().unwrap();
+    profile.mcp = Some(Box::default());
+    store.save("site", &profile, true).unwrap();
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let three = ScPeerChainLimit::new(3).unwrap();
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().peer_chain_limit = PeerChainLimit(three);
+    store.save("site", &profile, false).unwrap();
+    assert!(!authorized(&store), "a new limit is authorized again");
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+    let args = store.load("site").unwrap().transport_args().unwrap();
+    assert_eq!(args.sc_peer_chain_limit, three);
+}
+
+/// #2855: the hub name check and the hub key pins come from the profile
+/// only, as the chain limit does. Turning the check off, and changing the
+/// pins, each changes the transport a consent covers, so each is
+/// authorized again before an MCP server dials with it.
+#[test]
+fn a_hub_check_change_is_authorized_again_and_reaches_the_server() {
+    use crate::tui::profile::sc::{HubKeyPins, HubNameCheck};
+    use bacnet_transport::sc::{ScHubKeyPins, ScHubNameCheck, ScKeyPin};
+    let files = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let mut profile =
+        crate::tui::profile::sc_tests::sc_profile(files.path(), "wss://hub.example.com");
+    profile.sc_mut().assign_identity().unwrap();
+    profile.mcp = Some(Box::default());
+    store.save("site", &profile, true).unwrap();
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_name_check = HubNameCheck(ScHubNameCheck::Off);
+    store.save("site", &profile, false).unwrap();
+    assert!(
+        !authorized(&store),
+        "turning the check off is authorized again"
+    );
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+
+    let pins = ScHubKeyPins::new([ScKeyPin::from_sha256([3; 32])]).unwrap();
+    let mut profile = store.load("site").unwrap();
+    profile.sc_mut().hub_key_pins = HubKeyPins(pins.clone());
+    store.save("site", &profile, false).unwrap();
+    assert!(!authorized(&store), "a new pin is authorized again");
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    assert!(authorized(&store));
+    let args = store.load("site").unwrap().transport_args().unwrap();
+    assert_eq!(args.sc_hub_name_check, ScHubNameCheck::Off);
+    assert_eq!(args.sc_hub_key_pins, pins);
+}
+
 /// A consent time without the table and transport it covered, as a hand
 /// edit might leave, authorizes nothing.
 #[test]
@@ -158,6 +230,39 @@ fn a_bare_consent_time_authorizes_nothing() {
     assert!(!authorized(&store));
     let stored = store.load("site").unwrap().mcp.unwrap();
     assert_eq!(stored.authorized_at_unix, None, "cleared on load");
+}
+
+/// `bacnet mcp` reads `[mcp.plan]` as the TUI's profile load does: a
+/// property named by a spelling a later addendum replaced is refused, and
+/// the error gives the new one (#2848).
+#[test]
+fn a_plan_naming_an_old_property_spelling_is_refused_with_the_new_one() {
+    use crate::tui::profile::mcp::{McpChoice, McpPlan};
+    let section = McpSection {
+        mcp_writes: McpChoice::Elicit,
+        plan: Some(McpPlan {
+            devices: vec!["1201".into()],
+            properties: vec!["slave-proxy-enable".into()],
+            priority_min: 8,
+            priority_max: 16,
+            max_writes: 5,
+            hours: 1,
+            reason: None,
+        }),
+        ..McpSection::default()
+    };
+    let workspace = Workspace {
+        dir: "/tmp/site".into(),
+        profile: Some("site".into()),
+        transport: "BIP",
+        local: "0.0.0.0:47808".into(),
+    };
+    let error = write_policy(&section, workspace).unwrap_err();
+    assert_eq!(
+        error,
+        "[mcp.plan] properties: unknown property: 'slave-proxy-enable'; \
+         it is now 'subordinate-proxy-enable'"
+    );
 }
 
 /// `mcp_writes`, `mcp_arm` and `[mcp.plan]` become the write policy, the
@@ -276,11 +381,6 @@ fn plans_start_no_later_than_now_and_summaries_warn() {
         ..McpSection::default()
     };
     assert!(summary("site", &unarmable).contains("refused (not-armed)"));
-    assert_eq!(
-        without_secrets("wss://user:pw@hub.example:443/sc?token=abc#x"),
-        "wss://hub.example:443/sc"
-    );
-    assert_eq!(without_secrets("wss://hub.example"), "wss://hub.example");
 }
 
 /// The defaults an absent key means agree with the server's.

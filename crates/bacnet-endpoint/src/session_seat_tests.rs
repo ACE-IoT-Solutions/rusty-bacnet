@@ -16,9 +16,11 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 use bytes::{Bytes, BytesMut};
 use std::time::Duration;
 
-use super::super::eventually::eventually;
+use bacnet_test_support::{bounded_for, wait_until_for};
 
 use crate::session::server_seat::tests::wire::{self, Wire};
+use crate::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 
 const NODE: u8 = 1;
 const PEER: u8 = 2;
@@ -38,9 +40,12 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
     let wire = Wire::new();
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let transport = wire.port_with_queue(NODE, 1_024).build();
-    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
     let lease = seat
@@ -63,7 +68,7 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
     wire.deliver(&node, wire::frame(&peer, notification, false));
     wire.deliver(&node, wire::frame(&peer, answer, false));
     wire.release(&node);
-    eventually(
+    wait_until_for(
         Duration::from_secs(5),
         "the whole burst classified",
         async || {
@@ -199,13 +204,13 @@ async fn notify_with(
             matches!(apdu, Apdu::SegmentAck(ack)
                 if ack.invoke_id == invoke_id && usize::from(ack.sequence_number) == seq)
         };
-        eventually(WAIT, "the segment acknowledged", async || {
+        wait_until_for(WAIT, "the segment acknowledged", async || {
             has_sent(log, ack)
         })
         .await;
         acknowledged = seq;
     }
-    eventually(WAIT, "the server's Simple-ACK", async || {
+    wait_until_for(WAIT, "the server's Simple-ACK", async || {
         has_sent(
             log,
             |apdu| matches!(apdu, Apdu::SimpleAck(ack) if ack.invoke_id == invoke_id),
@@ -222,10 +227,12 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
 
@@ -235,7 +242,7 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     for _ in 0..192 {
         wire.deliver(&node, wire::frame(&peer, notification.clone(), false));
     }
-    eventually(WAIT, "the seat filled", async || {
+    wait_until_for(WAIT, "the seat filled", async || {
         session.client_seat_counters().apdus == 192
     })
     .await;
@@ -252,10 +259,7 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     // With room again the next one reaches the seat whole, once, and none
     // of its segments does.
     notify(&wire, &log, 10).await;
-    let copy = tokio::time::timeout(WAIT, seat.apdus.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let copy = bounded_for(WAIT, seat.apdus.recv()).await.unwrap();
     let Ok(Apdu::ConfirmedRequest(whole)) = decode_apdu(copy.apdu.clone()) else {
         panic!("not a request: {:?}", copy.apdu);
     };
@@ -280,10 +284,12 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     let wire = Wire::new();
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
     // About as long as a request in segments gets: 255 segments of 1476
@@ -302,10 +308,7 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     assert_eq!(taken.len(), fits);
     drop(taken);
     notify_with(&wire, &log, 40, &large, 1476, 127).await;
-    let copy = tokio::time::timeout(WAIT, seat.apdus.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let copy = bounded_for(WAIT, seat.apdus.recv()).await.unwrap();
     let Ok(Apdu::ConfirmedRequest(whole)) = decode_apdu(copy.apdu.clone()) else {
         panic!("not a request");
     };

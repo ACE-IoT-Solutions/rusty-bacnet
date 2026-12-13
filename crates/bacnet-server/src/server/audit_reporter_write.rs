@@ -45,7 +45,7 @@ impl WriteSelection {
 
 impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
     fn before(&mut self, db: &ObjectDatabase, write: WriteTarget<'_>) {
-        self.pending = None;
+        self.pending.clear();
         let Some((selected_reporter, reporter_attempt)) = self.select_write(db, write.oid) else {
             return;
         };
@@ -123,7 +123,7 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
             .read_object_property(object, write.property, read_index)
             .ok()
             .and_then(|value| small_value(&value));
-        self.pending = Some(Box::new(PendingWrite {
+        self.pending.set(PendingWrite {
             delay: (!reporter_attempt)
                 .then_some(reporter.maximum_send_delay)
                 .flatten(),
@@ -155,7 +155,7 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
                 current_value,
                 result: None,
             },
-        }));
+        });
     }
 
     fn commit_policy(
@@ -164,6 +164,12 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
         write: WriteTarget<'_>,
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
+        // A change to a BACnet/SC port is made here, or refused (#2852).
+        if let Some(sc_port) = self.pending.sc_port()
+            && let Some(result) = sc_port.commit(db, write, value)
+        {
+            return Some(result);
+        }
         self.commit_mandatory_policy(db, write, value)
     }
 
@@ -180,9 +186,37 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
                 | Error::Remote(RemoteError::Reject { .. })
                 | Error::Remote(RemoteError::Abort { .. })
         ) {
-            self.pending = None;
+            self.pending.clear();
             return;
         }
         self.complete(db, Some(bacnet_device_core::reply::error_fields(error)));
+    }
+}
+
+/// An AtomicWriteFile passes the audit under the guard: a write to a
+/// certificate File of a BACnet/SC port is made here, with the request's
+/// decision, or refused (#2852), and every outcome is recorded.
+impl<T: TransportPort + 'static> crate::handlers::AtomicWriteObserver for WriteAudit<'_, T> {
+    fn writes(&self, db: &ObjectDatabase, file: &ObjectIdentifier) -> bool {
+        self.pending.sc_port().is_some() && db.sc_certificate_file_internal(file).is_some()
+    }
+
+    fn commit_stream(
+        &mut self,
+        db: &mut ObjectDatabase,
+        file: ObjectIdentifier,
+        start: bacnet_objects::file::FileWriteStart,
+        data: &[u8],
+    ) -> Option<Result<u64, Error>> {
+        self.pending.sc_port()?.commit_file(db, file, start, data)
+    }
+
+    fn completed(
+        &mut self,
+        db: &mut ObjectDatabase,
+        target: ObjectIdentifier,
+        result: &Result<(), Error>,
+    ) {
+        self.file_completed(db, target, result);
     }
 }

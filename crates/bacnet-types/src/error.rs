@@ -30,6 +30,7 @@ use crate::data_link::DataLink;
 #[cfg(feature = "alloc")]
 use crate::enums::PropertyIdentifier;
 use crate::enums::{AbortReason, ConfirmedServiceChoice, ErrorClass, ErrorCode, RejectReason};
+use crate::protocol_revision::RevisionError;
 
 mod decode;
 mod encode;
@@ -141,43 +142,32 @@ impl fmt::Display for CutOff {
 }
 
 /// [`Error::AmbiguousDevice`]'s addresses, in the CLI's target grammar where
-/// it has a form for one: a routed station as `2:0x05`; on the local
-/// network, by the MAC's length, which names its link among this stack's
-/// transports: `mstp:5` (MS/TP), `bip6:0x0004D2` (a B/IPv6 VMAC), and
-/// six octets as `10.0.0.1:47808`, the same six octets for an SC VMAC or an
-/// Ethernet MAC too. Those read back as the same station. A local MAC of any
-/// other length, which none of this stack's transports uses, is written as
-/// `0x` and hex, which the grammar refuses.
+/// it has a form for one: a routed station as `2:0x05`
+/// ([`StationText`](crate::mac_text::StationText)); on the local network,
+/// as the form the MAC's length names among this stack's transports
+/// ([`MacText::guessed`](crate::mac_text::MacText::guessed)), since the
+/// error doesn't carry the link: `mstp:5` (MS/TP), `bip6:0x0004D2` (a
+/// B/IPv6 VMAC), and six octets as `10.0.0.1:47808`, the same six octets
+/// for an SC VMAC or an Ethernet MAC too. Those read back as the same
+/// station. A local MAC of any other length, which none of this stack's
+/// transports uses, is written as `0x` and hex, which the grammar refuses;
+/// an empty one, which names no station, as a bare `0x`.
 #[cfg(feature = "std")]
 struct Candidates<'a>(&'a [BACnetAddress]);
 
 #[cfg(feature = "std")]
 impl fmt::Display for Candidates<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hex = |f: &mut fmt::Formatter<'_>, mac: &[u8]| {
-            f.write_str("0x")?;
-            mac.iter().try_for_each(|octet| write!(f, "{octet:02X}"))
-        };
+        use crate::mac_text::{MacText, StationText};
         for (i, address) in self.0.iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
             }
             let mac = address.mac_address.as_slice();
             match (address.network_number, mac) {
-                (0, [station]) => write!(f, "mstp:{station}")?,
-                (0, [_, _, _]) => {
-                    f.write_str("bip6:")?;
-                    hex(f, mac)?;
-                }
-                (0, [a, b, c, d, hi, lo]) => {
-                    let ip = std::net::Ipv4Addr::new(*a, *b, *c, *d);
-                    write!(f, "{ip}:{}", u16::from_be_bytes([*hi, *lo]))?;
-                }
-                (0, _) => hex(f, mac)?,
-                (network, _) => {
-                    write!(f, "{network}:")?;
-                    hex(f, mac)?;
-                }
+                (0, []) => f.write_str("0x")?,
+                (0, mac) => write!(f, "{}", MacText::guessed(mac))?,
+                (network, mac) => write!(f, "{}", StationText::new(network, mac))?,
             }
         }
         Ok(())
@@ -295,8 +285,8 @@ pub enum Error {
     /// [`Error::RoutedPathTooLong`]. Whether the device can have received
     /// the request is [`NetworkReject::single_frame`]. Only with `std`,
     /// which the client needs; the reject is boxed so the rare refusal
-    /// widens no `Result<_, Error>` (on a 32-bit target the error stays 48
-    /// octets).
+    /// widens no `Result<_, Error>` (64 octets on a 64-bit host, 56 on
+    /// wasm32).
     #[cfg(feature = "std")]
     #[error("{0}")]
     NetworkRejected(Box<NetworkReject>),
@@ -397,6 +387,13 @@ pub enum Error {
     /// resource one holder takes at a time is held by another.
     #[error("{0}")]
     LimitReached(Refusal),
+
+    /// A claimed Protocol_Revision that was refused, or an object, a
+    /// property or a port refused because the device's claim is older than
+    /// it needs (#2846). The [`RevisionError`] names the revisions, the one
+    /// to claim included.
+    #[error("{0}")]
+    Revision(RevisionError),
 
     /// Persisted state that couldn't be loaded or saved (#1833): stored
     /// octets that are damaged or cut short, a sound snapshot saved for
@@ -550,6 +547,12 @@ pub enum Error {
         /// write is not to be sent again blindly.
         sent: bool,
     },
+}
+
+impl From<RevisionError> for Error {
+    fn from(error: RevisionError) -> Self {
+        Self::Revision(error)
+    }
 }
 
 impl From<RemoteError> for Error {

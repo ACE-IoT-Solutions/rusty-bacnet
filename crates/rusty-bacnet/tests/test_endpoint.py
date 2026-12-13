@@ -426,6 +426,7 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "client_seat_control_full_drops",
                     "server_seat_apdus",
                     "server_seat_full_drops",
+                    "server_seat_unclaimed_cov_notifications",
                 },
             )
             self.assertTrue(status["is_running"])
@@ -492,7 +493,9 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(b_reads_a.value, 21.5)
 
     async def test_single_bind_conflict_proves_one_socket(self):
-        first = BipEndpoint(**bip_kwargs(port=0, device_instance=2001))
+        # A cancelled request's invoke ID is held for one APDU timeout
+        # (#3037): a short one lets the probe's come back within the wait.
+        first = BipEndpoint(**bip_kwargs(port=0, device_instance=2001, apdu_timeout_ms=500))
         second = None
         try:
             await asyncio.wait_for(first.start(), 10)

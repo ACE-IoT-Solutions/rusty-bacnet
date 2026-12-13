@@ -222,9 +222,13 @@ impl PyFrame {
     }
 }
 
-/// A MAC in lowercase colon hex, as SC addresses are written.
+/// A MAC in lowercase colon hex, as SC addresses are written: the
+/// Python API's form for a MAC of any length on a link with no form of its
+/// own.
 pub(crate) fn hex_address(mac: &[u8]) -> String {
-    bacnet_ops::octets::hex_sep(mac, ":")
+    bacnet_types::hex::Hex::lower(mac)
+        .separated(':')
+        .to_string()
 }
 
 /// `link` as the `transport=` argument of `BACnetClient`, `BACnetServer`

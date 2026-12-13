@@ -1,4 +1,5 @@
 //! Deterministic single-writer SC boundary; this is not TLS/backpressure proof.
+use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::{
     sc::{LoopbackWebSocket, ScTransport, WebSocketPort},
     sc_frame::{BROADCAST_VMAC, ScFunction, ScMessage, decode_sc_message, encode_sc_message},
@@ -12,19 +13,6 @@ use std::sync::{
 use tokio::sync::{Mutex, Semaphore};
 
 pub const PEER: [u8; 6] = [0x30; 6];
-pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(std::time::Duration::from_secs(3), f)
-        .await
-        .expect("gated SC owner made no progress")
-}
-pub async fn count(value: &AtomicUsize, expected: usize) {
-    bounded(async {
-        while value.load(Ordering::SeqCst) != expected {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
 pub struct Observed {
     pub hold_number: AtomicBool,
     pub numbers_started: AtomicUsize,
@@ -53,9 +41,9 @@ impl Drop for GateSocket {
     }
 }
 impl WebSocketPort for GateSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let _writer = self.writer.lock().await;
-        let frame = decode_sc_message(data).unwrap();
+        let frame = decode_sc_message(&data).unwrap();
         if frame.function == ScFunction::EncapsulatedNpdu
             && frame.payload.starts_with(&[1, 0x80, 0x13])
         {
@@ -90,7 +78,7 @@ impl WebSocketPort for GateSocket {
         }
         self.inner.send(data).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.inner.recv().await
     }
 }
@@ -118,7 +106,7 @@ impl Peer {
     async fn frame(&self, frame: ScMessage) {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
-        bounded(self.0.send(&wire)).await.unwrap();
+        bounded(self.0.send(wire.freeze())).await.unwrap();
     }
     pub async fn send(&self, group: bool, npdu: &[u8]) {
         self.frame(ScMessage {
@@ -132,9 +120,25 @@ impl Peer {
         })
         .await;
     }
+    /// Teach the node its number the way a router does, then ask it for
+    /// the number (#2839). The announcement nobody asked for only has the
+    /// node ask; the second one is the answer in the window that question
+    /// opened; the router query comes when the window has closed, and no
+    /// router answers it. The question to the node alone waits behind the
+    /// check in the node's queue, so it finds the number taken.
     pub async fn learn_and_query(&self) {
         self.send(true, &[1, 0x80, 0x13, 0, 17, 1]).await;
+        self.expect(&[1, 0x80, 0x12]).await;
+        self.send(true, &[1, 0x80, 0x13, 0, 17, 1]).await;
+        self.expect(&[1, 0x80, 0x00, 0, 17]).await;
         self.send(false, &[1, 0x80, 0x12]).await;
+    }
+    /// Take the next NPDU the node sent, which is `npdu` by broadcast.
+    async fn expect(&self, npdu: &[u8]) {
+        let wire = bounded(self.0.recv()).await.unwrap();
+        let frame = decode_sc_message(&wire).unwrap();
+        assert_eq!(frame.destination_vmac, Some(BROADCAST_VMAC));
+        assert_eq!(frame.payload.as_ref(), npdu);
     }
     pub async fn number(&self) {
         let wire = bounded(self.0.recv()).await.unwrap();
@@ -143,7 +147,19 @@ impl Peer {
         assert_eq!(frame.payload.as_ref(), &[1, 0x80, 0x13, 0, 17, 0]);
     }
 }
+/// How long the node these wall-clock tests start listens for the answers
+/// to its What-Is-Network-Number, and for its router check (#2839).
+const NUMBER_WAITS: bacnet_network::network_number::NumberWaits =
+    bacnet_network::network_number::NumberWaits::for_tests(
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(100),
+        bacnet_network::network_number::CUE_HOLD_MIN,
+        bacnet_network::network_number::CUE_HOLD_MAX,
+    );
+/// The link for a node started on this thread next: the node takes its
+/// short Number waits as it starts.
 pub fn fixture() -> (ScTransport<GateSocket>, Peer, Arc<Observed>) {
+    bacnet_network::network_number::waits_for_tests(Some(NUMBER_WAITS));
     let (inner, peer) = LoopbackWebSocket::pair();
     let observed = Arc::new(Observed {
         hold_number: true.into(),
@@ -223,22 +239,18 @@ pub fn write_npdu() -> Vec<u8> {
     .unwrap();
     npdu.to_vec()
 }
+/// Wait until the node has handled the peer's [`write_npdu`]: no timer in
+/// the fixture writes the Description, so only the peer's request can.
 pub async fn handled(db: &tokio::sync::RwLock<bacnet_objects::database::ObjectDatabase>) {
     use bacnet_types::{enums::PropertyIdentifier, primitives::PropertyValue};
-    bounded(async {
-        loop {
-            let value = db
-                .read()
-                .await
-                .get(&target())
-                .unwrap()
-                .read_property(PropertyIdentifier::DESCRIPTION, None)
-                .unwrap();
-            if value == PropertyValue::CharacterString("handled while held".into()) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    spin_until("the node to handle the peer's write", async || {
+        db.read()
+            .await
+            .get(&target())
+            .unwrap()
+            .read_property(PropertyIdentifier::DESCRIPTION, None)
+            .unwrap()
+            == PropertyValue::CharacterString("handled while held".into())
     })
     .await;
 }

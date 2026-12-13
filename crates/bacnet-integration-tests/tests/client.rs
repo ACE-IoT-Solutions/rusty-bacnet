@@ -1,21 +1,28 @@
 //! End-to-end integration tests for the BACnet client that require a real server.
 
-use bacnet_client::client::{BACnetClient, COVEvent, COVNotificationDelivery};
+use bacnet_client::client::{BACnetClient, CovEvent, CovNotificationDelivery};
 use bacnet_encoding::primitives::encode_app_real;
 use bacnet_objects::analog::AnalogOutputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::cov_multiple::{
-    COVNotificationValue, COVReference, COVSubscriptionSpecification,
+    CovNotificationValue, CovReference, CovSubscriptionSpecification,
     SubscribeCOVPropertyMultipleRequest,
 };
+use bacnet_test_support::{bounded, bounded_for};
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 use std::net::Ipv4Addr;
 use tokio::time::{Duration, timeout};
+
+/// How long a COV-multiple notification may take (#2917). It may wait out
+/// the subscription's 1 s Max_Notification_Delay first, and a confirmed one
+/// is sent again 3 s after its first send: a bound past that would pass on
+/// the resend of a notification the client lost.
+const UNDER_THE_NOTIFICATION_RETRY: Duration = Duration::from_millis(2_500);
 
 #[tokio::test]
 async fn cov_subscribe_and_notification() {
@@ -45,7 +52,7 @@ async fn cov_subscribe_and_notification() {
     let server_mac = server.local_mac().to_vec();
 
     // Start a client
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)
@@ -67,9 +74,8 @@ async fn cov_subscribe_and_notification() {
         .await
         .unwrap();
 
-    let initial_notification = timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -103,9 +109,8 @@ async fn cov_subscribe_and_notification() {
         .unwrap();
 
     // Receive the COV notification
-    let received = timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -160,21 +165,20 @@ async fn ao_server() -> (BACnetServer<bacnet_transport::bip::BipTransport>, Vec<
 /// AO:1's Present_Value as the next COV notification, a COV-multiple one
 /// from device 1234 for `process`, reports it.
 async fn next_multiple(
-    rx: &mut tokio::sync::broadcast::Receiver<COVEvent>,
+    rx: &mut tokio::sync::broadcast::Receiver<CovEvent>,
     process: u32,
     confirmed: bool,
-) -> COVNotificationValue {
-    let event = timeout(Duration::from_secs(3), rx.recv())
+) -> CovNotificationValue {
+    let event = bounded_for(UNDER_THE_NOTIFICATION_RETRY, rx.recv())
         .await
-        .expect("timed out waiting for a COV-multiple notification")
         .expect("COV channel closed");
-    let COVEvent::Multiple(received) = event else {
+    let CovEvent::Multiple(received) = event else {
         panic!("expected a COV-multiple notification: {event:?}");
     };
     let expected = if confirmed {
-        COVNotificationDelivery::Confirmed
+        CovNotificationDelivery::Confirmed
     } else {
-        COVNotificationDelivery::Unconfirmed
+        CovNotificationDelivery::Unconfirmed
     };
     assert_eq!(received.delivery, expected);
     let notification = received.notification;
@@ -207,12 +211,12 @@ async fn next_multiple(
 
 /// A SubscribeCOVPropertyMultiple to AO:1's Present_Value: confirmed and
 /// timestamped, then unconfirmed and not (#2654). Each subscription's
-/// notifications reach `cov_notifications()` as `COVEvent::Multiple`, and
+/// notifications reach `cov_notifications()` as `CovEvent::Multiple`, and
 /// none comes once it is cancelled.
 #[tokio::test]
 async fn cov_property_multiple_notifies_and_cancels() {
     let (mut server, server_mac) = ao_server().await;
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)
@@ -234,9 +238,9 @@ async fn cov_property_multiple_notifies_and_cancels() {
             issue_confirmed_notifications: confirmed,
             lifetime: Some(300),
             max_notification_delay: Some(1),
-            list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+            list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
                 monitored_object_identifier: ao1,
-                list_of_cov_references: vec![COVReference {
+                list_of_cov_references: vec![CovReference {
                     monitored_property: PropertyReference {
                         property_identifier: PropertyIdentifier::PRESENT_VALUE,
                         property_array_index: None,

@@ -42,13 +42,15 @@ const DEVICE_INSTANCE: u32 = 2175;
 const CATALOGUE_TYPES: usize = 64;
 /// Values an RPM ALL reads over the catalogue: every row but Property_List.
 /// A row added or dropped changes it: the Device segmenting by default
-/// added two (#2617).
+/// added two (#2617), the Schedule's Event_State went (#2961), and its
+/// Write_Every_Scheduled_Action came with the claim of 24 (#2853).
 const VALUES_READ: usize = 1144;
 /// Rows a write over the wire is refused for access: the rows without a
 /// write route and the Out_Of_Service rows, the arrays that read empty
 /// included (#2305). The Device segmenting by default added its
-/// APDU_Segment_Timeout and Max_Segments_Accepted (#2617).
-const REFUSED_ROWS: usize = 692;
+/// APDU_Segment_Timeout and Max_Segments_Accepted (#2617); the Schedule's
+/// read-only Event_State went (#2961).
+const REFUSED_ROWS: usize = 691;
 /// Types the built-in table creates. A table entry changes it.
 const CREATED_TYPES: usize = 27;
 /// Types DeleteObject removes: all but Device and Network Port.
@@ -95,12 +97,15 @@ enum Reply {
 
 /// The catalogue, its Device replaced by the server's own.
 fn catalogue_database() -> ObjectDatabase {
-    let mut db = ObjectDatabase::new();
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
             identity: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0)
                 .unwrap()
-                .with_name("Catalogue device"),
+                .with_name("Catalogue device")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -117,7 +122,9 @@ fn catalogue_database() -> ObjectDatabase {
 impl Wire {
     async fn start() -> Self {
         let config = ServerConfig {
-            device: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0).unwrap(),
+            device: bacnet_objects::DeviceIdentity::new(DEVICE_INSTANCE, 0)
+                .unwrap()
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..ServerConfig::default()
         };
         let (tx, rx) = mpsc::channel(16);
@@ -370,8 +377,8 @@ async fn rows_without_a_write_route_refuse_writes_over_the_wire() {
             let value = results
                 .iter()
                 .find(|result| result.property_identifier == property)
-                .and_then(|result| result.property_value.clone())
-                .unwrap_or_else(|| vec![0x00]);
+                .and_then(|result| result.property_value.as_deref())
+                .map_or_else(|| vec![0x00], <[u8]>::to_vec);
             match wire.write(*oid, property, value).await {
                 Reply::Error(ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED) => refused += 1,
                 other => failures.push(format!("{oid:?} {property:?}: {other:?}")),

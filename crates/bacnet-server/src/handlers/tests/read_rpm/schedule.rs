@@ -164,16 +164,16 @@ fn rpm_schedule_indexed_reads_and_reference_wire_bytes() {
                 None,
                 Ok(&[
                     0x91, 28, 0x91, 85, 0x91, 174, 0x91, 123, 0x91, 38, 0x91, 32, 0x91, 54, 0x91,
-                    111, 0x91, 36, 0x91, 103, 0x91, 81, 0x91, 88,
+                    111, 0x91, 103, 0x91, 81, 0x91, 88,
                 ]),
             ),
-            (P::PROPERTY_LIST, Some(0), Ok(&[0x21, 12])),
+            (P::PROPERTY_LIST, Some(0), Ok(&[0x21, 11])),
             (P::PROPERTY_LIST, Some(1), Ok(&[0x91, 28])),
-            (P::PROPERTY_LIST, Some(11), Ok(&[0x91, 81])),
-            (P::PROPERTY_LIST, Some(12), Ok(&[0x91, 88])),
+            (P::PROPERTY_LIST, Some(10), Ok(&[0x91, 81])),
+            (P::PROPERTY_LIST, Some(11), Ok(&[0x91, 88])),
             (
                 P::PROPERTY_LIST,
-                Some(13),
+                Some(12),
                 Err(ErrorCode::INVALID_ARRAY_INDEX),
             ),
             (
@@ -181,6 +181,8 @@ fn rpm_schedule_indexed_reads_and_reference_wire_bytes() {
                 None,
                 Err(ErrorCode::UNKNOWN_PROPERTY),
             ),
+            // No intrinsic reporting, so no Event_State (#2961).
+            (P::EVENT_STATE, None, Err(ErrorCode::UNKNOWN_PROPERTY)),
         ];
         let mut request = BytesMut::new();
         ReadPropertyMultipleRequest {
@@ -199,7 +201,8 @@ fn rpm_schedule_indexed_reads_and_reference_wire_bytes() {
         .unwrap();
         let mut unlimited = BytesMut::new();
         handle_read_property_multiple(&db, &request, &mut unlimited).unwrap();
-        let ack = ReadPropertyMultipleACK::decode(&unlimited).unwrap();
+        let ack =
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&unlimited)).unwrap();
         assert_eq!(ack.list_of_read_access_results.len(), 1);
         let access = &ack.list_of_read_access_results[0];
         assert_eq!(access.object_identifier, oid);

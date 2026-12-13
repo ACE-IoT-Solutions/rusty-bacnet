@@ -4,8 +4,9 @@
 use super::*;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_services::cov::COVNotificationRequest;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
+use bacnet_test_support::spin_until;
 
 /// Device 5: below the identity's 813, added once the server runs (startup
 /// refuses a database whose lowest Device isn't the identity's).
@@ -32,7 +33,7 @@ fn notifications(wire: &Wire) -> Vec<(u32, ObjectIdentifier)> {
             };
             match request.service_choice {
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION => {
-                    let cov = COVNotificationRequest::decode(&request.service_request).unwrap();
+                    let cov = CovNotificationRequest::decode(&request.service_request).unwrap();
                     (
                         cov.subscriber_process_identifier,
                         cov.initiating_device_identifier,
@@ -40,7 +41,7 @@ fn notifications(wire: &Wire) -> Vec<(u32, ObjectIdentifier)> {
                 }
                 UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION_MULTIPLE => {
                     let cov =
-                        COVNotificationMultipleRequest::decode(&request.service_request).unwrap();
+                        CovNotificationMultipleRequest::decode(&request.service_request).unwrap();
                     (
                         cov.subscriber_process_identifier,
                         cov.initiating_device_identifier,
@@ -53,13 +54,10 @@ fn notifications(wire: &Wire) -> Vec<(u32, ObjectIdentifier)> {
 }
 
 async fn wait_for(wire: &Wire, count: usize) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while wire.sent.len() < count {
-            tokio::task::yield_now().await;
-        }
+    spin_until(format!("{count} COV notifications sent"), async || {
+        wire.sent.len() >= count
     })
-    .await
-    .expect("every COV notification sent");
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

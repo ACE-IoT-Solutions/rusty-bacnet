@@ -2,7 +2,7 @@
 //! open, and the reply paths a frame keeps when it expects a reply.
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ async fn open_read(
             .await
             .map(|_| ())
     });
-    eventually(WAIT, "the read on the link", async || {
+    wait_until_for(WAIT, "the read on the link", async || {
         apdus(&lab.node_sent).len() > sent
     })
     .await;
@@ -38,7 +38,7 @@ async fn open_read(
 
 /// No task of the test's runtime is left but the test's own.
 async fn assert_no_task_left() {
-    eventually(WAIT, "every spawned task ended", async || {
+    wait_until_for(WAIT, "every spawned task ended", async || {
         tokio::runtime::Handle::current()
             .metrics()
             .num_alive_tasks()
@@ -63,7 +63,7 @@ fn stopped<T: std::fmt::Debug>(result: Result<T, bacnet_types::error::Error>) ->
 #[tokio::test(start_paused = true)]
 async fn the_session_stopping_first_fails_open_requests_and_stops_the_link_under_a_live_client() {
     for _ in 0..20 {
-        let mut lab = lab(SessionRole::Both).await;
+        let mut lab = lab(Kind::Device).await;
         let client = Arc::new(lab.session.client().unwrap());
         let read = open_read(&lab, &client).await;
 
@@ -115,7 +115,7 @@ async fn the_session_stopping_first_fails_open_requests_and_stops_the_link_under
 
         // The client's own stop succeeds and stops nothing more, and its
         // drop is harmless.
-        let mut client = Arc::try_unwrap(client).ok().expect("the only handle");
+        let client = Arc::try_unwrap(client).ok().expect("the only handle");
         client.stop().await.unwrap();
         drop(client);
         assert_eq!(lab.node_link.stops(), 1);
@@ -130,7 +130,7 @@ async fn the_session_stopping_first_fails_open_requests_and_stops_the_link_under
 #[tokio::test(start_paused = true)]
 async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
     for _ in 0..20 {
-        let lab = lab(SessionRole::Both).await;
+        let lab = lab(Kind::Device).await;
         let client = Arc::new(lab.session.client().unwrap());
         let read = open_read(&lab, &client).await;
         // While one full client lives, the session makes no second.
@@ -140,7 +140,7 @@ async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
         // the client can be stopped: its lease goes back to the node's pool.
         read.abort();
         assert!(read.await.unwrap_err().is_cancelled());
-        let mut client = Arc::try_unwrap(client).ok().expect("the only handle");
+        let client = Arc::try_unwrap(client).ok().expect("the only handle");
         client.stop().await.unwrap();
         assert_eq!(lab.node_link.stops(), 0);
         drop(client);
@@ -150,7 +150,7 @@ async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
         let at_once = lab.session.client().expect("the seat is free");
         drop(at_once);
         lab.wire.release(&Wire::mac(NODE));
-        eventually(WAIT, "the stopped client's lease released", async || {
+        wait_until_for(WAIT, "the stopped client's lease released", async || {
             lab.session.active_leases() == 0
         })
         .await;
@@ -187,7 +187,7 @@ async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
 
 #[tokio::test(start_paused = true)]
 async fn a_client_dropped_without_a_stop_frees_the_seat_at_once() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let peer = Wire::mac(PEER);
     let mut client = lab.session.client().unwrap();
     for _ in 0..20 {
@@ -217,7 +217,7 @@ async fn a_client_dropped_without_a_stop_frees_the_seat_at_once() {
 /// unknown. Once its seat has closed it asks nothing.
 #[tokio::test(start_paused = true)]
 async fn a_client_whose_seat_closed_does_not_ask_for_the_network_number() {
-    let mut lab = lab_with(SessionRole::Both, true).await;
+    let mut lab = lab_with(Kind::Device, true).await;
     let client = lab.session.client().unwrap();
     assert_eq!(client.network_number(), None);
     let routed = || bacnet_client::discovery::RoutedDeviceConfig {
@@ -241,7 +241,7 @@ async fn a_client_whose_seat_closed_does_not_ask_for_the_network_number() {
 
     // The same call on a running session's client does ask, once: the
     // check above is not passing for want of a question.
-    let mut lab = lab_with(SessionRole::Both, true).await;
+    let mut lab = lab_with(Kind::Device, true).await;
     let client = lab.session.client().unwrap();
     client.add_routed_device(routed()).await.unwrap();
     assert_eq!(
@@ -258,7 +258,7 @@ async fn a_client_whose_seat_closed_does_not_ask_for_the_network_number() {
 /// dropped session's link up.
 #[tokio::test(start_paused = true)]
 async fn dropping_the_session_ends_the_client_and_aborts_the_link_it_still_holds() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let client = Arc::new(lab.session.client().unwrap());
     let read = open_read(&lab, &client).await;
     let Lab {
@@ -296,11 +296,12 @@ async fn dropping_the_session_ends_the_client_and_aborts_the_link_it_still_holds
 #[tokio::test(start_paused = true)]
 async fn a_full_client_needs_a_running_session() {
     let wire = Wire::new();
-    let config = SessionConfig::default();
-    let mut session =
-        EndpointSession::new(wire.port(NODE).build(), SessionRole::Both, config.clone())
-            .unwrap()
-            .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     assert!(session.client().is_err(), "before start");
     session.start().await.unwrap();
     let client = session.client().unwrap();
@@ -309,10 +310,20 @@ async fn a_full_client_needs_a_running_session() {
     assert!(session.client().is_err(), "after stop");
 
     // A session with a source Audit Reporter has one too once it runs; its
-    // reads and writes are audited (#2617).
-    let audited = EndpointSession::new(wire.port(OTHER).build(), SessionRole::ClientOnly, config)
-        .unwrap()
-        .with_source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1));
+    // reads and writes are audited (#2617). (Before #2617 PR 5b a
+    // client-only session; a Reporter now needs a Device, its database and
+    // a server that decides mutations, as here.)
+    let (identity, mut database) = node_database();
+    let reporter = bacnet_objects::audit::AuditReporterObject::new(1, "Reporter").unwrap();
+    database.add(Box::new(reporter)).unwrap();
+    let audited = Node::builder(Prebuilt::new(wire.port(OTHER).build()))
+        .device(identity)
+        .database(database)
+        .server(read_only_server())
+        .source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1))
+        .build()
+        .await
+        .unwrap();
     let error = audited.client().err().expect("not running");
     assert!(error.to_string().contains("not running"));
 }
@@ -322,7 +333,7 @@ async fn a_full_client_needs_a_running_session() {
 /// is aborted.
 #[tokio::test(start_paused = true)]
 async fn the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn() {
-    let mut lab = lab(SessionRole::Both).await;
+    let mut lab = lab(Kind::Device).await;
     let client = lab.session.client().unwrap();
     let peer = Wire::mac(PEER);
     let mut notifications = client.cov_notifications();
@@ -341,9 +352,8 @@ async fn the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn() {
     lab.node_link.wait_blocked().await;
 
     let asked = Instant::now();
-    tokio::time::timeout(WAIT, lab.session.stop())
+    bounded_for(WAIT, lab.session.stop())
         .await
-        .expect("the stop doesn't wait on the stuck task")
         .expect("one stop, with the client still alive (#2617)");
     assert_eq!(asked.elapsed(), Duration::ZERO);
     assert_eq!(lab.node_link.stops(), 1);
@@ -368,7 +378,7 @@ fn expecting_reply(
 
 #[tokio::test(start_paused = true)]
 async fn a_frame_expecting_a_reply_is_answered_on_its_own_path_by_the_role_it_is_for() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let client = lab.session.client().unwrap();
     let mut notifications = client.cov_notifications();
     let node = Wire::mac(NODE);
@@ -382,7 +392,7 @@ async fn a_frame_expecting_a_reply_is_answered_on_its_own_path_by_the_role_it_is
     // A confirmed COV notification is the client's: its acknowledgment goes
     // back as the frame's own reply, and nothing is sent beside it.
     let mut parameters = BytesMut::new();
-    COVNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: 4,
         initiating_device_identifier: oid(ObjectType::DEVICE, 3003),
         monitored_object_identifier: ai1(),

@@ -74,8 +74,12 @@ impl BACnetServer {
         let identity = bacnet_objects::DeviceIdentity::new(self.device_instance, 555)
             .map_err(to_py_err)?
             .with_name(self.device_name.clone())
+            .with_protocol_revision(self.protocol_revision)
             .with_segmentation(self.segmentation_supported)
-            .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms);
+            .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms)
+            // The UUID the SC link connects with, all zero on other links
+            // (#2852).
+            .with_device_uuid(self.sc_device_uuid);
         identity.validate().map_err(to_py_err)?;
         // Load the Device's file once before anything is drained, so one
         // that can't be loaded raises and leaves the registrations for the
@@ -116,6 +120,7 @@ impl BACnetServer {
                     self.sc_ca_cert.as_deref(),
                     self.sc_client_cert.as_deref(),
                     self.sc_client_key.as_deref(),
+                    &self.sc_tls,
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?,
             )
@@ -155,6 +160,7 @@ impl BACnetServer {
         let dcc_source_restriction = self.dcc_source_restriction.clone();
         let dcc_disable_rate_limit = self.dcc_disable_rate_limit;
         let reinit_password = self.reinit_password.clone();
+        let password_throttle = self.password_throttle;
         let reinitialize = self.reinitialize.clone();
         if let Some(reinitialize) = &reinitialize {
             reinitialize.bind_event_loop(py)?;
@@ -172,6 +178,7 @@ impl BACnetServer {
         let time_sync_policy = self.time_sync_policy.clone();
         let clock_zone = self.clock_zone;
         let clock_zone_writable = self.clock_zone_writable;
+        let audit_recipient_policy = self.audit_recipient_policy;
 
         // Taken under the pending lock, with the forwarders they belong to.
         // The last fallible step: nothing is taken until it has passed.
@@ -267,6 +274,7 @@ impl BACnetServer {
             // Validate the generated Device before SC I/O.
             let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
             let device_oid = identity.device_oid();
+            let claimed = identity.protocol_revision();
             let config = DeviceConfig {
                 identity,
                 ..DeviceConfig::default()
@@ -282,6 +290,7 @@ impl BACnetServer {
                 device
                     .provision_audit_recipient(recipient.clone())
                     .map_err(to_py_err)?;
+                device.set_audit_policy(audit_recipient_policy);
             }
 
             let transport = match (prepared_transport, router) {
@@ -332,7 +341,7 @@ impl BACnetServer {
             // keeps them all; a refusal from the Rust server's start hands
             // the database back, and the registrations go back with it.
             let db = claim
-                .fill_database(Box::new(device))
+                .fill_database(Box::new(device), claimed)
                 .map_err(refused_object)?;
 
             let mut builder = builder
@@ -367,7 +376,8 @@ impl BACnetServer {
             builder = builder
                 .dcc_policy(dcc_policy)
                 .dcc_source_restriction(dcc_source_restriction)
-                .dcc_disable_rate_limit(dcc_disable_rate_limit);
+                .dcc_disable_rate_limit(dcc_disable_rate_limit)
+                .password_throttle(password_throttle);
             if let Some(pw) = reinit_password {
                 builder = builder.reinit_password(pw);
             }
@@ -405,7 +415,9 @@ impl BACnetServer {
     /// notifications returns within the COV retry timeout.
     /// Cancellation keeps shutdown available for a later stop to join.
     /// Waits, with no limit, for the saves durable objects have queued, and
-    /// warns while storage holds it up (#1363). An endpoint's server
+    /// warns while storage holds it up (#1363). A log whose last save
+    /// failed is raised as an error once everything is stopped and its
+    /// files are free (#2921); the next stop returns. An endpoint's server
     /// (#2617) raises RuntimeError: the endpoint's close stops it.
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.owned("stop()")?;
@@ -469,7 +481,7 @@ impl BACnetServer {
                 }
                 _ => {
                     // SC, Ethernet, or other: hex-encode
-                    Ok(bacnet_ops::octets::hex_sep(mac, ":"))
+                    Ok(crate::frames::hex_address(mac))
                 }
             }
         })

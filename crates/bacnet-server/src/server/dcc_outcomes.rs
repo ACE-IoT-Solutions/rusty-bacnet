@@ -1,5 +1,5 @@
 use super::*;
-use std::fmt;
+use bacnet_types::hex::Hex;
 use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 #[path = "dcc_trace_tests.rs"]
@@ -20,6 +20,9 @@ pub struct DccOutcomeCounters {
     pub deprecated_denied_total: u64,
     /// Decode failed or the decoded mode was unknown after the password check.
     pub malformed_total: u64,
+    /// Refused by the password throttle whatever the password
+    /// ([`PasswordThrottle`], #2915).
+    pub throttled_total: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +32,7 @@ pub(crate) enum DccOutcome {
     PasswordFailure,
     DeprecatedDenied,
     Malformed,
+    Throttled,
 }
 
 impl DccOutcome {
@@ -39,6 +43,7 @@ impl DccOutcome {
             Self::PasswordFailure => "password_failure",
             Self::DeprecatedDenied => "deprecated_denied",
             Self::Malformed => "malformed",
+            Self::Throttled => "throttled",
         }
     }
 }
@@ -50,10 +55,24 @@ pub(crate) struct DccMetadata {
     pub duration: Option<u16>,
 }
 
+/// The DCC outcome counters, and the password throttle both device
+/// management services share with ReinitializeDevice's own counters
+/// (#2915).
 #[derive(Default)]
-pub(super) struct DccOutcomes([AtomicU64; 5]);
+pub(super) struct DccOutcomes {
+    counters: [AtomicU64; 6],
+    pub(super) passwords: super::password_throttle::PasswordGuard,
+}
 
 impl DccOutcomes {
+    /// Zeroed counters and a full throttle with `throttle`'s settings.
+    pub(super) fn new(throttle: super::PasswordThrottle) -> Self {
+        Self {
+            counters: Default::default(),
+            passwords: super::password_throttle::PasswordGuard::new(throttle),
+        }
+    }
+
     pub(super) fn snapshot(&self) -> DccOutcomeCounters {
         let [
             accepted_total,
@@ -61,13 +80,15 @@ impl DccOutcomes {
             password_failure_total,
             deprecated_denied_total,
             malformed_total,
-        ] = self.0.each_ref().map(|v| v.load(Ordering::Relaxed));
+            throttled_total,
+        ] = self.counters.each_ref().map(|v| v.load(Ordering::Relaxed));
         DccOutcomeCounters {
             accepted_total,
             policy_denied_total,
             password_failure_total,
             deprecated_denied_total,
             malformed_total,
+            throttled_total,
         }
     }
 
@@ -87,8 +108,9 @@ impl DccOutcomes {
             DccOutcome::PasswordFailure => 2,
             DccOutcome::DeprecatedDenied => 3,
             DccOutcome::Malformed => 4,
+            DccOutcome::Throttled => 5,
         };
-        let _ = self.0[index].try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let _ = self.counters[index].try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             Some(n.saturating_add(1))
         });
         // Lazy bounded Display performs no address formatting/allocation when
@@ -98,20 +120,24 @@ impl DccOutcomes {
             outcome = outcome.label(), invoke_id, service = 17u8,
             decoded_mode = metadata.mode, duration_minutes = metadata.duration,
             source_kind = if source.is_some() { "claimed_routed" } else { "claimed_direct" },
-            claimed_source_mac = %BoundedHex(source_mac),
+            claimed_source_mac = %bounded_hex(source_mac),
             source_mac_truncated = source_mac.len() > 32,
             claimed_snet = source.map(|s| s.network),
-            claimed_sadr = %BoundedHex(routed.unwrap_or_default()),
+            claimed_sadr = %bounded_hex(routed.unwrap_or_default()),
             sadr_truncated = routed.is_some_and(|s| s.len() > 32),
         );
     }
 }
 
-struct BoundedHex<'a>(&'a [u8]);
+/// At most the first 32 octets of a claimed address, in lower-case hex.
+fn bounded_hex(octets: &[u8]) -> Hex<'_> {
+    Hex::lower(&octets[..octets.len().min(32)])
+}
+
 #[test]
 fn dcc_outcomes_saturation_without_subscriber() {
     let counters = DccOutcomes::default();
-    for counter in &counters.0 {
+    for counter in &counters.counters {
         counter.store(u64::MAX - 1, Ordering::Relaxed);
     }
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
@@ -122,6 +148,7 @@ fn dcc_outcomes_saturation_without_subscriber() {
                 DccOutcome::PasswordFailure,
                 DccOutcome::DeprecatedDenied,
                 DccOutcome::Malformed,
+                DccOutcome::Throttled,
             ] {
                 counters.record(outcome, DccMetadata::default(), 0, &[], None);
             }
@@ -129,20 +156,11 @@ fn dcc_outcomes_saturation_without_subscriber() {
     });
     assert!(
         counters
-            .0
+            .counters
             .iter()
             .all(|counter| counter.load(Ordering::Relaxed) == u64::MAX)
     );
 }
-impl fmt::Display for BoundedHex<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0.iter().take(32) {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
 impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Sample completed admitted DCC outcomes, including after `stop()`.
     /// Excludes pre-handler rejections, duplicates, incomplete cancelled handlers,

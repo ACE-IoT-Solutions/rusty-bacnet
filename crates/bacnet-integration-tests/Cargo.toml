@@ -27,17 +27,21 @@ bacnet-transport.workspace = true
 
 [dev-dependencies]
 bacnet-bip-codec.workspace = true
+# The tests' deadlines and waits (#2917).
+bacnet-test-support.workspace = true
 # The high-level client over an endpoint session's client (endpoint_full_client).
 bacnet-ops.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 # Fixed waits before a Network-Number-Is answer (network_number_answers).
 bacnet-network = { workspace = true, features = ["test-support"] }
+# A short What-Is-Network-Number window for the wall-clock wire tests (#2826).
+bacnet-client = { workspace = true, features = ["test-support"] }
 # The source a local write takes (`write::local::LocalCommandSource`).
 bacnet-device-core = { workspace = true, features = ["std"] }
 bacnet-mstp-codec.workspace = true
 bacnet-npdu = { workspace = true }
 bytes = { workspace = true, features = ["std"] }
-serde_json = "1"
+serde_json.workspace = true
 toml = "1.1"
 socket2 = { workspace = true, features = ["all"] }
 libc.workspace = true
@@ -85,6 +89,7 @@ path = "../../examples/rust/readme_server.rs"
 # Rewrites the website's capability tables, website/src/data/support.json,
 # and its sample PICS, website/src/content/docs/project/sample-pics.md
 # (#1496); tests/support_tables.rs fails when either committed file is stale.
+# Run it with `--features sc-tls`: the sample PICS needs the TLS library.
 [[example]]
 name = "support-tables"
 path = "support_tables_write.rs"

@@ -13,7 +13,8 @@ use bacnet_types::error::RemoteError;
 /// This builds only the types of the built-in table,
 /// [`bacnet_objects::creation`]; the running server also builds those of
 /// its [`ObjectTypeRegistry`](crate::server::ObjectTypeRegistry).
-pub fn handle_create_object(
+#[cfg(test)]
+pub(crate) fn handle_create_object(
     db: &mut ObjectDatabase,
     service_data: &[u8],
     buf: &mut BytesMut,
@@ -34,6 +35,7 @@ pub(crate) enum CreateObjectRefusal {
 }
 
 impl CreateObjectRefusal {
+    #[cfg(test)]
     pub(crate) fn into_error(self) -> Error {
         match self {
             Self::Malformed(error) | Self::Failed(error) => error,
@@ -59,8 +61,9 @@ impl CreateObjectRefusal {
     }
 }
 
-/// Preserve the public handler's result while exposing only the actual requested,
-/// allocated candidate, or final identity. Before by-type allocation it is absent.
+/// Handle a CreateObject request with the server's registry, exposing only the
+/// actual requested, allocated candidate, or final identity. Before by-type
+/// allocation it is absent.
 pub(crate) fn handle_create_object_observed(
     db: &mut ObjectDatabase,
     constructors: &crate::server::ObjectTypeRegistry,
@@ -222,17 +225,22 @@ fn create(
     }
     // The clause keeps apart a type the device supports but does not create
     // from one it does not support. The Device advertises exactly
-    // SUPPORTED_OBJECT_TYPES, and the application supports the proprietary
-    // types it registered, so any other type is refused next, whatever
-    // instance the request names; only a supported type gets the refusals
-    // below, DYNAMIC_CREATION_NOT_SUPPORTED among them.
+    // `supported_object_types` of its claimed revision, and the application
+    // supports the proprietary types it registered, so any other type is
+    // refused next, whatever instance the request names; only a supported
+    // type gets the refusals below, DYNAMIC_CREATION_NOT_SUPPORTED among
+    // them. A type newer than the claim is not supported even with a
+    // constructor registered: the database would refuse the object (#2846).
     let object_type = match &request.object_specifier {
         ObjectSpecifier::Type(object_type) => *object_type,
         ObjectSpecifier::Identifier(oid) => oid.object_type(),
     };
     let registered = constructors.get(object_type);
-    if registered.is_none()
-        && !bacnet_objects::device::SUPPORTED_OBJECT_TYPES.contains(&object_type)
+    let claimed = db.protocol_revision();
+    if !claimed.defines_object_type(object_type)
+        || (registered.is_none()
+            && !bacnet_objects::device::supported_object_types(claimed)
+                .any(|supported| supported == object_type))
     {
         return Err(Error::protocol(
             ErrorClass::OBJECT,
@@ -314,8 +322,68 @@ fn create(
 
     let created_oid = object.object_identifier();
     *target = Some(created_oid);
-    db.add(object)?;
+    newer_than_claim(db.protocol_revision(), object.as_ref(), request)?;
+    db.add(object).map_err(unsupported_by_claim)?;
     Ok(created_oid)
+}
+
+/// Refuse a constructed object with rows of a later revision than the
+/// device claims (#2846): a constructor gave a type the claim defines rows
+/// the claim does not, such as a trimmed Lighting Output below 24. The
+/// database would keep it out; this is the answer a client gets.
+///
+/// Clause 15.3.1.3 has the error name the place, counted from 1, of the
+/// initial value at fault, and zero when the fault is not in that list:
+///
+/// - When the request gives one of the refused properties an initial
+///   value, the first such value in the request is at fault: to this
+///   device it names a property the type does not have, PROPERTY /
+///   UNKNOWN_PROPERTY. The order is the request's, not the object's.
+/// - When it gives none, the constructor added the rows unasked and the
+///   request named nothing unknown: the object can't be created at this
+///   claim, OBJECT / DYNAMIC_CREATION_NOT_SUPPORTED, element zero.
+fn newer_than_claim(
+    claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    object: &dyn bacnet_objects::traits::BACnetObject,
+    request: &CreateObjectRequest,
+) -> Result<(), Error> {
+    let rows = object.property_metadata();
+    let refused = |property: PropertyIdentifier| {
+        !claimed.defines_property(property)
+            && rows.iter().any(|row| row.property_identifier == property)
+    };
+    if !rows
+        .iter()
+        .any(|row| !claimed.defines_property(row.property_identifier))
+    {
+        return Ok(());
+    }
+    let named = (1u32..)
+        .zip(&request.list_of_initial_values)
+        .find(|(_, value)| refused(value.property_identifier));
+    Err(match named {
+        Some((position, _)) => Error::with_detail(
+            ErrorClass::PROPERTY,
+            ErrorCode::UNKNOWN_PROPERTY,
+            Some(ErrorDetail::FirstFailedElementNumber(position)),
+        ),
+        None => Error::protocol(
+            ErrorClass::OBJECT,
+            ErrorCode::DYNAMIC_CREATION_NOT_SUPPORTED,
+        ),
+    })
+}
+
+/// The answer to a client for any other refusal by the claimed revision
+/// when the object is added, as for a type the device doesn't have: not an
+/// error with no code of its own.
+fn unsupported_by_claim(error: Error) -> Error {
+    match error {
+        Error::Revision(_) => {
+            Error::protocol(ErrorClass::OBJECT, ErrorCode::UNSUPPORTED_OBJECT_TYPE)
+        }
+        other => other,
+    }
 }
 
 /// The Object_Name a new object starts with until an initial value names
@@ -435,6 +503,16 @@ fn state_count(db: &ObjectDatabase, created_oid: ObjectIdentifier) -> Option<Pro
         .ok()
 }
 
+/// [`delete_object`] with the default registry, for the tests.
+#[cfg(test)]
+pub(crate) fn handle_delete_object(
+    db: &mut ObjectDatabase,
+    service_data: &[u8],
+) -> Result<Box<dyn bacnet_objects::traits::BACnetObject>, Error> {
+    let constructors = crate::server::ObjectTypeRegistry::default();
+    delete_object(db, &constructors, service_data)
+}
+
 /// Handle a DeleteObject request.
 ///
 /// Removes the object from the database. An absent object is OBJECT /
@@ -444,23 +522,13 @@ fn state_count(db: &ObjectDatabase, created_oid: ObjectIdentifier) -> Option<Pro
 /// database keeps for a running runtime
 /// ([`ObjectDatabase::check_removable`]), is OBJECT /
 /// OBJECT_DELETION_NOT_PERMITTED; the PICS reports the same type-level
-/// answer. The running server also keeps the types its
-/// [`ObjectTypeRegistry`](crate::server::ObjectTypeRegistry) keep from
+/// answer. The server's `constructors` also keep their types from
 /// deletion.
 ///
 /// Returns the removed object. Drop it after releasing the database guard,
 /// and off the async runtime: an object that saves its state (a Notification
 /// Forwarder or Audit Log with persistence) waits for its queued saves when
 /// dropped (see [`bacnet_objects::durable`]).
-pub fn handle_delete_object(
-    db: &mut ObjectDatabase,
-    service_data: &[u8],
-) -> Result<Box<dyn bacnet_objects::traits::BACnetObject>, Error> {
-    let constructors = crate::server::ObjectTypeRegistry::default();
-    delete_object(db, &constructors, service_data)
-}
-
-/// [`handle_delete_object`] with the server's registry.
 pub(crate) fn delete_object(
     db: &mut ObjectDatabase,
     constructors: &crate::server::ObjectTypeRegistry,

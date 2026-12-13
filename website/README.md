@@ -10,9 +10,13 @@ guides (`guides/`). [Engineering
 docs](../docs/README.md) remain the contract authority.
 
 The site is published to GitHub Pages by a manual dispatch of `docs-pages.yml`
-from a reviewed `dev` commit. A successful local build or browser check does not
-publish anything or show that the hosted site contains a change; publishing
-requires separate explicit authority.
+from a reviewed `dev` commit, at a release only: between releases the guide
+pages describe `dev` under the last release's version claims, so a dispatch then
+would publish that mix. The one exception is a correction that can't wait,
+dispatched knowing the site then describes `dev` until the next release
+([release steps](../docs/ci.md#release)). A successful local build or browser
+check does not publish anything or show that the hosted site contains a change;
+publishing requires separate explicit authority.
 
 ## Local build and validation
 
@@ -167,7 +171,9 @@ the pages, the manifest and the capture script name the same shots.
 and cwebp (`brew install tmux webp`) and Rust. It shoots its own Terminal
 window; when Terminal is in full screen, that window can't be resized, so the
 script keeps the TUI at the shot's size in the window's top-left corner and
-crops each shot to it.
+crops each shot to it. `--crop` does the same in an ordinary window, opened
+a few cells larger than the largest shot, so a run without full screen
+matches the committed shots.
 From the repository root:
 
 ```sh
@@ -207,10 +213,11 @@ Rerun it after a TUI change that the pages show, and review the new WebP images 
 committing them. A new shot needs an entry in `SHOTS` in `capture.py`, a step
 in one of its scenarios, and a page that uses it.
 
-The committed images were all taken in one run from the 0.15.0 release tree
+The committed images were taken in one run from the 0.15.0 release tree
 (#2110), with Terminal in full screen, so every shot is cropped to the pane
-and none shows window chrome. Take a refresh in one run too, so the set
-keeps one look. When a wait times out, the script names the scenario, the
+and none shows window chrome. The BACnet/SC shots that changed after it were
+retaken in one run with `--crop` (#2890). Take a refresh in one run too, and
+crop it (full screen or `--crop`), so the set keeps one look. When a wait times out, the script names the scenario, the
 text it waited for and the last shot taken, then prints the pane.
 
 ## Retained CI and publication reference
@@ -360,7 +367,7 @@ artifact or fetch a mutable branch in the deployment job.
 - `src/data/support.json`: the capability tables on `project/conformance`
   (#1496), generated from the code by
   `crates/bacnet-integration-tests/support_tables.rs`; don't edit it. Run
-  `cargo run -p bacnet-integration-tests --example support-tables` to
+  `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables` to
   regenerate it. A workspace test fails when it is stale, so a PR that adds
   an object type, a listed service or a transport feature regenerates it.
   `src/lib/support.mjs` turns it into the page's tables, for the

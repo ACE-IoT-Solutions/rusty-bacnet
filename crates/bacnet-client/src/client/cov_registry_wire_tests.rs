@@ -6,7 +6,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 
 const SINGLE: ConfirmedServiceChoice = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
 
-fn payload(notice: &COVNotificationRequest) -> Bytes {
+fn payload(notice: &CovNotificationRequest) -> Bytes {
     let mut encoded = BytesMut::new();
     notice.encode(&mut encoded).unwrap();
     encoded.freeze()

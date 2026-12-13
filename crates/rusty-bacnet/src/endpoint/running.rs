@@ -21,7 +21,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::Node;
 use bacnet_types::error::Lifecycle;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyRuntimeError;
@@ -39,7 +39,7 @@ mod tests;
 
 /// An endpoint's session: over [`AppTransport`], so its full client is a
 /// Python `BACnetClient`'s.
-pub(crate) type Session = EndpointSession<AppTransport>;
+pub(crate) type Session = Node<AppTransport>;
 
 /// The runs started in this process, so each has its own number.
 static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -199,8 +199,9 @@ impl super::lifecycle::Session for Running {
 /// The two seats, as an endpoint's `status()` shows them: the APDUs handed
 /// to the full client and to the full server, and those dropped at once
 /// because a seat's queue was full, never waited for (and the same for the
-/// client's network controls). The counts cover the session's whole run,
-/// every client on it.
+/// client's network controls), and the confirmed COV notifications the
+/// server acknowledged while no client was attached (#3029). The counts
+/// cover the session's whole run, every client on it.
 #[derive(Clone, Copy)]
 pub(crate) struct SeatCounts {
     apdus: u64,
@@ -208,6 +209,7 @@ pub(crate) struct SeatCounts {
     control_full_drops: u64,
     server_apdus: u64,
     server_full_drops: u64,
+    server_unclaimed_cov_notifications: u64,
 }
 
 impl SeatCounts {
@@ -218,6 +220,10 @@ impl SeatCounts {
         dict.set_item("client_seat_control_full_drops", self.control_full_drops)?;
         dict.set_item("server_seat_apdus", self.server_apdus)?;
         dict.set_item("server_seat_full_drops", self.server_full_drops)?;
+        dict.set_item(
+            "server_seat_unclaimed_cov_notifications",
+            self.server_unclaimed_cov_notifications,
+        )?;
         Ok(())
     }
 }
@@ -233,13 +239,14 @@ impl Running {
             control_full_drops: counters.control_full_drops,
             server_apdus: server.apdus,
             server_full_drops: server.full_drops,
+            server_unclaimed_cov_notifications: server.unclaimed_cov_notifications,
         }
     }
 }
 
 /// What `await endpoint.server()` awaits (#2617): a `BACnetServer` on the
 /// full server the endpoint's session owns, on a `transport` link
-/// (`"bip"`, `"sc"` or `"mstp"`), for the endpoint's `device_instance`.
+/// (`"bip"`, `"sc"` or `"mstp"`), for the endpoint's `identity`.
 /// Each call makes a new handle on the run's one server. It names this
 /// run, so after a close it raises rather than reach a later start's
 /// server. Made with the interpreter attached once the session lock is
@@ -247,7 +254,7 @@ impl Running {
 pub(crate) async fn server(
     session: Arc<tokio::sync::RwLock<Option<Running>>>,
     transport: &'static str,
-    device_instance: u32,
+    identity: bacnet_objects::DeviceIdentity,
 ) -> PyResult<Py<BACnetServer>> {
     let run = {
         let guard = session.read().await;
@@ -265,9 +272,7 @@ pub(crate) async fn server(
         session: Arc::downgrade(&session),
         run,
     };
-    crate::py_async::attach(move |py| {
-        Py::new(py, BACnetServer::seated(host, transport, device_instance))
-    })
+    crate::py_async::attach(move |py| Py::new(py, BACnetServer::seated(host, transport, &identity)))
 }
 
 /// What `await endpoint.client()` awaits on an endpoint whose link takes

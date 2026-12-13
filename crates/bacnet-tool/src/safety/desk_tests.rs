@@ -66,6 +66,7 @@ fn planned(priority: u8, gate: Gate) -> Planned {
         out_of_service: None,
         notes: Vec::new(),
         gate,
+        why: None,
     }
 }
 
@@ -74,8 +75,10 @@ fn preview(item: Planned) -> Preview {
         address: item.spec.address.clone(),
         device: 7,
         gate: item.gate.clone(),
+        why: item.why,
         items: vec![item],
         batch: false,
+        reverts: false,
     }
 }
 
@@ -138,6 +141,7 @@ async fn an_interrupted_write_settles_as_unknown() {
             run_id(),
             "t",
             Place::default(),
+            &Origin::tui(),
         );
         ledger.save().unwrap();
     }
@@ -170,6 +174,7 @@ fn an_unknown_front_end_still_loads() {
             "r",
             "t",
             Place::default(),
+            &Origin::tui(),
         );
         ledger.save().unwrap();
     }

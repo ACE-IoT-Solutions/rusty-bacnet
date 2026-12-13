@@ -13,7 +13,7 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 use tokio::sync::broadcast;
 
 use bacnet_client::client::{
-    COVEvent, COVNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
+    CovEvent, CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 use bacnet_client::discovery::DiscoveredDevice;
 use bacnet_encoding::primitives::encode_property_value;
@@ -53,6 +53,7 @@ mod read_context;
 mod read_value;
 mod routed_target;
 mod rpm_wpm;
+mod sc_port_py;
 mod schedule;
 mod shed_level;
 mod tag_tree;

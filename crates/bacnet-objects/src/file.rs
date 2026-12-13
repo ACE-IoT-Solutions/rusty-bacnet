@@ -257,7 +257,7 @@ impl FileObject {
             description: String::new(),
             file_type: file_type.into(),
             file_size: 0,
-            modification_date: crate::clock::UNSPECIFIED_DATETIME,
+            modification_date: crate::clock::UNSPECIFIED_DATE_TIME,
             archive: false,
             read_only: false,
             file_access_method: FileAccessMethod::STREAM_ACCESS.to_raw(),
@@ -545,6 +545,8 @@ impl FileConfiguration for FileObject {
 }
 
 impl BACnetObject for FileObject {
+    crate::traits::no_event_standing!();
+
     fn object_identifier(&self) -> ObjectIdentifier {
         self.oid
     }

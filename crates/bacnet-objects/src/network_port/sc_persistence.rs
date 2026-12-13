@@ -1,0 +1,568 @@
+//! Storage for a BACnet/SC port's activated certificates and direct-connect
+//! settings (#2852, design note §6.6).
+//!
+//! From revision 24 a peer the application allows can replace a BACnet/SC
+//! port's operational certificate and its issuers (Addendum 135-2020cc,
+//! Clauses 12.56.Y24 and Y25), which decides whom the device trusts. A
+//! device keeps what was activated across a restart in storage the
+//! application gives it, an [`ScPortPersistence`].
+//!
+//! **What is stored** is public material: the certificates in PEM and the
+//! two direct-connect settings ([`ScPortSnapshot`]). The private key is
+//! never stored here, in any form; it stays where the application
+//! provisioned it. Values that wait for activation are not stored either.
+//!
+//! **A save is complete only once it is durable.** A removed issuer must
+//! stay removed, so the file backend (`FileScPortPersistence`, with std)
+//! refuses a save whose rename it could not make durable, on every
+//! platform, where the other file backends log and carry on. On Windows
+//! that is every save, until the rename can be made durable there (#3078):
+//! a device on Windows supplies its own [`ScPortPersistence`].
+//!
+//! **Whoever can write the stored state decides whom the device trusts**,
+//! on every platform: the issuer certificates in it are the device's trust
+//! anchors after the next start. Give the storage, and for a file its
+//! directory, the protection the private key has. The file backend checks
+//! what an operating system lets it check and says what it leaves to the
+//! deployment.
+//!
+//! Nothing reads this storage on its own: whatever loads a snapshot checks
+//! it before anything uses it, and a snapshot that fails those checks
+//! refuses the start. It never falls back to other certificates.
+
+use core::fmt;
+
+use crate::prelude::*;
+use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
+
+/// What a BACnet/SC port keeps across a restart: the certificates and the
+/// direct-connect settings last activated. Public material only.
+///
+/// Its `Debug` output gives each certificate's length, not its text.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScPortSnapshot {
+    /// The operational certificate, one certificate in PEM.
+    pub operational_certificate: Vec<u8>,
+    /// The two issuer certificates, each one certificate in PEM; an empty
+    /// slot is empty.
+    pub issuer_certificates: [Vec<u8>; 2],
+    /// Whether the port initiates direct connections.
+    pub direct_initiate: bool,
+    /// Whether the port accepts direct connections.
+    pub direct_accept: bool,
+}
+
+impl ScPortSnapshot {
+    /// A snapshot of the operational certificate, the two issuer
+    /// certificates (an empty slot empty) and the two direct-connect
+    /// settings.
+    pub fn new(
+        operational_certificate: Vec<u8>,
+        issuer_certificates: [Vec<u8>; 2],
+        direct_initiate: bool,
+        direct_accept: bool,
+    ) -> Self {
+        Self {
+            operational_certificate,
+            issuer_certificates,
+            direct_initiate,
+            direct_accept,
+        }
+    }
+}
+
+impl fmt::Debug for ScPortSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second] = &self.issuer_certificates;
+        f.debug_struct("ScPortSnapshot")
+            .field(
+                "operational_certificate_octets",
+                &self.operational_certificate.len(),
+            )
+            .field("issuer_certificate_octets", &[first.len(), second.len()])
+            .field("direct_initiate", &self.direct_initiate)
+            .field("direct_accept", &self.direct_accept)
+            .finish()
+    }
+}
+
+/// Application-owned storage for one BACnet/SC port's activated
+/// certificates and direct-connect settings.
+///
+/// A save is called with no database guard held, and must return only once
+/// the snapshot is durable: an implementation that cannot make it so
+/// returns an error and keeps what it held, and the activation that asked
+/// is then refused. An implementation never stores a private key; the
+/// snapshot has none to give it.
+///
+/// What an implementation hands back from a load becomes the port's trust,
+/// so it must be out of reach of anyone the private key is out of reach of.
+pub trait ScPortPersistence: Send + Sync {
+    /// What was last saved for `port`, or `None` when nothing was saved.
+    fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error>;
+
+    /// Durably replace what is saved for `port` with `snapshot`.
+    fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error>;
+}
+
+#[cfg(feature = "std")]
+pub use file::FileScPortPersistence;
+
+#[cfg(feature = "std")]
+mod file {
+    use std::fs::{self, File};
+    use std::io::{self, Read as _};
+    use std::path::{Path, PathBuf};
+
+    use bacnet_types::durable::{self, DirectorySync, Options};
+    use bacnet_types::error::Refusal;
+
+    use super::*;
+    use crate::snapshot::sc_port::{self as format, MAX_LEN};
+
+    /// A file holding one BACnet/SC port's activated certificates and
+    /// direct-connect settings, replaced whole on each save. One file per
+    /// port: two ports never share a path.
+    ///
+    /// **Protect the file and its directory as you protect the private
+    /// key.** Whoever can write either one chooses the device's trust
+    /// anchors at its next start.
+    ///
+    /// - **Saving.** Directories the path needs are created for their
+    ///   owner alone (mode 0700 on Unix). The new contents go to a
+    ///   temporary file beside the target, created new and, on Unix, with
+    ///   mode 0600; it is synchronized, renamed over the target, and the
+    ///   directory is synchronized ([`bacnet_types::durable::publish`]). A
+    ///   rename replaces a link at the target and never writes through
+    ///   one. A failure at any step fails the save. That includes the
+    ///   directory sync, and a filesystem that cannot synchronize a
+    ///   directory: the new file may then be in place, but a power loss
+    ///   could bring the old one back, and with it an issuer that was
+    ///   removed. The caller saves the state it serves again, or refuses to
+    ///   go on.
+    /// - **Loading.** The file is opened as itself, never through a link,
+    ///   and must be a regular file within the format's size; anything else
+    ///   is an error, not an empty store. Only a path that holds nothing,
+    ///   in a directory that passes the checks below or does not exist, is
+    ///   `None`.
+    /// - **Unix: who can write it.** On Linux, Android, Apple systems and
+    ///   the BSDs (FreeBSD, DragonFly, OpenBSD, NetBSD), where this crate
+    ///   has the calls for it. A load and a save both refuse a
+    ///   directory that its group or others can write to, or that belongs
+    ///   to anyone but this process's effective user or root. A load also
+    ///   refuses a file that belongs to another user or that its group or
+    ///   others can write to. The checks are made on the opened directory
+    ///   and on the file opened through it, so what is checked is what is
+    ///   read. Directories further up the path are not checked, and
+    ///   neither are access control lists: keep both as tight.
+    /// - **Any other Unix-like system: every save and every load is
+    ///   refused**, before anything is read or written, with an error
+    ///   that says to supply your own [`ScPortPersistence`]. There is no
+    ///   checked open there, and the backend does not fall back to one
+    ///   that checks nothing.
+    /// - **Windows: every save is refused.** std gives no way to
+    ///   synchronize a directory there or to ask for a rename that is
+    ///   written through, so after a power loss shortly after a save the
+    ///   file could be the one from before it, and a removed issuer
+    ///   trusted again. A save is therefore refused before anything is
+    ///   written, with an error that says so (#3078 is the work that lifts
+    ///   this): supply your own [`ScPortPersistence`] there. A load still
+    ///   reads a file put at the path; nothing reads an access control
+    ///   list, so the deployment must keep the file in a directory only
+    ///   the device's account can write to.
+    ///
+    /// The file holds what [`snapshot::sc_port::encode`] returns; that
+    /// module documents the format. It does not coordinate between
+    /// processes.
+    ///
+    /// [`snapshot::sc_port::encode`]: crate::snapshot::sc_port::encode
+    #[derive(Clone, Debug)]
+    pub struct FileScPortPersistence {
+        path: PathBuf,
+    }
+
+    /// Whether a save whose new file is in place counts as durable, given
+    /// how the directory sync went: the one place that decides.
+    ///
+    /// Only a synchronized directory counts (maintainer decision,
+    /// 2026-12-12: refuse everywhere). A filesystem that cannot
+    /// synchronize a directory does not, and neither does a platform with
+    /// no directory sync at all (Windows, until #3078): its rename is not
+    /// known to survive a power loss.
+    pub(super) fn durable(sync: DirectorySync) -> io::Result<()> {
+        match sync {
+            DirectorySync::Synced => Ok(()),
+            DirectorySync::NotOnThisPlatform => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a BACnet/SC port's stored state cannot be made durable on this platform \
+                 (no directory sync): supply your own ScPortPersistence",
+            )),
+            DirectorySync::Unsupported(error) => Err(error),
+        }
+    }
+
+    impl FileScPortPersistence {
+        /// Keep the port's state in the file at `path`. Refuses an empty
+        /// path and one that names no file.
+        pub fn new(path: impl AsRef<Path>) -> Result<Self, Error> {
+            let path = path.as_ref();
+            if path.as_os_str().is_empty() {
+                return Err(Error::InvalidConfig(Refusal::new(
+                    "BACnet/SC port persistence path must not be empty",
+                )));
+            }
+            if path.file_name().is_none() {
+                return Err(Error::InvalidConfig(Refusal::new(
+                    "BACnet/SC port persistence path must name a file",
+                )));
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+            })
+        }
+
+        /// The file the port's state is kept in.
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// The directory the file is in.
+        fn directory(&self) -> &Path {
+            match self.path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            }
+        }
+
+        fn refused(&self, what: &Path, why: &str) -> Error {
+            Error::InvalidConfig(Refusal::text(format!(
+                "{}: a BACnet/SC port's stored state {why}",
+                what.display()
+            )))
+        }
+
+        /// Save, synchronizing the directory with `sync`.
+        ///
+        /// The directory check here is advisory: it stops a save into a
+        /// directory the next load would refuse, but the publish that
+        /// follows goes by path. The check that guards trust is the
+        /// load's, made on the handles it reads through.
+        pub(super) fn save_synced_by(
+            &self,
+            port: ObjectIdentifier,
+            snapshot: &ScPortSnapshot,
+            sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
+        ) -> Result<(), Error> {
+            let octets = format::encode(port, snapshot)?;
+            #[cfg(unix)]
+            unix::checked::available()?;
+            let mut parents = fs::DirBuilder::new();
+            parents.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut parents, 0o700);
+            parents.create(self.directory())?;
+            #[cfg(unix)]
+            if self.open_directory()?.is_none() {
+                return Err(io::Error::from(io::ErrorKind::NotFound).into());
+            }
+            let options = Options::replace().owner_only();
+            let sync = durable::publish_synced_by(&self.path, &octets, options, sync)
+                .map_err(durable::PublishError::into_io_error)?;
+            // In place; whether it is known to survive a power loss.
+            Ok(durable(sync)?)
+        }
+
+        /// The file opened as itself, or `None` when nothing is there.
+        #[cfg(not(unix))]
+        fn open(&self) -> Result<Option<File>, Error> {
+            let mut options = fs::OpenOptions::new();
+            match durable::open_as_itself(options.read(true), &self.path) {
+                Ok(file) => Ok(Some(file)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) mod unix {
+        use std::os::unix::fs::MetadataExt as _;
+
+        use super::*;
+
+        /// The calls the checks are made of, on the systems this crate
+        /// takes `nix` for: the ones the transport crate takes it for.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        pub(in super::super) mod checked {
+            use std::ffi::OsStr;
+            use std::fs::File;
+            use std::io;
+            use std::path::Path;
+
+            use nix::errno::Errno;
+            use nix::fcntl::{self, OFlag};
+            use nix::sys::stat::Mode;
+
+            /// Whether this system has the calls: it does.
+            pub(in super::super::super) fn available() -> io::Result<()> {
+                Ok(())
+            }
+
+            /// The effective user of this process.
+            pub(in super::super) fn user() -> u32 {
+                nix::unistd::geteuid().as_raw()
+            }
+
+            fn opened<T: Into<File>>(opened: nix::Result<T>) -> io::Result<Option<File>> {
+                match opened {
+                    Ok(file) => Ok(Some(file.into())),
+                    Err(Errno::ENOENT) => Ok(None),
+                    Err(error) => Err(error.into()),
+                }
+            }
+
+            /// The directory at `path`, or `None` when nothing is there.
+            pub(in super::super) fn open_directory(path: &Path) -> io::Result<Option<File>> {
+                let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+                opened(fcntl::open(path, flags, Mode::empty()))
+            }
+
+            /// `name` in `directory`, opened as itself: no link followed,
+            /// and no waiting on a FIFO or a terminal put at the name, as
+            /// `durable::open_as_itself`. `None` when nothing is there.
+            pub(in super::super) fn open_in(
+                directory: &File,
+                name: &OsStr,
+            ) -> io::Result<Option<File>> {
+                let flags = OFlag::O_RDONLY
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_NONBLOCK
+                    | OFlag::O_NOCTTY
+                    | OFlag::O_CLOEXEC;
+                opened(fcntl::openat(directory, name, flags, Mode::empty()))
+            }
+        }
+
+        /// The same calls on any other Unix-like system, where this crate
+        /// has none of them: each refuses, so a load and a save both fail
+        /// closed and nothing falls back to an open that checks nothing.
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )))]
+        pub(in super::super) mod checked {
+            use std::ffi::OsStr;
+            use std::fs::File;
+            use std::io;
+            use std::path::Path;
+
+            /// Whether this system has the calls: it does not.
+            pub(in super::super::super) fn available() -> io::Result<()> {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "a BACnet/SC port's stored state cannot be checked on this platform \
+                     (no owner and no-follow checks here): supply your own ScPortPersistence",
+                ))
+            }
+
+            pub(in super::super) fn user() -> u32 {
+                u32::MAX
+            }
+
+            pub(in super::super) fn open_directory(_: &Path) -> io::Result<Option<File>> {
+                available().map(|()| None)
+            }
+
+            pub(in super::super) fn open_in(_: &File, _: &OsStr) -> io::Result<Option<File>> {
+                available().map(|()| None)
+            }
+        }
+
+        /// Write permission for the group or for others.
+        const OTHERS_WRITE: u32 = 0o022;
+
+        /// Why a directory of this `mode` and `owner` can't hold the
+        /// stored state of a process whose effective user is `user`.
+        pub(in super::super) fn directory_fault(
+            mode: u32,
+            owner: u32,
+            user: u32,
+        ) -> Option<&'static str> {
+            if mode & OTHERS_WRITE != 0 {
+                Some("must be in a directory only its owner can write to")
+            } else if owner != user && owner != 0 {
+                Some("must be in a directory of the user the device runs as, or of root")
+            } else {
+                None
+            }
+        }
+
+        /// Why a file of this `mode` and `owner` can't be that stored
+        /// state.
+        pub(in super::super) fn file_fault(
+            regular: bool,
+            mode: u32,
+            owner: u32,
+            user: u32,
+        ) -> Option<&'static str> {
+            if !regular {
+                Some("must be a regular file")
+            } else if owner != user {
+                Some("must belong to the user the device runs as")
+            } else if mode & OTHERS_WRITE != 0 {
+                Some("must be writable by its owner alone")
+            } else {
+                None
+            }
+        }
+
+        impl FileScPortPersistence {
+            /// The file's directory, opened and checked
+            /// ([`directory_fault`]). `None` when it is not there.
+            pub(super) fn open_directory(&self) -> Result<Option<File>, Error> {
+                let path = self.directory();
+                let Some(directory) = checked::open_directory(path)? else {
+                    return Ok(None);
+                };
+                let metadata = directory.metadata()?;
+                match directory_fault(metadata.mode(), metadata.uid(), checked::user()) {
+                    Some(why) => Err(self.refused(path, why)),
+                    None => Ok(Some(directory)),
+                }
+            }
+
+            /// The file, opened as itself through its checked directory,
+            /// and checked ([`file_fault`]). `None` when the directory or
+            /// the file is not there.
+            pub(super) fn open(&self) -> Result<Option<File>, Error> {
+                let Some(directory) = self.open_directory()? else {
+                    return Ok(None);
+                };
+                let name = (self.path.file_name())
+                    .ok_or_else(|| self.refused(&self.path, "must be a file"))?;
+                let Some(file) = checked::open_in(&directory, name)? else {
+                    return Ok(None);
+                };
+                let metadata = file.metadata()?;
+                let user = checked::user();
+                match file_fault(metadata.is_file(), metadata.mode(), metadata.uid(), user) {
+                    Some(why) => Err(self.refused(&self.path, why)),
+                    None => Ok(Some(file)),
+                }
+            }
+        }
+    }
+
+    impl ScPortPersistence for FileScPortPersistence {
+        fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
+            let Some(file) = self.open()? else {
+                return Ok(None);
+            };
+            if !file.metadata()?.is_file() {
+                return Err(self.refused(&self.path, "must be a regular file"));
+            }
+            let mut octets = Vec::new();
+            file.take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
+            format::decode(port, &octets)
+                .map(Some)
+                .map_err(|error| Error::from(error).with_context(&self.path.display().to_string()))
+        }
+
+        fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+            // Where no directory can be synchronized, the answer is known
+            // before anything is written: a refused save writes nothing.
+            #[cfg(not(unix))]
+            durable(DirectorySync::NotOnThisPlatform)?;
+            self.save_synced_by(port, snapshot, durable::sync_parent)
+        }
+    }
+}
+
+// Not on a Unix-like system with no checked open: there the backend
+// refuses every load and save, which `platform_tests` pins.
+#[cfg(all(
+    test,
+    feature = "std",
+    any(
+        not(unix),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )
+    )
+))]
+#[path = "sc_persistence_tests.rs"]
+mod tests;
+
+#[cfg(all(test, feature = "std", unix))]
+mod platform_tests {
+    use super::*;
+    use bacnet_types::enums::ObjectType;
+
+    /// The file backend checks who can write its file only where this
+    /// crate has the calls for it. On any other Unix-like system it
+    /// refuses a load and a save alike, says to supply another backend,
+    /// and touches nothing.
+    #[test]
+    fn a_unix_like_system_has_the_checked_open_or_refuses_both_ways() {
+        let checked = cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ));
+        let available = file::unix::checked::available();
+        assert_eq!(available.is_ok(), checked);
+        if let Err(error) = available {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        }
+        /// Removes the test's directory when the test ends, a failed
+        /// assertion included.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let name = format!("rb-2852-platform-{}", std::process::id());
+        let scratch = Scratch(std::env::temp_dir().join(name));
+        let directory = &scratch.0;
+        let _ = std::fs::remove_dir_all(directory);
+        let store = FileScPortPersistence::new(directory.join("deeper/port")).unwrap();
+        let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
+        let snapshot = ScPortSnapshot::new(b"certificate".to_vec(), Default::default(), true, true);
+        let (saved, loaded) = (store.save(port, &snapshot), store.load(port));
+        assert_eq!(saved.is_ok(), checked);
+        assert_eq!(loaded.is_ok(), checked);
+        if !checked {
+            for error in [saved.unwrap_err(), loaded.unwrap_err()] {
+                let said = error.to_string();
+                assert!(said.contains("supply your own ScPortPersistence"), "{said}");
+            }
+            assert!(!directory.exists(), "a refused save wrote");
+        }
+    }
+}

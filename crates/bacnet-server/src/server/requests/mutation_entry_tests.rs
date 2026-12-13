@@ -353,7 +353,8 @@ async fn read_only_controls_unaffected_under_deny_all() {
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut enrollment);
+    .encode(&mut enrollment)
+    .unwrap();
     let response = fixture
         .dispatch(
             ConfirmedServiceChoice::GET_ENROLLMENT_SUMMARY,
@@ -444,7 +445,7 @@ async fn read_only_controls_unaffected_under_deny_all() {
 }
 
 /// Live direct-SC TLS handshake yielding a verified-direct-peer snapshot
-/// (loopback TCP, in-test rcgen CA, no committed keys, no sleeps). The
+/// (loopback TCP, in-test CA from the test PKI, no committed keys, no sleeps). The
 /// handshake evidence is the listener's post-handshake accept, not the test's.
 #[cfg(feature = "sc-tls")]
 async fn direct_peer() -> (
@@ -453,33 +454,21 @@ async fn direct_peer() -> (
     bacnet_transport::sc_tls::DirectListener,
     bacnet_transport::sc_tls::TlsWebSocket,
 ) {
+    use bacnet_test_pki::{Ca, Spec};
     use bacnet_transport::sc::{ScConnection, WebSocketPort};
     use bacnet_transport::sc_frame::{decode_sc_message, encode_sc_message};
     use bacnet_transport::sc_tls::{
         DirectAcceptConfig, DirectListener, ScNodeTlsConfig, TlsWebSocket,
     };
     use tokio::time::{Duration, timeout};
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let leaf = |sans: Vec<String>| {
-        let params = rcgen::CertificateParams::new(sans).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, &issuer).unwrap();
-        let chain: Vec<CertificateDer<'static>> = vec![cert.der().clone()];
-        ScNodeTlsConfig::from_der(
-            vec![ca.der().clone()],
-            chain,
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+    let ca = Ca::new();
+    let leaf = |names: &[&str]| {
+        let leaf = ca.leaf(Spec::names(names.iter().copied()));
+        ScNodeTlsConfig::from_der(vec![ca.der()], leaf.chain(), leaf.key().der()).unwrap()
     };
-    let listener_tls = leaf(vec!["localhost".into(), "127.0.0.1".into()]);
+    let listener_tls = leaf(&["localhost", "127.0.0.1"]);
     let config = DirectAcceptConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         [0xAA; 6],
@@ -493,7 +482,7 @@ async fn direct_peer() -> (
     );
     let ws = timeout(
         Duration::from_secs(5),
-        TlsWebSocket::connect_direct(&url, leaf(vec!["node".into()])),
+        TlsWebSocket::connect_direct(&url, leaf(&["node"])),
     )
     .await
     .expect("direct dial timed out")
@@ -502,7 +491,7 @@ async fn direct_peer() -> (
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -513,7 +502,7 @@ async fn direct_peer() -> (
         .unwrap();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("direct NPDU timed out")

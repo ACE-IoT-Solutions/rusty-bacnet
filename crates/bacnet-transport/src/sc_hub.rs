@@ -38,6 +38,7 @@ mod certificate_bindings;
 mod client;
 mod connection;
 mod context;
+mod control_rate;
 mod deadlines;
 mod graceful;
 mod handler;
@@ -48,11 +49,13 @@ mod malformed_diag;
 mod opaque_relay;
 mod outcomes;
 mod peer_warnings;
+mod port_records;
 mod proprietary_transit;
 mod relay;
 mod relay_send;
 mod resolution_transit;
 mod retirement;
+mod sessions;
 mod tasks;
 mod timeouts;
 mod timing;
@@ -60,13 +63,15 @@ mod tls_config;
 mod unknown_transit;
 
 pub use admission::{
-    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, ScHubAdmissionDecision, ScHubAdmissionInput,
-    ScHubAdmissionLimits, ScHubAdmissionPolicy, ScHubRegistrationKind, ScHubStatus,
+    DEFAULT_MAX_CLIENTS, DEFAULT_MAX_HANDSHAKES, DEFAULT_MAX_HANDSHAKES_PER_SOURCE,
+    ScHubAdmissionDecision, ScHubAdmissionInput, ScHubAdmissionLimits, ScHubAdmissionPolicy,
+    ScHubRegistrationKind, ScHubStatus,
 };
 pub use broadcast_rate::{ScHubBroadcastDropCounts, ScHubBroadcastRatePolicy};
 pub use certificate_bindings::{ScHubCertificateBinding, ScHubCertificateBindings};
 pub use graceful::{ScHubGracefulTimeouts, ScHubShutdownOutcome};
 pub use outcomes::ScHubOutcomeCounts;
+pub use sessions::ScHubSession;
 pub use timeouts::ScHubHandshakeTimeouts;
 pub use timing::{SC_HUB_PROBE_LIVENESS_BOUND, SC_HUB_PROBE_MAX_LIVENESS_BOUND, ScHubProbePolicy};
 pub use tls_config::ScHubTlsConfig;
@@ -79,7 +84,7 @@ use helpers::*;
 use relay::build_hub_relay_message;
 use relay::{
     HubRelayReject, HubRelayTarget, ResultRelayDisposition, encode_hub_relay_frame,
-    hub_relay_recipient_vmacs, hub_relay_target, relay_result,
+    hub_relay_target, relay_result,
 };
 
 use crate::sc_frame::{ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message};
@@ -147,7 +152,12 @@ pub struct ScHub {
     local_addr: Option<SocketAddr>,
     admission: Arc<admission::AdmissionRuntime>,
     clients: Clients,
+    /// Accepted connections still served, for tests that wait on them; the
+    /// status reads pending handshakes from the admission table (#2914).
+    #[cfg(test)]
     active: Arc<AtomicUsize>,
+    key_exchange: crate::sc_tls::key_exchange::KeyExchange,
+    authentication: crate::sc::ScAuthenticationPolicy,
 }
 
 impl ScHub {
@@ -288,9 +298,22 @@ impl ScHub {
             admission::AdmissionRuntime::new(admission_limits, tls_config.admission_policy());
         admission.bindings = bindings;
         let admission = Arc::new(admission);
+        // The per-certificate tables have room for every client the hub
+        // admits, and never fewer than the transports' 256 (#2900).
+        let certificates = admission_limits
+            .max_clients
+            .max(crate::rate_table::RATE_TABLE_SOURCES);
         let broadcast = Arc::new(broadcast_rate::HubBudget::new(
             tls_config.broadcast_rate_policy(),
+            certificates,
         )?);
+        let control_rate = tls_config.control_rate_limit();
+        control_rate.validate()?;
+        // A policy other than the default is said once, where an owner reads.
+        let key_exchange = tls_config.key_exchange();
+        crate::sc_tls::key_exchange::warn_at_start("hub", key_exchange);
+        let authentication = tls_config.authentication_policy();
+        crate::sc_tls::authentication::warn_at_start("hub", authentication);
         let tls_acceptor = tls_config.into_acceptor();
         // The OS error stays intact, as on the B/IP transports, so a caller can
         // tell a port held by another socket from other failures by its kind.
@@ -304,7 +327,8 @@ impl ScHub {
 
         debug!("BACnet/SC hub listening on {local_addr}");
 
-        let clients: Clients = Arc::new(client::ClientRegistry::default());
+        let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate, certificates));
+        clients.port.holds_up_to(admission_limits.max_clients);
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -312,7 +336,7 @@ impl ScHub {
         let tasks = tasks.with_graceful_timeouts(graceful_timeouts);
         let mut tasks = tasks.with_probe_policy(probe_policy);
         tasks.timing.relay_send_budget = relay_send_budget;
-        let task = tokio::spawn(connection::accept_loop_with_counter(
+        let accepting = connection::accept_loop_with_counter(
             HubListener {
                 listener,
                 tls_acceptor,
@@ -323,7 +347,14 @@ impl ScHub {
             active.clone(),
             tasks.clone(),
             admission.clone(),
-        ));
+        );
+        // A port's hub function row reads enabled from here until the
+        // accept loop ends, however it ends.
+        let running = clients.port.running();
+        let task = tokio::spawn(async move {
+            let _running = running;
+            accepting.await;
+        });
 
         Ok(Self {
             hub_vmac,
@@ -333,7 +364,10 @@ impl ScHub {
             local_addr: Some(local_addr),
             admission,
             clients,
+            #[cfg(test)]
             active,
+            key_exchange,
+            authentication,
         })
     }
 
@@ -351,9 +385,8 @@ impl ScHub {
     /// deny/drop counters (see [`ScHubStatus`]).
     ///
     /// Counts and kind labels only — no certificates, keys, VMAC maps, or
-    /// payloads. Each counter is atomic; the snapshot is not transactional
-    /// while workers are active, and the handshake count is approximate
-    /// under replacement churn. Usable after [`Self::stop`].
+    /// payloads. Each count is read on its own; the snapshot is not
+    /// transactional while workers are active. Usable after [`Self::stop`].
     ///
     /// ```
     /// use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
@@ -390,10 +423,7 @@ impl ScHub {
     /// ```
     pub async fn status(&self) -> ScHubStatus {
         let client_count = self.clients.lock().await.len();
-        let handshake_count = self
-            .active
-            .load(Ordering::Relaxed)
-            .saturating_sub(client_count);
+        let handshake_count = self.admission.pending.total();
         ScHubStatus {
             listening: self
                 .listener_task
@@ -405,6 +435,11 @@ impl ScHub {
             admin_denied: self.admission.denied(),
             broadcast_drops: self.tasks.broadcast.drop_counts(),
             outcomes: self.clients.outcomes.snapshot(),
+            key_exchange_policy: self.key_exchange.policy,
+            authentication_policy: self.authentication,
+            key_exchange_fips_fallback: self.key_exchange.fips_fallback,
+            hybrid_sessions: self.clients.sessions.hybrid(),
+            classical_sessions: self.clients.sessions.classical(),
         }
     }
 
@@ -476,8 +511,9 @@ async fn handle_client(
     peer: PeerConnection,
     ctx: HubConnectionContext,
     expires: tokio::time::Instant,
+    pending: Option<crate::sc_tls::pending_handshakes::PendingSlot>,
 ) {
-    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires));
+    let deadline = Arc::new(deadlines::ConnectDeadline::new(expires).holding(pending));
     deadlines::serve(peer, ctx, deadline, || {}).await;
 }
 
@@ -507,6 +543,7 @@ async fn handle_client_observed(
             read,
             write,
             verified_leaf: None,
+            tls: None,
         },
         HubConnectionContext {
             hub: (hub_vmac, hub_uuid),
@@ -532,6 +569,8 @@ mod connect_validation_tests;
 #[cfg(test)]
 mod connection_warning_tests;
 #[cfg(test)]
+mod control_rate_live_tests;
+#[cfg(test)]
 mod deadline_capacity_tests;
 #[cfg(test)]
 mod deadline_commit_tests;
@@ -552,9 +591,21 @@ mod heartbeat_validation_tests;
 #[cfg(test)]
 mod peer_uuid_tests;
 #[cfg(test)]
+mod port_records_fault_tests;
+#[cfg(test)]
+mod port_records_live_tests;
+#[cfg(test)]
 mod response_silence_lifecycle_tests;
 #[cfg(test)]
 mod response_silence_tests;
+#[cfg(test)]
+mod site_test_support;
+#[cfg(test)]
+mod source_cap_tests;
+#[cfg(test)]
+mod upgrade_key_tests;
+#[cfg(test)]
+mod upgrade_refusal_tests;
 
 #[cfg(test)]
 mod empty_npdu_tests;
@@ -621,6 +672,9 @@ mod outcome_tests;
 
 #[cfg(test)]
 mod relay_budget_tests;
+
+#[cfg(test)]
+mod relay_recipient_tests;
 
 #[cfg(test)]
 mod peer_close_tests;

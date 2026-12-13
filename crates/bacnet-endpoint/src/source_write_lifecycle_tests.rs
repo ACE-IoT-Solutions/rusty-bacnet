@@ -1,5 +1,11 @@
 use super::*;
 use crate::source_audit::slots::SLOTS;
+
+/// How long the absolute deadlines may take to reclaim every invoke ID: the
+/// bound this test had before the shared helpers (#2917). The end awaited
+/// is those timers' own.
+const PAST_THE_DEADLINES: Duration = Duration::from_secs(4);
+
 /// 64 audited writes, a lane's share to each of 16 stations, the first the
 /// peer (#2652), admitted while the database is held: each holds a slot and
 /// waits for the database, with no invoke ID and nothing sent, and a 65th
@@ -10,7 +16,7 @@ use crate::source_audit::slots::SLOTS;
 async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -25,7 +31,7 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
             None,
         ));
     }
-    eventually(WAIT, "every source operation is in use", async || {
+    wait_until_for(WAIT, "every source operation is in use", async || {
         source.available_operations() == 0
     })
     .await;
@@ -50,7 +56,7 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
     drop(guard);
     stop.await.unwrap();
     for task in tasks {
-        assert!(timeout(WAIT, task).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, task).await.unwrap().is_err());
     }
     assert!(requests.try_recv().is_err());
     assert_eq!(coordinator.active_count().unwrap(), 0);
@@ -62,7 +68,7 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
 async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(true), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(true), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mut first_notification = None;
@@ -117,7 +123,7 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "63 invoke IDs are active", async || {
+    wait_until_for(WAIT, "63 invoke IDs are active", async || {
         session.coordinator.active_count().unwrap() == 63
     })
     .await;
@@ -127,13 +133,12 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
         "earlier success cannot erase later overload"
     );
     // Absolute deadlines reclaim all shared IDs without audit retries or backlog.
-    timeout(Duration::from_secs(4), async {
-        while session.coordinator.active_count().unwrap() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until_for(
+        PAST_THE_DEADLINES,
+        "the deadlines to reclaim every ID",
+        async || session.coordinator.active_count().unwrap() == 0,
+    )
+    .await;
     assert!(records.try_recv().is_err());
     let read = start_write(
         &client,
@@ -156,7 +161,7 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+    wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
         reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
@@ -170,8 +175,11 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(write_database(true), SessionRole::Both, &sink);
-        session.client_config.apdu_timeout_ms = 60_000;
+        let mut session = session(write_database(true), &sink).await;
+        session.client_config.requests = session
+            .client_config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_secs(60));
         session.start().await.unwrap();
         let client = client_of(&session);
         let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
@@ -188,7 +196,7 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
             session.stop().await.unwrap();
         }
         drop(session);
-        assert!(timeout(WAIT, pending).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, pending).await.unwrap().is_err());
         send(&peer, &request.source_mac, write_ack(invoke, &rp)).await;
         assert!(
             client
@@ -204,7 +212,7 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
                 .is_err()
         );
         drop(client);
-        eventually(
+        wait_until_for(
             WAIT,
             "invoke IDs are free and the database is dropped",
             async || coordinator.active_count().unwrap() == 0 && weak_db.upgrade().is_none(),
@@ -223,7 +231,7 @@ async fn source_write_captures_recipient_and_policy_before_peer_completion() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(write_database(false), &old).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let pending = write_value(

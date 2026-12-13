@@ -5,6 +5,7 @@ use bacnet_objects::{
     network_port::{BipPortConfig, NetworkPortObject},
 };
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_test_support::bounded;
 use bacnet_transport::{
     any::AnyTransport,
     bip::BipTransport,
@@ -22,11 +23,6 @@ use tokio::{net::UdpSocket, sync::Semaphore};
 
 pub const BROADCAST: Ipv4Addr = Ipv4Addr::new(127, 255, 255, 255);
 pub const QUERY: &[u8] = &[1, 0x80, 0x12];
-pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), f)
-        .await
-        .expect("B/IP Number fixture made no progress")
-}
 pub async fn udp() -> UdpSocket {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     socket.set_broadcast(true).unwrap();
@@ -80,8 +76,10 @@ pub async fn expect_number(socket: &UdpSocket, source: SocketAddrV4, function: u
     bounded(async {
         loop {
             let (bytes, from) = receive(socket).await;
-            // BBMD input broadcasts and ordinary fanout are not its own reply.
-            if from != source || bytes[1] == 4 {
+            // BBMD input broadcasts and ordinary fanout are not its own reply,
+            // nor is the router check a client makes before it takes a
+            // number (Who-Is-Router-To-Network, #2826).
+            if from != source || bytes[1] == 4 || bytes[4..].starts_with(&[1, 0x80, 0x00]) {
                 continue;
             }
             assert_eq!(
@@ -93,6 +91,43 @@ pub async fn expect_number(socket: &UdpSocket, source: SocketAddrV4, function: u
         }
     })
     .await;
+}
+/// The next frame of the node's own that `socket` sees is `npdu` under BVLC
+/// `function`.
+pub async fn expect_control(socket: &UdpSocket, source: SocketAddrV4, function: u8, npdu: &[u8]) {
+    bounded(async {
+        loop {
+            let (bytes, from) = receive(socket).await;
+            // BBMD input broadcasts and ordinary fanout are not its own.
+            if from != source || bytes[1] == 4 {
+                continue;
+            }
+            assert_eq!(bytes, frame(function, npdu), "exact local Number control");
+            break;
+        }
+    })
+    .await;
+}
+/// Teach the server the number `value` the way a router does (#2839).
+/// `announce` sends its Network-Number-Is to the server. The first, which
+/// nobody asked for, only has the server ask; the second answers that
+/// question in its window; and when the window has closed the server asks
+/// which router routes to `value`. None answers, so the server offers the
+/// number to its store once that check is over, and a question sent to it
+/// now waits behind the check. `observer` sees the server's own
+/// broadcasts, which go out under BVLC `function`.
+pub async fn teach(
+    observer: &UdpSocket,
+    node: SocketAddrV4,
+    function: u8,
+    value: u16,
+    announce: impl AsyncFn(),
+) {
+    announce().await;
+    expect_control(observer, node, function, QUERY).await;
+    announce().await;
+    let router_query = [1, 0x80, 0x00, (value >> 8) as u8, value as u8];
+    expect_control(observer, node, function, &router_query).await;
 }
 pub async fn fence(socket: &UdpSocket, target: SocketAddrV4) {
     // A management response observes the same UDP receive loop after prior
@@ -206,6 +241,17 @@ pub async fn start(
         AnalogInputObject::new(1, "Number progress", EngineeringUnits::SQUARE_METERS).unwrap();
     analog.set_present_value(42.0);
     db.add(Box::new(analog)).unwrap();
+    // On the wall clock: the server's Number worker, which takes its waits
+    // as the server starts on this thread, listens briefly and holds off
+    // next to nothing between the questions that announcements call for.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(400),
+            Duration::from_millis(100),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        ),
+    ));
     let server = bounded(BACnetServer::start(
         ServerConfig::default(),
         db,

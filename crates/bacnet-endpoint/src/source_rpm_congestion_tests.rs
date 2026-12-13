@@ -44,18 +44,16 @@ async fn congestion(mode: u8) {
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
-    let mut session = EndpointSession::new(
-        gated(transport, entered.clone(), gate.clone()),
-        SessionRole::ClientOnly,
+    let mut session = Node::builder(Prebuilt::new(gated(transport, entered.clone(), gate.clone())))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
         // Sixteen slots, the default before #2635, so the queue fills below.
-        SessionConfig {
-            queue_capacity: 16,
-            ..SessionConfig::default()
-        },
-    )
-    .unwrap()
-    .with_database(db)
-    .with_source_audit_reporter(selected());
+        .queue_capacity(16)
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(selected())
+        .build()
+        .await
+        .unwrap();
     session.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         "127.0.0.1:30002".parse().unwrap(),
@@ -63,6 +61,7 @@ async fn congestion(mode: u8) {
     let mut peer = NetworkLayer::new(peer);
     let mut received = peer.start().await.unwrap();
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let specs = vec![ReadAccessSpecification {
         object_identifier: target(),
@@ -96,7 +95,7 @@ async fn congestion(mode: u8) {
             .unwrap()
     };
     let mut unrelated = vec![enqueue()];
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     unrelated.extend((0..16).map(|_| enqueue()));
     let mut encoded = BytesMut::new();
     encode_apdu(&mut encoded, &response(invoke, &success(&rpm))).unwrap();
@@ -106,11 +105,11 @@ async fn congestion(mode: u8) {
     assert!(read.await.unwrap().is_ok());
     // All notification admissions and the first full-queue summary attempt settle
     // while transport remains held. No deadline or speculative retry is needed.
-    eventually(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
+    wait_until_for(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
         reliability(&session).await == Reliability::COMMUNICATION_FAILURE.to_raw()
     })
     .await;
-    timeout(
+    bounded_for(
         WAIT,
         session
             .source_audit
@@ -119,8 +118,7 @@ async fn congestion(mode: u8) {
             .summary_queue_full
             .notified(),
     )
-    .await
-    .unwrap();
+    .await;
     if mode == 1 {
         let db = Arc::clone(session.database.as_ref().unwrap());
         let guard = db.write().await;
@@ -130,7 +128,7 @@ async fn congestion(mode: u8) {
                 .is_err()
         );
         drop(guard);
-        timeout(WAIT, session.stop()).await.unwrap().unwrap();
+        bounded_for(WAIT, session.stop()).await.unwrap();
         assert_eq!(session.active_leases(), 0);
         peer.stop().await.unwrap();
         return;
@@ -227,7 +225,7 @@ async fn congestion(mode: u8) {
     assert_eq!(delivered, 0);
     assert!(lost > 0);
     assert!(summaries >= 1);
-    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+    wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
         reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;

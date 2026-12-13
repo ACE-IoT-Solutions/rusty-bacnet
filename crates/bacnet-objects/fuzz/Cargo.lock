@@ -10,7 +10,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "bacnet-encoding"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bacnet-npdu",
  "bacnet-types",
@@ -20,17 +20,17 @@ dependencies = [
 
 [[package]]
 name = "bacnet-npdu"
-version = "0.18.0"
+version = "0.19.0"
 
 [[package]]
 name = "bacnet-objects"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-time",
  "bacnet-types",
  "bytes",
- "libc",
+ "nix",
  "tracing",
 ]
 
@@ -40,10 +40,11 @@ version = "0.13.1"
 
 [[package]]
 name = "bacnet-types"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags",
+ "libc",
  "smallvec",
  "thiserror",
 ]
@@ -77,6 +78,12 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "find-msvc-tools"
@@ -122,6 +129,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "objects-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -138,9 +157,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "proc-macro2"

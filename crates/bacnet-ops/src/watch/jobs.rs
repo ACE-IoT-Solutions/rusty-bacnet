@@ -19,25 +19,27 @@ use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 use bacnet_client::client::{
-    CovPropertySubscription, ManagedCOVSubscription, ManagedCOVSubscriptionOptions, Station,
+    CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionOptions, Station,
 };
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
+use bytes::Bytes;
 
 use super::hub::Inner;
 use super::hub::first::first_read;
 use super::options::{Fallback, Reads};
 use super::shared::Shared;
 use super::support::{CovSupport, fills_table, refuses_service};
-use super::{Point, Watched};
+use super::{Binding, Point, Watched};
 use crate::client::batch::{self, BatchRow, Missing};
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence};
-use crate::device::{DeviceAddress, path_to};
+use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
+use crate::reading::owned_octets;
 
 /// How long one cancel may take before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
@@ -80,6 +82,15 @@ pub(super) enum Skipped {
     /// The device there refuses the read that names it: nothing there can
     /// confirm it.
     Unconfirmed,
+    /// Two or more addresses claiming the instance may be the device, its
+    /// place settled as a handle's first placement is (#2824).
+    Ambiguous,
+    /// The Who-Is for the instance, sent before its place is first watched
+    /// (#2824), couldn't be sent: nothing confirmed the place.
+    Unsent,
+    /// The discovery table was full once that Who-Is settled: the device's
+    /// own claim may have been dropped (#2824).
+    TableFull,
 }
 
 /// Whether a start asked for its subscription, and how that went.
@@ -91,7 +102,7 @@ pub(super) enum Outcome {
     /// Not asked: the hub's settings poll every point.
     PollOnly,
     /// Asked: the subscription, or the device's refusal or silence.
-    Asked(Result<ManagedCOVSubscription, Error>),
+    Asked(Result<ManagedCovSubscription, Error>),
 }
 
 /// The properties `point` reads, each with its element: for a poll, and
@@ -128,7 +139,11 @@ pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> BatchRow<u
 /// unless the read had no answer or the device refused the service before.
 /// When neither the discovery table nor an earlier read knows the instance
 /// at the address, it is read once by the wildcard instance after the
-/// first read is answered, and remembered for the address (#2603).
+/// first read is answered, and remembered for the address (#2603). A
+/// following point's place, unless confirmed already, is settled first as
+/// a handle's first placement is, one Who-Is for the instance before its
+/// claims are asked (#2824): two or more that may be the device give the
+/// point up as unconfirmed, nothing read or subscribed.
 pub(super) async fn start<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     shared: Arc<Shared>,
@@ -137,6 +152,28 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let (process, point) = (shared.process, &shared.point);
     let address = &address;
     let client = &inner.client;
+    if let Binding::Follows { instance, network } = point.device {
+        let key = client.key(network, instance);
+        let skipped = match client.settle_place(key, address).await {
+            Settled::Ambiguous => Some(Skipped::Ambiguous),
+            Settled::Unsent => Some(Skipped::Unsent),
+            Settled::TableFull => Some(Skipped::TableFull),
+            Settled::Here | Settled::Open => None,
+        };
+        if skipped.is_some() {
+            return Started {
+                target: None,
+                before: None,
+                vouched: false,
+                instance: Some(instance),
+                first: None,
+                read_at: None,
+                outcome: Outcome::NotAsked,
+                cov: client.cov_known(address, &point.watched),
+                skipped,
+            };
+        }
+    }
     let said = client.said(address);
     let before = match said {
         Some(said) => Some(said),
@@ -283,7 +320,8 @@ async fn read<T: TransportPort + 'static>(
             .await
             .map_err(device_error)
         {
-            Ok(data) => Ok(vec![(property, Ok(data))]),
+            // The client's own buffer, of this value alone: kept as it is.
+            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
             // A request never sent fails the first read as it does for a
             // whole object's (`Reader::properties`, #2610), not as a row.
             Err(error) if unreachable(&error) || failed_locally(&error) => Err(error),
@@ -301,7 +339,21 @@ async fn read<T: TransportPort + 'static>(
     )
     .await;
     client.settle(&reader);
-    read.map_err(device_error)
+    // The hub keeps these rows past the read: an RPM answer's values are
+    // copied out of it, a ReadProperty value keeps its own buffer.
+    read.map(kept).map_err(device_error)
+}
+
+/// `rows` with each value in a buffer of its own, for the hub to keep
+/// ([`owned_octets`]): a ReadPropertyMultiple value is a slice of that whole
+/// answer, which a point's snapshot and its samples would otherwise keep
+/// alive for as long as they hold the value, so it is copied out at its own
+/// size; a ReadProperty value already holds the client's buffer alone and
+/// is kept as it is.
+pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
+    rows.into_iter()
+        .map(|(property, value)| (property, value.map(|raw| Bytes::from(owned_octets(raw)))))
+        .collect()
 }
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
@@ -311,11 +363,11 @@ async fn subscribe<T: TransportPort + 'static>(
     (target, address): (Station, &DeviceAddress),
     process: u32,
     point: &Point,
-) -> Result<ManagedCOVSubscription, Error> {
+) -> Result<ManagedCovSubscription, Error> {
     let options = &inner.options;
     let client = inner.client.low_level();
     let limits = inner.client.limits();
-    let managed = ManagedCOVSubscriptionOptions::default()
+    let managed = ManagedCovSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
         .with_renewal_gate(limits.gate(address));
     // The first request goes under this turn; renewals take the gate
@@ -454,7 +506,12 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         None => Vec::new(),
     };
     Polled {
-        rows: read_rows,
+        // The hub keeps these rows past the poll: an RPM answer's values are
+        // copied out of it, a ReadProperty value keeps its own buffer.
+        rows: read_rows
+            .into_iter()
+            .map(|(key, rows)| (key, rows.map(kept)))
+            .collect(),
         stopped,
         unread,
         answered,
@@ -572,7 +629,7 @@ pub(super) async fn cancel<T: TransportPort + 'static>(
     process: u32,
     (point, address): (Point, DeviceAddress),
     target: Station,
-    managed: Option<ManagedCOVSubscription>,
+    managed: Option<ManagedCovSubscription>,
 ) -> bool {
     let client = inner.client.low_level();
     let limits = inner.client.limits();

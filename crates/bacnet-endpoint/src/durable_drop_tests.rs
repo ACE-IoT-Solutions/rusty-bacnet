@@ -150,15 +150,12 @@ fn add_class(endpoint: &mut Endpoint, class: NotificationClass) {
         .unwrap();
 }
 
-/// A started session of `role` on the capture link, holding a Device and
-/// `class`.
-async fn started_with(role: SessionRole, class: NotificationClass) -> Endpoint {
-    let mut endpoint = Endpoint::new(role);
-    let db = crate::DeviceIdentity::new(123, 42)
-        .unwrap()
-        .build_database()
-        .unwrap();
-    endpoint.session = endpoint.session.with_database(db);
+/// A started session on the capture link serving Device 123 with the
+/// read-only server, its database holding `class`. (Before #2617 PR 5b these
+/// cases ran on client-only and server-only sessions too; a node with a
+/// database now always serves it.)
+async fn started_with(class: NotificationClass) -> Endpoint {
+    let mut endpoint = Endpoint::new(Kind::Device).await;
     add_class(&mut endpoint, class);
     endpoint.start(false).await;
     endpoint
@@ -217,13 +214,10 @@ async fn thread_was_free(
     progress: std_mpsc::Sender<()>,
     watchdog: std::thread::JoinHandle<bool>,
 ) -> bool {
-    timeout(WAIT * 3, async {
-        while weak.strong_count() > 0 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(WAIT * 3, "every handle on the database to go", async || {
+        weak.strong_count() == 0
     })
-    .await
-    .expect("every handle on the database went");
+    .await;
     tokio::spawn(async move {
         let _ = progress.send(());
     })
@@ -254,9 +248,9 @@ async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
     for stop_first in [true, false] {
         let storage = Storage::holding();
         let (class, dropped_on) = reporting_class(&storage);
-        let mut endpoint = started_with(SessionRole::ClientOnly, class).await;
+        let mut endpoint = started_with(class).await;
         if stop_first {
-            bounded(endpoint.session.stop()).await.unwrap();
+            bounded_for(STEP, endpoint.session.stop()).await.unwrap();
         }
         let db = database(&endpoint);
         // For the stopped case, stage after the stop, so this fixture still
@@ -284,7 +278,7 @@ async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
 async fn a_server_role_let_go_of_last_drops_the_database_off_the_runtime() {
     let storage = Storage::holding();
     let (class, dropped_on) = reporting_class(&storage);
-    let endpoint = started_with(SessionRole::ServerOnly, class).await;
+    let endpoint = started_with(class).await;
     let db = database(&endpoint);
     // Keep an unfinished save for the final holder's Drop.
     let go = stage_held_save(&db, &storage).await;
@@ -304,7 +298,7 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
     let storage = Storage::holding();
     let (class, dropped_on) = reporting_class(&storage);
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
+    let mut endpoint = unstarted_source(recipient, None).await;
     add_class(&mut endpoint, class);
     endpoint.start(false).await;
     let db = database(&endpoint);
@@ -314,10 +308,8 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
     let reading = Arc::clone(&db).read_owned().await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let read = endpoint.read(direct_read());
-    bounded(async {
-        while source.available_operations() == 64 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the read to take an operation", async || {
+        source.available_operations() != 64
     })
     .await;
     drop(source);
@@ -333,7 +325,7 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
         thread_was_free(weak, progress, watchdog).await,
         "the source Audit runtime held the runtime's thread"
     );
-    assert!(bounded(read).await.unwrap().is_err());
+    assert!(bounded_for(STEP, read).await.unwrap().is_err());
     dropped_off_the_runtime(dropped_on, &storage).await;
 }
 
@@ -342,23 +334,44 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     let storage = Storage::holding();
     let (class, dropped_on) = reporting_class(&storage);
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
+    let mut endpoint = unstarted_source(recipient, None).await;
     add_class(&mut endpoint, class);
+    // On the wall clock: the Number task, which takes its waits as the
+    // session starts on this thread, listens briefly.
+    bacnet_network::network_number::waits_for_tests(Some(
+        bacnet_network::network_number::NumberWaits::for_tests(
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            bacnet_network::network_number::CUE_HOLD_MIN,
+            bacnet_network::network_number::CUE_HOLD_MAX,
+        ),
+    ));
     endpoint.start(false).await;
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     // A learned number makes the Number task upgrade its handle and wait to
     // read the database for the source recipient, which this write holds.
+    // It is learned as from a router (#2839): the announcement has the
+    // session ask, the answer comes in that question's window, and no
+    // router answers the query the window ends in.
     let writing = Arc::clone(&db).write_owned().await;
     let before = Arc::strong_count(&db);
     let [high, low] = THIS_NETWORK.to_be_bytes();
     let announcement = Bytes::copy_from_slice(&[1, 0x80, 0x13, high, low, 0]);
+    endpoint
+        .deliver(mac(ROUTER), announcement.clone(), true)
+        .await;
+    assert_eq!(endpoint.next().await.npdu.as_ref(), WHAT_IS);
     endpoint.deliver(mac(ROUTER), announcement, true).await;
-    bounded(async {
-        while Arc::strong_count(&db) == before {
-            tokio::task::yield_now().await;
-        }
-    })
+    assert_eq!(
+        endpoint.next().await.npdu.as_ref(),
+        [1, 0x80, 0x00, high, low]
+    );
+    spin_until_for(
+        STEP,
+        "the announcement to take a handle on the database",
+        async || Arc::strong_count(&db) != before,
+    )
     .await;
     let weak = Arc::downgrade(&db);
     drop(db);
@@ -378,7 +391,7 @@ async fn a_registered_number_owner_lets_its_database_go_off_the_runtime() {
     let storage = Storage::holding();
     let (class, dropped_on) = reporting_class(&storage);
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, Some(THIS_NETWORK));
+    let mut endpoint = unstarted_source(recipient, Some(THIS_NETWORK)).await;
     add_class(&mut endpoint, class);
     endpoint.start(false).await;
     let db = database(&endpoint);

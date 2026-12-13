@@ -1,6 +1,7 @@
 //! Configured builders preserve behavior when their transport type is erased.
 use bacnet_benchmarks::sc_helpers::*;
 use bacnet_client::client::{BACnetClient, ScClientBuilder};
+use bacnet_test_support::{bounded, bounded_for, spin_until};
 use bacnet_transport::{
     any::AnyTransport,
     bip::{BbmdOptions, BipMode, BipTransport, ForeignDeviceConfig},
@@ -22,12 +23,6 @@ mod options;
 mod port_retry;
 #[path = "client_build_any/sc_lifecycle.rs"]
 mod sc_lifecycle;
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("builder test barrier timed out")
-}
 
 fn invalid_sc(builder: ScClientBuilder, case: usize) -> (ScClientBuilder, &'static str) {
     match case {
@@ -57,7 +52,7 @@ fn invalid_sc(builder: ScClientBuilder, case: usize) -> (ScClientBuilder, &'stat
         9 => (builder.proposed_window_size(128), "proposed-window-size"),
         _ => (
             builder.min_request_interval_ms(3_600_001),
-            "min-request-interval",
+            "minimum request interval",
         ),
     }
 }
@@ -123,7 +118,7 @@ async fn bip_builders_preserve_foreign_mode_and_registration_status() {
 }
 
 async fn foreign_registration<T: TransportPort + 'static>(
-    mut client: BACnetClient<T>,
+    client: BACnetClient<T>,
     peer: &UdpSocket,
 ) {
     assert!(!client.foreign_registration().unwrap().registered);
@@ -131,10 +126,8 @@ async fn foreign_registration<T: TransportPort + 'static>(
     let (n, from) = bounded(peer.recv_from(&mut buf)).await.unwrap();
     assert_eq!(&buf[..n], &[0x81, 5, 0, 6, 0, 75]);
     peer.send_to(&[0x81, 0, 0, 6, 0, 0], from).await.unwrap();
-    bounded(async {
-        while !client.foreign_registration().unwrap().registered {
-            tokio::task::yield_now().await;
-        }
+    spin_until("the BBMD's ACK to register the client", async || {
+        client.foreign_registration().unwrap().registered
     })
     .await;
     assert!(
@@ -162,7 +155,7 @@ async fn bip_build_any_keeps_bbmd_policy_and_shared_address_validation() {
         max_ttl: 123,
         ..Default::default()
     };
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .mode(BipMode::Bbmd(BbmdOptions {
@@ -238,7 +231,7 @@ fn lost(port: u16, error: Error) -> std::io::Result<()> {
     panic!("the build failed on a free port {port}: {error}")
 }
 
-async fn shared_address<T: TransportPort + 'static>(mut client: BACnetClient<T>, port: u16) {
+async fn shared_address<T: TransportPort + 'static>(client: BACnetClient<T>, port: u16) {
     assert_eq!(
         client.transport().bip_broadcast_endpoint(),
         Some(std::net::SocketAddrV4::new(
@@ -279,7 +272,7 @@ async fn bip6_builders_preserve_explicit_and_random_identity_and_interface() {
             }
             let outcome = if erased {
                 match builder.build_any().await {
-                    Ok(mut client) => {
+                    Ok(client) => {
                         let AnyTransport::Bip6(transport) = client.transport() else {
                             panic!("expected B/IPv6");
                         };
@@ -291,7 +284,7 @@ async fn bip6_builders_preserve_explicit_and_random_identity_and_interface() {
                 }
             } else {
                 match builder.build().await {
-                    Ok(mut client) => {
+                    Ok(client) => {
                         bip6_identity(client.transport(), instance).await;
                         client.stop().await.unwrap();
                         Bip6Startup::WireIdentityVerified

@@ -14,10 +14,15 @@ use serde_json::json;
 use std::net::Ipv4Addr;
 
 async fn server() -> BACnetServer<BipTransport> {
-    let mut db = ObjectDatabase::new();
+    // Color objects need a claim of revision 24 (#2846).
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::R24,
+    );
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
-            identity: bacnet_objects::DeviceIdentity::default().with_name("tags-reader"),
+            identity: bacnet_objects::DeviceIdentity::default()
+                .with_name("tags-reader")
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
             ..DeviceConfig::default()
         })
         .unwrap(),
@@ -44,6 +49,10 @@ async fn server() -> BACnetServer<BipTransport> {
         db.add(Box::new(object)).unwrap();
     }
     BACnetServer::bip_builder()
+        .device(
+            bacnet_objects::DeviceIdentity::default()
+                .with_protocol_revision(bacnet_types::protocol_revision::ProtocolRevision::R24),
+        )
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .database(db)
@@ -85,11 +94,12 @@ async fn cli_tags_whole_read_has_named_values_in_existing_json_schema() {
     let output = read(&target(&server), "json", "read", "color:1", "tags").await;
     server.stop().await.unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&output).unwrap();
-    // The typed form sits beside the text (#2078).
+    // The typed form sits beside the text (#2078), each element's text as
+    // the text shows it, its name quoted (#2993).
     assert_eq!(
         value.as_object_mut().unwrap().remove("decoded"),
         Some(
-            json!([{"element": "name-value", "text": "exhaust"}, {"element": "name-value", "text": "floor = 3"}])
+            json!([{"element": "name-value", "text": "\"exhaust\""}, {"element": "name-value", "text": "\"floor\"=3"}])
         )
     );
     assert_eq!(
@@ -173,9 +183,9 @@ async fn cli_tags_rp_and_rpm_table_json_preserve_shapes_and_property_errors() {
         mixed,
         json!([
             {"object":"COLOR:1","property":"TAGS","value":"[\"exhaust\", \"floor\"=3]",
-             "decoded":[{"element":"name-value","text":"exhaust"},{"element":"name-value","text":"floor = 3"}]},
+             "decoded":[{"element":"name-value","text":"\"exhaust\""},{"element":"name-value","text":"\"floor\"=3"}]},
             {"object":"COLOR:1","property":"TAGS[1]","value":"\"exhaust\"",
-             "decoded":{"element":"name-value","text":"exhaust"}},
+             "decoded":{"element":"name-value","text":"\"exhaust\""}},
             {"object":"COLOR:1","property":"TAGS[0]","value":"2","decoded":2},
             {"object":"COLOR:1","property":"OBJECT_NAME","value":"\"color\"","decoded":"color"},
             {"object":"COLOR:1","property":"PROFILE_NAME","value":"ERROR: PROPERTY:UNKNOWN_PROPERTY"}

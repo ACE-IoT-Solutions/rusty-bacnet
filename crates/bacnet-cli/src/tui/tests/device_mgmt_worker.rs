@@ -166,6 +166,7 @@ fn a_session_that_expires_before_the_confirm_sends_nothing() {
             workspace: true,
             run: "this-run".into(),
             ledger: Vec::new(),
+            refused: None,
         }),
     );
     worker(
@@ -191,7 +192,13 @@ fn a_session_that_expires_before_the_confirm_sends_nothing() {
     advance(&mut app, CONFIRM_GUARD);
     type_text(&mut app, &LAB.to_string());
     let commands = press(&mut app, KeyCode::Enter);
-    let [Command::Safety(SafetyCommand::Declined { change })] = commands.as_slice() else {
+    let [
+        Command::Safety(SafetyCommand::Declined {
+            change,
+            ended: false,
+        }),
+    ] = commands.as_slice()
+    else {
         panic!("{commands:?}");
     };
     let Change::Device(request) = change else {
@@ -225,6 +232,7 @@ fn a_password_prompt_left_open_expires() {
             workspace: true,
             run: "this-run".into(),
             ledger: Vec::new(),
+            refused: None,
         }),
     );
     worker(

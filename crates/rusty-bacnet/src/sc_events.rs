@@ -121,6 +121,34 @@ impl PyScEvent {
         })
     }
 
+    /// For a `"tls"` cause that is a refusal by this end's key-exchange
+    /// policy (#2871): a dict with `kind`, `policy`, `negotiated`, `detail`
+    /// and `hint`. None for every other cause. The hint says what to check;
+    /// a failed handshake is never by itself a reason to lower the policy.
+    #[getter]
+    fn key_exchange_failure(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.cause_of() {
+            Some(ScDisconnectCause::Tls(bacnet_transport::sc::ScTlsFailure::KeyExchange(
+                failure,
+            ))) => crate::sc_peer::key_exchange_failure_dict(py, *failure).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// For a `"tls"` cause that is this end refusing the hub's certificate
+    /// chain for its length (#2889): a dict with `presented`, the leaf
+    /// included, and `limit`, this end's `sc_peer_chain_limit`. None for
+    /// every other cause.
+    #[getter]
+    fn peer_chain_refusal(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.cause_of() {
+            Some(ScDisconnectCause::Tls(failure)) => {
+                crate::sc_peer::peer_chain_refusal_dict(py, *failure)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Diagnostic text for a `"websocket"`, `"tls"` or `"other"` cause. Not
     /// stable: show it, don't match on it.
     #[getter]

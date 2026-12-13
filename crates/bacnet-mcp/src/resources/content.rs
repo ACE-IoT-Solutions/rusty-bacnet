@@ -83,7 +83,12 @@ pub(super) async fn point<T: TransportPort + 'static>(
                 .map_err(failed)?;
             read.readings
                 .into_iter()
-                .map(|reading| (reading.property, reading.value.map(|value| value.raw)))
+                .map(|reading| {
+                    (
+                        reading.property,
+                        reading.value.map(|value| value.raw.into()),
+                    )
+                })
                 .collect()
         }
         Watched::Property { property, index } => {
@@ -93,7 +98,7 @@ pub(super) async fn point<T: TransportPort + 'static>(
                 index,
             };
             match device.handle.read(wanted).await {
-                Ok(value) => vec![(property, Ok(value.raw))],
+                Ok(value) => vec![(property, Ok(value.raw.into()))],
                 Err(error) if error.unreachable() || error.failed_locally() => {
                     return Err(failed(error));
                 }
@@ -131,9 +136,18 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
                 object: point.object,
                 property: *property,
                 index,
-                value: value.clone().map(|raw| {
-                    tool_value(point.object.object_type(), *property, index, raw, units)
-                }),
+                value: value
+                    .as_ref()
+                    .map(|raw| {
+                        tool_value(
+                            point.object.object_type(),
+                            *property,
+                            index,
+                            raw.to_vec(),
+                            units,
+                        )
+                    })
+                    .map_err(Clone::clone),
             };
             result_row(
                 point.device,
@@ -470,6 +484,13 @@ pub(super) fn session<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
         body["routed_paths"] =
             serde_json::to_value(client.routed_paths()).expect("routed paths serialize");
     }
+    // On BACnet/SC: the hub connection, and what TLS negotiated on it
+    // (#2871). Read-only: the policy is set in the profile.
+    if let Some(security) =
+        transport_security(ctx.client.as_ref().and_then(|client| client.sc_link()))
+    {
+        body["transport_security"] = security;
+    }
     // Attached to the TUI: whether a write could be confirmed there now
     // (#2185). Read-only: only the person at the TUI arms it.
     if let Some(pane) = &ctx.pane {
@@ -493,8 +514,28 @@ pub(super) fn session<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
     body
 }
 
+/// `transport_security` of the session resource: the client's BACnet/SC
+/// link as `bacnet_ops` reports it, under that report's own field names,
+/// with the note for an agent that a failure is no reason to ask for a
+/// lower policy. Absent on every other transport.
+pub(crate) fn transport_security(
+    link: Option<bacnet_ops::sc_report::ScLinkReport>,
+) -> Option<Value> {
+    let mut security = serde_json::to_value(link?).expect("an SC link report serializes");
+    security["transport"] = json!("BACnet/SC");
+    security["note"] = json!(
+        "Only tls.leaf describes authentication, and only the leaf certificate. The policy is \
+         set in the profile; a failed handshake is never by itself a reason to lower it."
+    );
+    Some(security)
+}
+
 /// This principal's ledger entries in effect, read from the workspace's
-/// ledger (which the TUI shares): none when the server can't write.
+/// ledger (which the TUI shares): none when the server can't write. A
+/// ledger file that can't be used lists none, and `refused` says why
+/// (#2985). Each value is shown as its bytes read (the ledger makes the
+/// text again on load), and every text from the file is cleaned and cut
+/// short.
 pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
     let Some(workspace) = &ctx.policy.writes.workspace else {
         return json!({
@@ -502,14 +543,16 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
             "note": "this server can't write, so its ledger is empty",
         });
     };
-    let entries: Vec<Value> = bacnet_tool::safety::ledger::Ledger::open(&workspace.dir)
-        .map(|ledger| ledger.entries().to_vec())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| {
-            e.origin.front_end == bacnet_tool::safety::FrontEnd::Mcp
-                && e.origin.principal.as_deref() == Some(ctx.principal.as_str())
-        })
+    let ledger = match bacnet_tool::safety::ledger::Ledger::open(&workspace.dir) {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            return json!({ "entries": [], "refused": ToolError::ledger(&error).json() });
+        }
+    };
+    let entries: Vec<Value> = ledger
+        .entries()
+        .iter()
+        .filter(|e| crate::tools::revert::ours(e, &ctx.principal))
         .map(|e| {
             json!({
                 "ledger_id": e.id,
@@ -517,7 +560,7 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
                 "written": crate::untrusted::clean(&e.written.text, ctx.policy.caps.text).0,
                 "undo": e.undo().map(|u| crate::untrusted::clean(&u.text, ctx.policy.caps.text).0),
                 "state": e.state,
-                "at": e.at,
+                "at": crate::untrusted::clean(&e.at, 40).0,
             })
         })
         .collect();

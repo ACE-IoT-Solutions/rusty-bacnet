@@ -30,7 +30,7 @@ impl BipReceiveHealthSnapshot {
 }
 
 /// A handle to a B/IP transport's current receive loop, including after a restart.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BipReceiveHealth {
     current: Arc<Mutex<Weak<Mutex<BipReceiveHealthSnapshot>>>>,
 }

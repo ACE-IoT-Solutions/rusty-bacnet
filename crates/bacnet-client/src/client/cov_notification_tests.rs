@@ -8,8 +8,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier, RejectReason};
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::sync::broadcast::error::RecvError;
 
-pub(super) fn cov_notification(process_id: u32) -> COVNotificationRequest {
-    COVNotificationRequest {
+pub(super) fn cov_notification(process_id: u32) -> CovNotificationRequest {
+    CovNotificationRequest {
         subscriber_process_identifier: process_id,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 100).unwrap(),
         monitored_object_identifier: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
@@ -23,12 +23,12 @@ pub(super) fn cov_notification(process_id: u32) -> COVNotificationRequest {
     }
 }
 
-fn received_cov_notification(process_id: u32) -> COVEvent {
-    COVEvent::Object(ReceivedCOVNotification::new(
+fn received_cov_notification(process_id: u32) -> CovEvent {
+    CovEvent::Object(ReceivedCOVNotification::new(
         cov_notification(process_id),
         &[],
         &None,
-        COVNotificationDelivery::Unconfirmed,
+        CovNotificationDelivery::Unconfirmed,
     ))
 }
 
@@ -89,7 +89,7 @@ async fn cov_notification_channel_uses_configured_capacity() {
         );
     }
     let (transport, _) = LoopbackTransport::pair(vec![0x20], vec![0x21]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .cov_channel_capacity(1)
         .build()
@@ -111,7 +111,7 @@ async fn unconfirmed_cov_notification_includes_source_and_delivery() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut _peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -138,7 +138,7 @@ async fn unconfirmed_cov_notification_includes_source_and_delivery() {
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
-    assert_eq!(received.delivery, COVNotificationDelivery::Unconfirmed);
+    assert_eq!(received.delivery, CovNotificationDelivery::Unconfirmed);
     assert_eq!(&received.source_mac[..], &peer_mac);
     assert_eq!(received.source_network, Some(200));
     assert_eq!(
@@ -161,7 +161,7 @@ async fn confirmed_cov_notification_enqueues_and_sends_simple_ack() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -196,7 +196,7 @@ async fn confirmed_cov_notification_enqueues_and_sends_simple_ack() {
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(&received.source_mac[..], &peer_mac);
     assert_eq!(received.source_network, None);
     assert_eq!(received.source_address, None);
@@ -222,7 +222,7 @@ async fn confirmed_cov_notification_routes_ack_to_npdu_source() {
     let (client_transport, mut router_transport) =
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -257,7 +257,7 @@ async fn confirmed_cov_notification_routes_ack_to_npdu_source() {
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
-    assert_eq!(received.delivery, COVNotificationDelivery::Confirmed);
+    assert_eq!(received.delivery, CovNotificationDelivery::Confirmed);
     assert_eq!(&received.source_mac[..], &router_mac);
     assert_eq!(received.source_network, Some(300));
     assert_eq!(
@@ -293,10 +293,10 @@ async fn confirmed_cov_notification_ack_policy_can_reject() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .confirmed_cov_notification_ack_policy(|received| {
-            assert_eq!(received.delivery(), COVNotificationDelivery::Confirmed);
+            assert_eq!(received.delivery(), CovNotificationDelivery::Confirmed);
             ConfirmedCOVNotificationResponse::Reject(RejectReason::OTHER)
         })
         .build()
@@ -351,7 +351,7 @@ async fn confirmed_cov_notification_ack_policy_can_suppress_response() {
     let (client_transport, mut peer_transport) =
         LoopbackTransport::pair(client_mac.clone(), peer_mac.clone());
     let mut peer_rx = peer_transport.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .confirmed_cov_notification_ack_policy(|_| ConfirmedCOVNotificationResponse::NoResponse)
         .build()

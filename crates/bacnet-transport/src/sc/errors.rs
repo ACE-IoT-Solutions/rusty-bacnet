@@ -6,6 +6,7 @@ use std::io;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
+use super::{ScAuthenticationFailure, ScKeyExchangeFailure};
 use crate::sc_frame::ScFunction;
 
 /// Specific WebSocket failure kind observed by the BACnet/SC connect path.
@@ -195,6 +196,21 @@ pub enum ScTlsFailure {
     /// The peer offered no TLS version or cipher suite in common, such as a
     /// hub that speaks only TLS 1.2 (BACnet/SC needs TLS 1.3).
     PeerIncompatible,
+    /// This end's key-exchange policy decided the outcome (#2871): the peer
+    /// has no group the policy allows, or appears not to. It is never a
+    /// reason to lower the policy; see [`ScKeyExchangeFailure`].
+    KeyExchange(ScKeyExchangeFailure),
+    /// This end's authentication policy decided the outcome (#2872): the
+    /// peer's certificates or handshake signature are outside the policy,
+    /// or appear to be. It is never a reason to lower the policy; see
+    /// [`ScAuthenticationFailure`].
+    Authentication(ScAuthenticationFailure),
+    /// The peer sent a handshake message larger than the TLS library takes
+    /// (64 KiB less one byte in rustls 0.23, with no setting). In practice
+    /// it is the Certificate message: a long chain of large certificates,
+    /// such as nine at ML-DSA-87 (#2872). The remedy is a shorter chain at
+    /// the peer, not a setting here.
+    HandshakeMessageTooLarge,
     /// Any other TLS failure.
     Other,
 }
@@ -221,12 +237,34 @@ pub enum ScCertificateRejection {
     /// Signed with an algorithm this node does not support, so the
     /// signature could not be checked at all.
     UnsupportedSignatureAlgorithm,
-    /// The certificate does not name the host the URL dials.
+    /// The certificate does not name the host the URL dials. Every check
+    /// the TLS library makes before the name passed: the chain is trusted
+    /// and in date. A hub dial with its
+    /// [`ScHubNameCheck`](super::ScHubNameCheck) off never gives this.
     NameMismatch,
+    /// The hub's certificate passed every other check, but its key matches
+    /// none of this node's [`ScHubKeyPins`](super::ScHubKeyPins) (#2855).
+    /// Only a hub dial checks pins.
+    KeyNotPinned {
+        /// The pin of the key the hub presented. It says what the hub
+        /// holds, not what to pin: take a pin from the hub's certificate
+        /// file, confirmed out of band.
+        presented: super::ScKeyPin,
+    },
     /// The certificate's extended key usage does not allow its role.
     WrongPurpose,
     /// Revoked.
     Revoked,
+    /// The peer presented more certificates than this node's
+    /// [`ScPeerChainLimit`](super::ScPeerChainLimit) allows (#2891). Refused
+    /// on the count alone, before any certificate was checked: this says
+    /// nothing about whether the chain is trusted.
+    TooManyCertificates {
+        /// How many the peer presented, the leaf included.
+        presented: usize,
+        /// This node's limit.
+        limit: super::ScPeerChainLimit,
+    },
     /// Any other certificate problem, such as a malformed one.
     Other,
 }
@@ -291,7 +329,12 @@ pub enum ScConnectError {
         error_class: u16,
         /// BACnet Error Code value carried by the NAK.
         error_code: u16,
-        /// Optional UTF-8 details carried by the NAK.
+        /// The details the NAK carried, empty when it had none: the hub's
+        /// own text, so escaped and cut (#2909). Printable ASCII stays as
+        /// it is, but for `"`, `'` and `\`, which take a backslash; tab,
+        /// carriage return and line feed show as `\t`, `\r` and `\n`, and
+        /// any other character as `\u{..}`. Past 256 characters it is cut
+        /// and ends with `… (N more characters)`.
         error_details: String,
         /// Whether a duplicate-VMAC NAK caused the transport to reseed its local VMAC.
         duplicate_vmac_reseeded: bool,

@@ -39,11 +39,14 @@ async fn preflight(reported: bool, refused: Vec<(Vec<u8>, Option<u8>)>) {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut endpoint = if reported {
-        session(write_database(false), SessionRole::ClientOnly, &sink)
+        session(write_database(false), &sink).await
     } else {
-        bare_session(SessionRole::ClientOnly, SessionConfig::default())
+        bare_session().await
     };
     endpoint.start().await.unwrap();
+    if reported {
+        unclocked(&endpoint).await;
+    }
     let client = client_of(&endpoint);
     let unsent = |requests: &mut bacnet_network::layer::ApduReceiver, what: &str| {
         let stray = requests.try_recv().map(|sent| decode_apdu(sent.apdu));
@@ -116,9 +119,10 @@ async fn preflight(reported: bool, refused: Vec<(Vec<u8>, Option<u8>)>) {
 async fn source_write_before_admission_cancel_and_after_admission_retry_are_bounded() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    let mut session = session(write_database(false), &sink).await;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let db = Arc::clone(session.database.as_ref().unwrap());
     let guard = db.write().await;
@@ -128,7 +132,7 @@ async fn source_write_before_admission_cancel_and_after_admission_retry_are_boun
         PropertyIdentifier::PRESENT_VALUE,
         None,
     );
-    eventually(WAIT, "a source operation is in use", async || {
+    wait_until_for(WAIT, "a source operation is in use", async || {
         session
             .source_audit
             .as_ref()
@@ -208,7 +212,7 @@ async fn source_write_empty_recipient_list_success_and_empty_scalar_remote_error
     )
     .await
     .unwrap();
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     for (object, property, success) in [
@@ -244,8 +248,8 @@ async fn source_write_empty_recipient_list_success_and_empty_scalar_remote_error
 async fn source_write_wrong_service_error_cannot_finish_or_steal_retry_identity() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    let mut session = session(write_database(false), &sink).await;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let pending = start_write(

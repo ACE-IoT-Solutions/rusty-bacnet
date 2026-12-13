@@ -14,13 +14,17 @@ fn direct_to_peer() -> Station {
     direct_read()
 }
 
-/// A started ClientOnly source session reporting to Device 999 at `SINK`,
+/// A started source session reporting to Device 999 at `SINK`,
 /// pacing its requests `interval_ms` apart, that has made one audited read
 /// of the peer.
 async fn paced_source(interval_ms: u64) -> Endpoint {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = interval_ms;
+    let mut endpoint = unstarted_source(recipient, None).await;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_millis(interval_ms));
     endpoint.start(false).await;
     audited_read(&mut endpoint, direct_to_peer(), SINK).await;
     endpoint
@@ -55,7 +59,7 @@ async fn a_waiting_audited_read_holds_no_slot_or_database_lock() {
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    bounded(read).await.unwrap().unwrap();
+    bounded_for(STEP, read).await.unwrap().unwrap();
     drop(source);
     endpoint.stop().await;
 }
@@ -85,13 +89,13 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
         let weak = Arc::downgrade(endpoint.session.database.as_ref().unwrap());
         let read = waiting_read(&endpoint).await;
         let endpoint = if stop {
-            bounded(endpoint.session.stop()).await.unwrap();
+            bounded_for(STEP, endpoint.session.stop()).await.unwrap();
             Some(endpoint)
         } else {
             drop(endpoint);
             None
         };
-        let error = bounded(read).await.unwrap().unwrap_err();
+        let error = bounded_for(STEP, read).await.unwrap().unwrap_err();
         assert!(
             matches!(error, Error::RequestCutOff { sent: false }),
             "stopped {stop}: {error:?}"
@@ -99,7 +103,7 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
         // The waiter no longer holds the source, so nothing of the session
         // keeps the database once the session itself is gone.
         drop(endpoint);
-        crate::session::eventually::eventually(
+        bacnet_test_support::wait_until_for(
             Duration::from_secs(2),
             "the dropped session lets go of the database",
             async || weak.strong_count() == 0,
@@ -110,20 +114,19 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
 
 #[tokio::test(start_paused = true)]
 async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
-    let mut endpoint = Endpoint::new(SessionRole::ClientOnly);
-    let db = crate::DeviceIdentity::new(123, 42)
-        .unwrap()
-        .build_database()
-        .unwrap();
-    endpoint.session = endpoint.session.with_database(db);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
+    let mut endpoint = Endpoint::new(Kind::Silent).await;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
     endpoint.start(true).await;
     let read = endpoint.read(direct_to_peer());
     let (_, request) = endpoint.request().await;
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    bounded(read).await.unwrap().unwrap();
+    bounded_for(STEP, read).await.unwrap().unwrap();
     let answered = Instant::now();
     // The same MAC on another network is another device: it goes at once.
     let read = endpoint.read(routed_read(REMOTE_NETWORK));
@@ -133,7 +136,7 @@ async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
     endpoint
         .deliver_apdu(ack(&request, 5), mac(ROUTER), peer_on(REMOTE_NETWORK))
         .await;
-    bounded(read).await.unwrap().unwrap();
+    bounded_for(STEP, read).await.unwrap().unwrap();
     // Routed to this network, it is the station read first: it waits for
     // the interval from that read's answer.
     let read = endpoint.read(routed_read(THIS_NETWORK));
@@ -143,6 +146,6 @@ async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    bounded(read).await.unwrap().unwrap();
+    bounded_for(STEP, read).await.unwrap().unwrap();
     endpoint.stop().await;
 }

@@ -345,7 +345,7 @@ pub struct RoutedTarget<'a> {
 /// local routers using NPDU destination addressing.
 /// See the [receive-queue contract](self#receive-queue-admission) for raw/tracked
 /// receiver choices, admission limits, drop attribution and lifecycle.
-/// An inbound frame from a link-layer source MAC longer than
+/// An inbound frame from a link-layer source MAC that is empty or longer than
 /// [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN), or whose DLEN or SLEN is past it, is dropped
 /// before admission and counted by [`Self::address_length_drops`]; one whose
 /// DNET 0xFFFF carries a DADR is dropped and counted by
@@ -796,8 +796,8 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
 
     /// Inbound NPDUs dropped since this layer was created because an address
     /// in them was past [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN): their DLEN or SLEN
-    /// (#1141), or the link-layer source MAC the transport reported (#1198).
-    /// Saturates at `u64::MAX`.
+    /// (#1141), or the link-layer source MAC the transport reported (#1198);
+    /// also those from an empty source MAC (#2851). Saturates at `u64::MAX`.
     ///
     /// Only routers answer an NPDU with Reject-Message-To-Network (Clause
     /// 6.6.3.5), so this non-router layer discards the NPDU and counts it.
@@ -981,7 +981,7 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
 
     async fn assert_sc_socket_closed_after_drop(ws_hub: &LoopbackWebSocket, context: &str) {
@@ -1010,7 +1010,7 @@ mod tests {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &heartbeat);
         assert!(
-            ws_hub.send(&buf).await.is_err(),
+            ws_hub.send(buf.freeze()).await.is_err(),
             "{context} must reject post-drop Heartbeat-Request on the closed socket"
         );
     }
@@ -1079,11 +1079,11 @@ mod tests {
         assert_eq!(msg.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(msg.destination_vmac, Some(dest_vmac));
         assert_eq!(msg.data_options.len(), 2);
-        assert_eq!(msg.data_options[0].option_type, 1);
-        assert!(msg.data_options[0].must_understand);
-        assert_eq!(msg.data_options[1].option_type, 31);
-        assert!(!msg.data_options[1].must_understand);
-        assert_eq!(msg.data_options[1].data, vec![0x12, 0x34, 0x56]);
+        assert_eq!(msg.data_options[0].option_type(), 1);
+        assert!(msg.data_options[0].must_understand());
+        assert_eq!(msg.data_options[1].option_type(), 31);
+        assert!(!msg.data_options[1].must_understand());
+        assert_eq!(msg.data_options[1].data(), vec![0x12, 0x34, 0x56]);
 
         let npdu = decode_npdu(msg.payload).unwrap();
         assert_eq!(npdu.payload, apdu);

@@ -3,6 +3,8 @@
 
 pub(crate) mod checks;
 pub(crate) mod mcp;
+#[cfg(test)]
+mod mcp_plan_tests;
 pub(crate) mod mstp;
 #[cfg(test)]
 mod mstp_tests;
@@ -12,6 +14,10 @@ mod multicast_tests;
 mod nat_tests;
 pub(crate) mod overrides;
 pub(crate) mod sc;
+#[cfg(test)]
+mod sc_authentication_tests;
+#[cfg(test)]
+mod sc_hub_check_tests;
 #[cfg(test)]
 mod sc_rounds_tests;
 #[cfg(test)]
@@ -316,6 +322,11 @@ impl Profile {
             sc_failover_url: None,
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
+            sc_key_exchange: Default::default(),
+            sc_authentication: Default::default(),
+            sc_peer_chain_limit: Default::default(),
+            sc_hub_name_check: Default::default(),
+            sc_hub_key_pins: Default::default(),
             sc_ca: None,
             sc_cert: None,
             sc_key: None,
@@ -347,6 +358,11 @@ impl Profile {
             args.sc_failover_url = sc.failover_hub_url.clone();
             args.sc_reconnect = sc.reconnect();
             args.sc_connect_timeout_ms = Some(sc.connect_timeout_ms);
+            args.sc_key_exchange = sc.key_exchange.0;
+            args.sc_authentication = sc.authentication.0;
+            args.sc_peer_chain_limit = sc.peer_chain_limit.0;
+            args.sc_hub_name_check = sc.hub_name_check.0;
+            args.sc_hub_key_pins = sc.hub_key_pins.0.clone();
             args.sc_ca = Some(sc.ca.clone());
             args.sc_cert = Some(sc.cert.clone());
             args.sc_key = Some(sc.key.clone());
@@ -368,9 +384,10 @@ impl Bip {
         if b.interface.is_multicast() || b.interface.is_broadcast() {
             return Err("interface must be a unicast IPv4 address or 0.0.0.0".into());
         }
-        if b.min_interval_ms > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
+        if b.min_interval_ms > crate::args::MAX_MIN_INTERVAL_MS {
             return Err("min_interval_ms must be at most 3600000".into());
         }
+        crate::args::check_timeout_ms(b.timeout_ms)?;
         if let Some(named) = &b.bbmd {
             // A host name's form was checked when it was read; its address
             // is checked once it resolves.

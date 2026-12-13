@@ -11,10 +11,11 @@
 //! The default vendor identifier is 555 and flows through this single identity.
 
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::bip::{BipMode, BipTransport};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::data_link::DataLink;
@@ -69,7 +70,8 @@ async fn bvlc_tables(
         .read()
         .await
         .as_ref()
-        .and_then(|session| session.bvlc_tables())
+        .and_then(|session| session.link().bip.as_ref())
+        .map(|bip| bip.tables.clone())
         .ok_or_else(|| not_running("endpoint not started"))
 }
 
@@ -108,15 +110,18 @@ impl BipEndpointConfig {
         if let Some(source) = &config.source_audit {
             source.provision(&config.identity, &mut db)?;
         }
-        let mut builder = BipEndpointBuilder::new(config.interface, config.port, config.broadcast)
+        let link = BipLink::new(config.interface, config.port, config.broadcast)
             .share_port_by_address(config.share_port_by_address)
             .share_wildcard_port(config.share_wildcard_port)
-            .role(SessionRole::Both)
-            .queue_capacity(config.queue_capacity)
-            .client_timers(config.apdu_timeout_ms, config.apdu_retries)
-            .min_request_interval_ms(config.min_request_interval_ms)
             .mode(config.mode.clone())
-            .multicast(config.multicast)
+            .multicast(config.multicast);
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(config.apdu_timeout_ms))
+            .with_apdu_retries(config.apdu_retries)
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link)
+            .queue_capacity(config.queue_capacity)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
         if let Some(instance) = config.registered_network_port {
@@ -128,17 +133,19 @@ impl BipEndpointConfig {
             builder = builder.registered_network_port(oid);
         }
         if let Some(source) = &config.source_audit {
-            builder = source.bind(builder);
+            builder = source.select(builder, Some, |_| None);
         }
         // A refusal's database goes: the next start builds the objects
         // again from their registrations (#2766).
-        let mut session = builder
-            .build_session_wrapped(crate::app_transport::AppTransport::from)
-            .map_err(|refused| to_py_err(refused.into()))?;
-        if let Some(source) = &config.source_audit {
-            session = source.select(session);
-        }
-        Ok(Running::new(config.server.install(session)))
+        let session = Box::pin(
+            builder
+                .map_transport(crate::app_transport::AppTransport::from)
+                .server(config.server.builder())
+                .build(),
+        )
+        .await
+        .map_err(|refused| to_py_err(refused.into()))?;
+        Ok(Running::new(session))
     }
 }
 
@@ -207,13 +214,18 @@ impl PyBipEndpoint {
     ///     apdu_segment_timeout_ms: Keyword-only (#2617). The Device's
     ///         APDU_Segment_Timeout (default 5000), which the server and
     ///         `client()` use while they segment; positive when segmenting.
+    ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
+    ///         Device claims: 22 (default), 23 or 24; any other is a
+    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Protocol_Object_Types_Supported follow it.
     ///     device_uuid: Optional 16-byte UUID (zeros allowed for BIP-only;
     ///         stored into DEVICE_UUID, single identity source).
     ///     queue_capacity: Bounded queue capacity (must be >0, default 256).
     ///         A full queue drops and counts what it has no room for
     ///         (`status()`'s `*_full_drops`); it never ends the session.
     ///     apdu_timeout_ms / apdu_retries: The client role's APDU timeout
-    ///         and retries (default 6000 ms and 3).
+    ///         and retries (default 6000 ms and 3). The timeout must be 1 to
+    ///         4294967295, else ValueError.
     ///     read_work_limit: Keyword-only. The server's
     ///         ReadPropertyMultiple budget of result rows (must be >0,
     ///         default 256), `BACnetServer`'s `rpm_max_result_elements`: a
@@ -300,6 +312,7 @@ impl PyBipEndpoint {
         registered_network_port=None,
         *,
         apdu_segment_timeout_ms=5000,
+        protocol_revision=22,
         read_work_limit=256,
         share_port_by_address=false,
         share_wildcard_port=false,
@@ -336,6 +349,7 @@ impl PyBipEndpoint {
         apdu_retries: u8,
         registered_network_port: Option<u32>,
         apdu_segment_timeout_ms: u64,
+        protocol_revision: i128,
         read_work_limit: usize,
         share_port_by_address: bool,
         share_wildcard_port: bool,
@@ -386,6 +400,7 @@ impl PyBipEndpoint {
         }
         let min_request_interval_ms =
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
+        let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         let broadcast = parse_ipv4(broadcast_address, "broadcast_address")?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
@@ -417,6 +432,7 @@ impl PyBipEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
+            (protocol_revision, false),
         )?
         .resolve(BipTransport::new(interface_ip, port, broadcast).local_receive_apdu_capacity())
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -619,7 +635,7 @@ impl PyBipEndpoint {
         let server = super::running::server(
             self.lifecycle.session.clone(),
             "bip",
-            self.config.identity.instance(),
+            self.config.identity.clone(),
         );
         crate::py_async::future_into_py(py, server)
     }
@@ -711,7 +727,8 @@ impl PyBipEndpoint {
                 let guard = inner.read().await;
                 guard
                     .as_ref()
-                    .and_then(|session| session.foreign_registration())
+                    .and_then(|session| session.link().bip.as_ref())
+                    .map(|bip| bip.status.snapshot().foreign_registration)
                     .ok_or_else(|| not_running("endpoint not started"))?
             };
             crate::registration_dicts::registration_dict(registration)
@@ -802,6 +819,13 @@ impl PyBipEndpoint {
     #[getter]
     fn vendor_id(&self) -> u16 {
         self.config.identity.vendor_id()
+    }
+
+    /// The Protocol_Revision the device claims, from the single identity
+    /// (no I/O): the constructor's `protocol_revision` (#2846).
+    #[getter]
+    fn protocol_revision(&self) -> u16 {
+        self.config.identity.protocol_revision().get()
     }
 
     fn __repr__(&self) -> String {

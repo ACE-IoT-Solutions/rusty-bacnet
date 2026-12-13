@@ -14,9 +14,24 @@ association, overlap health, and the single pair-owner election. Provisioning al
 While a complete target or source runtime is active, `Audit_Notification_Recipient` is readable,
 required and writable, appears in Property_List and RPM REQUIRED, and has one
 Device-owned value. Its metadata retains the optional base table code and active
-Audit Reporting condition. Device Audit_Level and Auditable_Operations are not
-made mandatory. An endpoint session's server role is the full server
-(#2617), whose policy decides each write.
+Audit Reporting condition. The Device serves Audit_Level and
+Auditable_Operations beside it, also required and writable (#2960), and while
+it does they select the operations on the Device itself in place of the
+Reporter's. They start at level DEFAULT, which inherits the Reporter's, and
+every operation but READ, NOTIFICATION and SUBSCRIPTION; set them with
+`DeviceObject::set_audit_policy`, or in Python with
+`configure_audit_recipient(..., audit_level=..., auditable_operations=...)`.
+
+That change cuts both ways. With the default selection, writes to the Device,
+DeviceCommunicationControl, ReinitializeDevice, backup and restore are recorded
+even when the Reporter's own selection leaves them out. A Reporter that
+selects READ, SUBSCRIPTION or NOTIFICATION no longer gets those records for
+the Device unless the Device's selection includes them too: to audit reads of
+the Device, add READ through `set_audit_policy` or the Python
+`auditable_operations` keyword.
+
+An endpoint session's server role is the full server (#2617), whose policy
+decides each write.
 
 The standalone target uses immutable explicitly configured local or routed Device
 bindings. A routed binding whose network is this device's own number, once the
@@ -27,8 +42,8 @@ Device the same way, whether it comes with no SNET or through a router that adds
 this network's number and that MAC as SNET and SADR, so the records it causes
 name that Device as their source (#1404). The route is resolved for each notification,
 so a number learned after startup applies from the next one; a notification
-already queued or sent keeps its route. The endpoint source uses `BipEndpointBuilder::source_audit_device_binding`
-for direct IPv4 Device route facts. Observed I-Am entries are not eligible. Unlike event
+already queued or sent keeps its route. The endpoint source uses `NodeBuilder::source_audit_device_binding`
+for direct Device route facts (a socket address on a B/IP link). Observed I-Am entries are not eligible. Unlike event
 notifications, Audit never looks for a Device recipient it has no binding for: it sends no
 Who-Is and waits for no I-Am, so a Device recipient needs a configured binding (#1522). An unresolved Device provision
 may start with CONFIGURATION_ERROR; it emits no ordinary records. A live change
@@ -63,11 +78,11 @@ codec continues to represent the wider protocol grammar.
 
 In the standalone target, direct database object writes, trusted `write_local`,
 and authorized network WP/WPM share the same mutation owner. The endpoint source
-exposes `EndpointSession::write_audit_recipient(Some(value))` for trusted local
-changes in running `ClientOnly` and `Both` sessions; `None` performs unchanged
+exposes `Node::write_audit_recipient(Some(value))` for trusted local
+changes on a running node with a Device; `None` performs unchanged
 NULL relinquishment. The call uses the actual Device mutation owner and rechecks
 sealed state after taking the database lock. It does not call the inbound network
-authorizer. `Both` additionally accepts authorized network WP. An actual change prepares and reserves two
+authorizer. The node's server additionally accepts authorized network WP. An actual change prepares and reserves two
 bounded notification attempts before committing the property, its Reporter
 generation, and an owned delivery worker: one to the old and one to the new
 recipient when both resolve, or, when the old recipient is an Address the network
@@ -127,10 +142,11 @@ modules, the external `source_recipient_public` test, startup cleanup cancellati
 cases and the ingress canceled-stop test.
 
 The complete endpoint source profile replaces the old static selector and
-ownership-only mode. Select `with_source_audit_reporter` with a typed Device
-provision even at NONE. `ClientOnly` and explicitly authorized `Both` are supported;
-`ServerOnly`, non-B/IP links and Monitored_Objects are rejected before startup.
-With no source selection, provision and bindings remain inert. Startup sends no
+ownership-only mode. Select `NodeBuilder::source_audit_reporter` with a typed Device
+provision even at NONE. A node with a Device whose server decides mutations is
+supported; a silent client and Monitored_Objects are rejected before startup.
+With no source selection a provision remains inert, and a binding is refused
+at build (#2617), since it would route for nothing. Startup sends no
 notifications. Preflight validation errors leave configuration retryable. A
 profile initialization error after ingress starts joins cleanup and leaves a
 terminal session. Canceling that cleanup leaves `Stopping`; another `stop` or

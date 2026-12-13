@@ -204,6 +204,13 @@ impl ScServerBuilder {
     > {
         let mut db = self.db.take();
         let tls_config = self.check().map_err(StartError::taking(&mut db))?;
+        // Before the dial: a claim a BACnet/SC device can't make (#2852).
+        crate::local_device::check_claim_on_links(
+            &self.config.device,
+            Some(bacnet_types::data_link::DataLink::Sc),
+            &[],
+        )
+        .map_err(StartError::taking(&mut db))?;
         let db = crate::local_device::prepare_database(
             &mut self.config, db,
             bacnet_transport::sc::ScTransport::<bacnet_transport::sc_tls::TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY,
@@ -219,6 +226,8 @@ impl ScServerBuilder {
 
         let mut transport = bacnet_transport::sc::ScTransport::new(ws, self.vmac)
             .with_device_uuid(self.device_uuid)
+            // What the Network Port reports as its primary hub (#2852).
+            .with_hub_uris(self.hub_url.clone(), String::new())
             .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
             .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms);
         if let Some(rc) = self.reconnect {
@@ -235,19 +244,25 @@ impl ScServerBuilder {
                 .with_reconnect(rc);
         }
 
-        BACnetServer::start_with_clock_mode_and_bindings(
+        // Read back from the configuration the server dials with, for its
+        // PICS (#2871).
+        let algorithms = tls_config.algorithms();
+        let mut server = BACnetServer::start_with_clock_mode_and_bindings(
             self.config,
             db,
             transport,
             Some(self.clock_zone),
             self.configured_device_bindings,
         )
-        .await
+        .await?;
+        server.sc_tls = Some(algorithms);
+        Ok(server)
     }
 
     /// What `build` refuses before it takes the database or dials: the
-    /// reconnect configuration, the UUID, the bindings, the TLS policy and
-    /// every policy and budget. Gives the TLS policy, taken out.
+    /// reconnect configuration, the UUID, the identity's UUID and BACnet/SC
+    /// ports, the bindings, the TLS policy and every policy and budget.
+    /// Gives the TLS policy, taken out.
     fn check(&mut self) -> Result<bacnet_transport::sc_tls::ScNodeTlsConfig, Error> {
         if let Some(config) = &self.reconnect {
             config.validate()?;
@@ -257,6 +272,25 @@ impl ScServerBuilder {
                 "SC server builder: device_uuid is required and must not be all zero",
             ));
         }
+        // The identity's UUID and BACnet/SC ports against the link's, as
+        // the SC endpoint builder checks them (#2852); the start checks the
+        // ports again, after the dial.
+        let identity = &self.config.device;
+        if identity.device_uuid() != [0; 16] && identity.device_uuid() != self.device_uuid {
+            return Err(Error::invalid_config(
+                "SC server builder: identity device UUID must equal builder device_uuid",
+            ));
+        }
+        // An identity without a UUID takes the link's, so the Device reports
+        // the UUID the link connects with (Table 12-13, footnote 21).
+        if identity.device_uuid() == [0; 16] {
+            self.config.device = identity.clone().with_device_uuid(self.device_uuid);
+        }
+        let identity = &self.config.device;
+        bacnet_objects::device_identity::check_sc_link_ports(
+            identity.network_ports(),
+            Some(&self.vmac),
+        )?;
         // The SC link's only group address is its broadcast VMAC.
         DeviceBindingTable::from_configured(self.configured_device_bindings.clone(), |mac| {
             mac == bacnet_transport::sc_frame::BROADCAST_VMAC
@@ -288,13 +322,11 @@ pub(super) const TEST_DEVICE_UUID: [u8; 16] = [
 
 #[cfg(test)]
 pub(super) fn test_tls_config() -> bacnet_transport::sc_tls::ScNodeTlsConfig {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["node".into()]).unwrap();
+    let node = bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::names(["node"]));
     bacnet_transport::sc_tls::ScNodeTlsConfig::from_der(
-        vec![cert.der().clone()],
-        vec![cert.der().clone()],
-        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der())
-            .into(),
+        vec![node.der()],
+        vec![node.der()],
+        node.key().der(),
     )
     .unwrap()
 }

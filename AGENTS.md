@@ -5,7 +5,7 @@ Rusty BACnet is a BACnet protocol stack (ASHRAE 135-2020) in Rust, with Python (
 ## Start here
 
 1. **Read the local handoff.** It lives at `_spec/roadmap-0.15/README.md` (gitignored, local-only). It holds:
-   - project state and the current roadmap (0.15.0 shipped 2026-10-29);
+   - project state and the current roadmap (0.16.0 shipped 2026-12-05; the pre-1.0 queue is in `_spec/roadmap-1.0/README.md`);
    - the open-issue map;
    - pending and taken decisions;
    - gates, gotchas, working patterns and the release process.
@@ -45,7 +45,8 @@ Use local Codebase Memory as the first structural code-intelligence layer. The c
   - `missing_docs` is deny, and clippy warnings are errors.
   - Never panic on a poisoned std lock: take it through `bacnet_types::sync` (`locked()`, `read_locked()`, `write_locked()`, `wait_locked()`), or, where a half-done update must not be used, fail closed and mark the site `// lock-poison: fail-closed (<why>)`. `scripts/ci/check-lock-poison.py` enforces it (#2559).
   - Tests use one shared test transport, `bacnet_transport::test_transport::TestTransport` (feature `test-support`, dev-dependencies only). Don't write another `impl TransportPort` in tests: each one compiles the generic stack into the test binary again (#904, #2557). `bacnet-server`'s in-crate tests still share their own `TestTransport` until #2557 folds it onto the shared one.
-- **Timing tests.** Use Tokio's paused clock, not real sleeps or short real-time budgets.
+  - Tests build their certificates with `bacnet-test-pki` (a dev-dependency), not with rcgen by hand (#2917). Two kinds keep rcgen: content fixtures, whose tests read certificate contents made by hand on purpose (PEM and certificate inspection, `bacnet sc check`), and the public doc examples, which show what an application would write.
+- **Timing tests.** Use Tokio's paused clock, not real sleeps or short real-time budgets. Bound a step with `bacnet_test_support::bounded` and wait for a condition with its `wait_until` (moves a paused clock) or `spin_until` (holds it still), not a local `timeout` wrapper or polling loop (#2917); its module docs say which to pick and what not to add. A wait's deadline must be shorter than any timer in the code under test that could bring about what it waits for (a retransmission, a heartbeat or handshake timeout), or the test pushes that timer out; the `_for` forms take a shorter deadline. A test that proves something does not happen within a time keeps its own `timeout`.
 - **Async review checklist.**
   - Server lock order: `ObjectDatabase` before `COVTable`.
   - No lock held across an await.
@@ -107,7 +108,7 @@ Use local Codebase Memory as the first structural code-intelligence layer. The c
   - Use `CARGO_INCREMENTAL=0` for gate runs.
   - Never share a target directory across worktrees.
 - **`cargo clean`.** Run it between PRs. The root owns this step: finish validation and review, make sure no Cargo or rustc job is using the target, then clean it before the next PR's build. Keep the registry and download caches, and never clean during another agent's build or tests.
-- **Measurements.** Run performance measurements with no competing workload, one benchmark suite at a time. For a change on the request path, run the instruction counts (`perf-counts.yml`, or `scripts/perf/perf_counts.py`; `--aim none` when the change is not an optimization). The gate judges each row without the system allocator's work (its functions, the copy a moving `realloc` makes and its atomic helpers), which moves by about 200 instructions per request on heap layout alone (#2555); that work is reported in its own column, and allocation calls stay gated. Attribute a failing row (`perf_counts.py attribute`) before acting on it.
+- **Measurements.** Run performance measurements with no competing workload, one benchmark suite at a time. For a change on the request path, run the instruction counts (`perf-counts.yml`, or `scripts/perf/perf_counts.py`; `--aim none` when the change is not an optimization). For a change on a node's path (a `Node`'s ingress, seats or invoke-ID coordinator), add the node rows (`workloads: rp,wp,rpm,node`). The gate judges each row without the system allocator's work (its functions, the copy a moving `realloc` makes and its atomic helpers), which moves by about 200 instructions per request on heap layout alone (#2555); that work is reported in its own column, and allocation calls stay gated. Attribute a failing row (`perf_counts.py attribute`) before acting on it.
 - **Linux-only code** (MS/TP real-time, AF_PACKET Ethernet, kernel RS-485) is checked in local Docker. See `_spec/roadmap-0.15/06-gates-ci-and-commands.md`.
 
 ## Codex agents and models

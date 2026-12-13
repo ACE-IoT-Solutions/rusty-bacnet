@@ -13,7 +13,7 @@ use bacnet_encoding::primitives::encode_property_value;
 use bacnet_services::alarm_event::AcknowledgeAlarmRequest;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::enrollment_summary::{GetEnrollmentSummaryRequest, PriorityFilter};
 use bacnet_services::file::{FileAccessMethod, FileWriteAccessMethod};
@@ -55,13 +55,26 @@ fn validate_write_priority(priority: Option<u8>) -> PyResult<()> {
 /// owners take it (#1535, #1542): more than an hour raises `ValueError` at
 /// construction, before any I/O.
 pub(crate) fn parse_min_request_interval_ms(interval_ms: u64) -> PyResult<u64> {
-    if interval_ms > client::MAX_MIN_REQUEST_INTERVAL_MS {
+    let longest = client::RequestSettings::MAX_MIN_REQUEST_INTERVAL.as_millis();
+    if u128::from(interval_ms) > longest {
         return Err(PyValueError::new_err(format!(
-            "min_request_interval_ms must be 0..={}, got {interval_ms}",
-            client::MAX_MIN_REQUEST_INTERVAL_MS
+            "min_request_interval_ms must be 0..={longest}, got {interval_ms}"
         )));
     }
     Ok(interval_ms)
+}
+
+/// The `apdu_timeout_ms` keyword, as `BACnetClient` and the endpoint owners
+/// take it (#2928): zero, or more than a Device can state (`u32::MAX` ms),
+/// raises `ValueError` naming the keyword at construction, before any I/O.
+pub(crate) fn parse_apdu_timeout_ms(timeout_ms: u64) -> PyResult<u64> {
+    if timeout_ms == 0 || timeout_ms > u64::from(u32::MAX) {
+        return Err(PyValueError::new_err(format!(
+            "apdu_timeout_ms must be 1..={}, got {timeout_ms}",
+            u32::MAX
+        )));
+    }
+    Ok(timeout_ms)
 }
 
 /// The Who-Is or Who-Has range the `low_limit` and `high_limit` keywords
@@ -307,6 +320,9 @@ pub struct BACnetClient {
     sc_failover_hub: Option<String>,
     /// The bound on each hub dial and Connect-Request (#1829).
     sc_connect_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
+    /// of every hub dial.
+    sc_tls: crate::tls::ScNodeTlsSettings,
     // IPv6 config
     ipv6_interface: Option<String>,
     /// The device instance whose VMAC an ipv6 client uses (H.7.2); `None`

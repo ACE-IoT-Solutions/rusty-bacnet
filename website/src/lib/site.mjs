@@ -5,7 +5,7 @@ export const base = '/rusty-bacnet/';
  * names every other place that must match it (plain Markdown pages and the
  * loopback lab script).
  */
-export const release = '0.15.0';
+export const release = '0.16.0';
 /** CPython versions with published wheels for the public release above. */
 export const releasePythons = ['3.11', '3.12', '3.13', '3.14'];
 export const repository = 'https://github.com/jscott3201/rusty-bacnet';

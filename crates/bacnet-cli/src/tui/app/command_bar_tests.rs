@@ -58,7 +58,7 @@ fn a_routed_station_names_the_device_the_table_lists_there() {
         super::parse("w 2:0x7f000001bac0 ai:1", &devices),
         watch(2002, 2)
     );
-    let Ok(Line::Writem(specs)) = super::parse("writem 2:0x05 av:1 pv 4", &devices) else {
+    let Ok(Line::Writem(specs, _)) = super::parse("writem 2:0x05 av:1 pv 4", &devices) else {
         panic!("expected writem");
     };
     assert_eq!(specs[0].device, 2001);
@@ -97,7 +97,7 @@ fn writem_names_the_claimants_of_a_contested_instance() {
          name one by its address"
     );
     let written_at = |line: &str, devices: &DeviceTable| match super::parse(line, devices) {
-        Ok(Line::Writem(specs)) => (specs[0].device, specs[0].address.to_string()),
+        Ok(Line::Writem(specs, _)) => (specs[0].device, specs[0].address.to_string()),
         other => panic!("{line}: {other:?}"),
     };
     assert_eq!(
@@ -138,6 +138,11 @@ fn find_takes_the_rest_of_the_line_as_typed() {
     assert_eq!(find("\"find\" x  y"), "x  y");
     // A name that starts with two dashes is quoted.
     assert_eq!(find(r#"find "--global""#), "--global");
+    // A name copied from a Who-Has title reads as the value grammar reads
+    // it (#2993); one the grammar refuses keeps the bar's rules.
+    assert_eq!(find(r#"find "Fan\u{9}1""#), "Fan\t1");
+    assert_eq!(find(r#"find "C:\\temp""#), r"C:\temp");
+    assert_eq!(find(r#"find "Zone\ 2""#), "Zone 2");
 }
 
 /// `find` sends its Who-Has to this network alone; `--dnet N` or
@@ -179,11 +184,13 @@ fn find_takes_a_scope_flag_before_the_name() {
 fn writem_takes_quoted_values() {
     let values = |line: &str| -> Vec<(Option<String>, Option<u8>)> {
         match parse(line) {
-            Ok(Line::Writem(specs)) => specs.into_iter().map(|s| (s.value, s.priority)).collect(),
+            Ok(Line::Writem(specs, _)) => {
+                specs.into_iter().map(|s| (s.value, s.priority)).collect()
+            }
             other => panic!("{line}: {other:?}"),
         }
     };
-    let string = |text: &str| Some(format!("\"{text}\""));
+    let string = |text: &str| Some(bacnet_ops::quoted::quote(text));
     assert_eq!(
         values(r#"writem 100 av:1 description "two words""#),
         [(string("two words"), None)]
@@ -258,6 +265,56 @@ fn writem_takes_quoted_values() {
     assert!(open.contains("unclosed \" quote"), "{open}");
     // Unquoted, a space still splits the value from the next group.
     assert!(parse("writem 100 av:1 description two words").is_err());
+}
+
+/// A double-quoted VALUE is the value grammar's string as typed (#2993):
+/// a value a read shows, escapes and all, pastes back as the string it
+/// shows, and a backslash the grammar doesn't know is refused, naming
+/// where it is.
+#[test]
+fn writem_reads_a_shown_string_back() {
+    use bacnet_types::primitives::PropertyValue;
+    let written = |line: &str| -> Vec<PropertyValue> {
+        let Ok(Line::Writem(specs, _)) = parse(line) else {
+            panic!("{line}");
+        };
+        let value = |spec: &WriteSpec| {
+            let text = spec.value.as_deref().expect("a value");
+            bacnet_ops::parse::parse_value(text).expect("the grammar's text")
+        };
+        specs.iter().map(value).collect()
+    };
+    let string = |text: &str| PropertyValue::CharacterString(text.into());
+    for text in [
+        r#"x" -> "safe"#,
+        r"C:\temp",
+        "tab\there",
+        "bell\u{7}\u{202e}reversed",
+        r#"\"#,
+    ] {
+        let shown = bacnet_ops::quoted::quote(text);
+        let line = format!("writem 100 av:1 description {shown}@8 av:2 pv 4");
+        assert_eq!(
+            written(&line),
+            [string(text), PropertyValue::Unsigned(4)],
+            "{line}"
+        );
+    }
+    assert_eq!(
+        written(r#"writem 100 av:1 description "a\u{41}""#),
+        [string("aA")]
+    );
+    let refused = parse(r#"writem 100 av:1 description "C:\temp""#).unwrap_err();
+    assert!(
+        refused.contains(r"unknown escape \t at character 4"),
+        "{refused}"
+    );
+    // In single quotes the bar's own rules hold: a backslash before
+    // anything but a quote, a space or a backslash is itself.
+    assert_eq!(
+        written(r"writem 100 av:1 description 'C:\temp'"),
+        [string(r"C:\temp")]
+    );
 }
 
 #[test]
@@ -348,7 +405,7 @@ fn mstp_scan_commands_require_an_explicit_bounded_window() {
 
 #[test]
 fn writem_lines_take_object_property_value_groups() {
-    let Ok(Line::Writem(specs)) = parse("writem 100 ao:1 pv 42@8 av:1 description \"x\"") else {
+    let Ok(Line::Writem(specs, _)) = parse("writem 100 ao:1 pv 42@8 av:1 description \"x\"") else {
         panic!("expected writem");
     };
     assert_eq!(specs.len(), 2);
@@ -365,7 +422,7 @@ fn writem_lines_take_object_property_value_groups() {
         parse("writem 100 analog-output,1 pv 42@8"),
         parse("writem 100 ao:1 pv 42@8")
     );
-    let Ok(Line::Writem(specs)) = parse("writem 100 nc,1 pv object:ai,1") else {
+    let Ok(Line::Writem(specs, _)) = parse("writem 100 nc,1 pv object:ai,1") else {
         panic!("expected writem");
     };
     assert_eq!(
@@ -381,7 +438,7 @@ fn row_of(line: &Line) -> &'static str {
     match line {
         Line::Watch(_) => "watch",
         Line::Csv(_) => "csv",
-        Line::Writem(_) => "writem",
+        Line::Writem(..) => "writem",
         Line::Bbmd(_) => "bbmd",
         Line::Find(..) => "find",
         Line::Mstp(_) | Line::Scan(_) => "mstp",

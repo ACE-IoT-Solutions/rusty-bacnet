@@ -13,6 +13,10 @@
 //! The retry's log line moved with the code: its target is now
 //! `bacnet_client::client::requests::wait`, which a filter on
 //! `bacnet_client::client::requests` still covers.
+//!
+//! Since #2896 the wait reads the APDU timeout, the retries and the segment
+//! timeout from the client's configuration rather than under the TSM lock,
+//! which it took on every confirmed request for that alone.
 
 use super::*;
 use std::future::Future;
@@ -34,22 +38,22 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         mut response_rx: oneshot::Receiver<TsmResponse>,
         mut progress_rx: ProgressReceiver,
     ) -> Result<TsmResponse, Error> {
-        let (request_timeout, segment_timeout, max_retries) = {
-            let tsm = self.tsm.lock();
-            let config = tsm.config();
-            (
-                Duration::from_millis(config.apdu_timeout_ms),
-                Duration::from_millis(config.apdu_segment_timeout_ms.saturating_mul(4)),
-                config.apdu_retries,
-            )
-        };
+        // From the client's configuration, which the TSM's was made from
+        // and which nothing changes after start: no TSM lock (#2896).
+        // Read as they are kept: nothing is converted for a request.
+        let request_timeout = self.config.requests.apdu_timeout();
+        let max_retries = self.config.requests.apdu_retries();
         let mut retries_sent = 0u16;
         let mut progress = progress_rx.borrow_and_update();
 
         loop {
             let wait = match progress {
                 TransactionProgress::AwaitingResponse => request_timeout,
-                TransactionProgress::SegmentedResponse { .. } => segment_timeout,
+                // Four segment timeouts between an answer's segments,
+                // worked out only for an answer that is segmented.
+                TransactionProgress::SegmentedResponse { .. } => {
+                    self.config.requests.segment_timeout().saturating_mul(4)
+                }
             };
             let timer = tokio::time::sleep(wait);
             tokio::pin!(timer);

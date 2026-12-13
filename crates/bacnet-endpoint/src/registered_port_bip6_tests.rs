@@ -5,18 +5,24 @@
 //! the port go.
 use super::port_retry::{bind_eventually, rerun_on_lost_port};
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::constructed::decode_host_n_port;
 use bacnet_encoding::primitives::decode_application_value;
+use bacnet_test_support::{bounded, bounded_for};
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::constructed::BACnetHostNPort;
 use bacnet_types::enums::PropertyIdentifier as P;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tokio::time::timeout;
 
 const INSTANCE: u32 = 1234;
+/// How long a read over the wire may take (#2917): under the client's 6 s
+/// APDU timeout, whose resend could stand in for a request the endpoint
+/// failed to answer.
+const UNDER_THE_APDU_RETRY: Duration = Duration::from_secs(5);
 /// The VMAC of Device 1234 (Clause H.7.2).
 const VMAC: [u8; 3] = [0x00, 0x04, 0xD2];
 
@@ -32,14 +38,27 @@ fn identity() -> crate::DeviceIdentity {
         .unwrap()
 }
 
-/// A server-only endpoint on `transport` with port 1 registered; its
-/// database comes from [`identity`], its identity from `id`.
-fn endpoint(transport: Bip6Transport, id: crate::DeviceIdentity) -> EndpointSession<Bip6Transport> {
-    EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
-        .unwrap()
-        .with_database(identity().build_database().unwrap())
+/// An endpoint on `transport` with port 1 registered, serving its Device
+/// with the read-only server (a server-only session before #2617 PR 5b);
+/// its database comes from [`identity`], its identity from `id`.
+async fn endpoint(transport: Bip6Transport, id: crate::DeviceIdentity) -> Node<Bip6Transport> {
+    endpoint_with(transport, id, identity().build_database().unwrap()).await
+}
+
+/// [`endpoint`] with `db`.
+async fn endpoint_with(
+    transport: Bip6Transport,
+    id: crate::DeviceIdentity,
+    db: ObjectDatabase,
+) -> Node<Bip6Transport> {
+    Node::builder(Prebuilt::new(transport))
         .device(id)
-        .with_registered_network_port(port())
+        .database(db)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
 }
 
 fn transport() -> Bip6Transport {
@@ -47,7 +66,7 @@ fn transport() -> Bip6Transport {
 }
 
 /// The port's property as the database serves it.
-async fn local(endpoint: &EndpointSession<Bip6Transport>, property: P) -> PropertyValue {
+async fn local(endpoint: &Node<Bip6Transport>, property: P) -> PropertyValue {
     let db = endpoint.database.as_ref().unwrap().read().await;
     db.get(&port())
         .unwrap()
@@ -56,7 +75,7 @@ async fn local(endpoint: &EndpointSession<Bip6Transport>, property: P) -> Proper
 }
 
 /// The UDP port the started endpoint is bound to.
-async fn bound(endpoint: &EndpointSession<Bip6Transport>) -> u16 {
+async fn bound(endpoint: &Node<Bip6Transport>) -> u16 {
     let PropertyValue::Unsigned(bound) = local(endpoint, P::BACNET_IPV6_UDP_PORT).await else {
         panic!("BACnet_IPv6_UDP_Port is Unsigned");
     };
@@ -71,37 +90,31 @@ async fn client(bound: u16) -> BACnetClient<Bip6Transport> {
         .await
         .unwrap();
     let address = SocketAddrV6::new(Ipv6Addr::LOCALHOST, bound, 0, 0);
-    let vmac = timeout(
-        Duration::from_secs(5),
-        client.transport().resolve_virtual_address(address),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let vmac = bounded(client.transport().resolve_virtual_address(address))
+        .await
+        .unwrap();
     assert_eq!(vmac.octets(), VMAC);
     client
 }
 
 /// One property of the port, read over the wire.
 async fn read(client: &BACnetClient<Bip6Transport>, property: P) -> PropertyValue {
-    let ack = timeout(
-        Duration::from_secs(5),
+    let ack = bounded_for(
+        UNDER_THE_APDU_RETRY,
         client.read_property(&VMAC, port(), property, None),
     )
     .await
-    .unwrap()
     .unwrap_or_else(|error| panic!("{property}: {error:?}"));
     decode_application_value(&ack.property_value, 0).unwrap().0
 }
 
 /// The port's Property_List, read over the wire.
 async fn property_list(client: &BACnetClient<Bip6Transport>) -> Vec<P> {
-    let ack = timeout(
-        Duration::from_secs(5),
+    let ack = bounded_for(
+        UNDER_THE_APDU_RETRY,
         client.read_property(&VMAC, port(), P::PROPERTY_LIST, None),
     )
     .await
-    .unwrap()
     .unwrap();
     let bytes = ack.property_value;
     let mut listed = Vec::new();
@@ -132,7 +145,7 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
                 ttl: 300,
             });
         }
-        let mut endpoint = endpoint(transport, identity());
+        let mut endpoint = endpoint(transport, identity()).await;
         endpoint.start().await.unwrap();
         let bound = bound(&endpoint).await;
         assert_ne!(bound, 0);
@@ -140,7 +153,7 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
         let entry = &endpoint.identity.as_ref().unwrap().network_ports()[0];
         assert_eq!((entry.udp_port, entry.mac.as_slice()), (bound, &VMAC[..]));
 
-        let mut client = client(bound).await;
+        let client = client(bound).await;
         let mode = u32::from(foreign);
         for (property, expected) in [
             (P::NETWORK_TYPE, PropertyValue::Enumerated(9)),
@@ -190,12 +203,11 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
                 PropertyValue::Unsigned(300)
             );
             // FD_BBMD_Address names the BBMD the transport registers with.
-            let ack = timeout(
-                Duration::from_secs(5),
+            let ack = bounded_for(
+                UNDER_THE_APDU_RETRY,
                 client.read_property(&VMAC, port(), P::FD_BBMD_ADDRESS, None),
             )
             .await
-            .unwrap()
             .unwrap();
             let address = ack.property_value;
             let expected = BACnetHostNPort::from_socket_addr(
@@ -253,7 +265,7 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
             id(crate::NetworkPortEntry::bip(1, 6, Ipv4Addr::LOCALHOST, 0)),
         ),
     ] {
-        let mut endpoint = endpoint(transport(), mismatched);
+        let mut endpoint = endpoint(transport(), mismatched).await;
         let error = endpoint.start().await.unwrap_err().to_string();
         assert!(error.contains("differs from database"), "{case}: {error}");
         assert!(!endpoint.is_running(), "{case}");
@@ -268,7 +280,9 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
                     .unwrap_or_else(|error| panic!("{case}: {error}")),
             );
         }
-        endpoint = endpoint.device(identity());
+        // Corrected, the same database starts on a new node.
+        let db = endpoint.into_database().await.ok().unwrap();
+        endpoint = endpoint_with(transport(), identity(), db).await;
         endpoint.start().await.unwrap();
         assert_eq!(
             endpoint
@@ -283,7 +297,7 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
         );
         endpoint.stop().await.unwrap();
     }
-    let mut endpoint = endpoint(transport(), id(vmac));
+    let mut endpoint = endpoint(transport(), id(vmac)).await;
     endpoint.start().await.unwrap();
     let entry = &endpoint.identity.as_ref().unwrap().network_ports()[0];
     assert_eq!(entry.mac.as_slice(), &VMAC[..]);
@@ -302,8 +316,8 @@ async fn a_b_ipv6_vmac_from_another_device_reserves_nothing() {
     let none = "registered B/IPv6 refused: the transport has no Device instance in \
                 0..=4194303, so its VMAC would be random; build it with Device instance 1234";
     for (case, mut endpoint, expected) in [
-        ("other", endpoint(other(), identity()), mismatch),
-        ("random", endpoint(random(), identity()), none),
+        ("other", endpoint(other(), identity()).await, mismatch),
+        ("random", endpoint(random(), identity()).await, none),
     ] {
         let error = endpoint.start().await.unwrap_err().to_string();
         assert!(error.contains(expected), "{case}: {error}");
@@ -317,7 +331,7 @@ async fn a_b_ipv6_vmac_from_another_device_reserves_nothing() {
         );
     }
     // Device 1234 matches a transport built for it.
-    let mut endpoint = endpoint(transport(), identity());
+    let mut endpoint = endpoint(transport(), identity()).await;
     endpoint.start().await.unwrap();
     endpoint.stop().await.unwrap();
 }
@@ -331,7 +345,7 @@ async fn stop_releases_the_b_ipv6_port() {
 /// One run of the test above; the closing rebind can lose the freed port
 /// to another process, which reruns it.
 async fn stop_releases() -> std::io::Result<()> {
-    let mut endpoint = endpoint(transport(), identity());
+    let mut endpoint = endpoint(transport(), identity()).await;
     endpoint.start().await.unwrap();
     let bound = bound(&endpoint).await;
     let db = Arc::clone(endpoint.database.as_ref().unwrap());

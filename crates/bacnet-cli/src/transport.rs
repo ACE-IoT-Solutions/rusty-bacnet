@@ -30,6 +30,25 @@ pub struct TransportArgs {
     /// The bound on each hub dial and handshake; `None` keeps the client's
     /// default.
     pub sc_connect_timeout_ms: Option<u64>,
+    /// The TLS key-exchange policy of every hub dial (#2871): from a
+    /// profile's `key_exchange`, or `--sc-key-exchange`; the default
+    /// prefers a hybrid group.
+    pub sc_key_exchange: bacnet_transport::sc::ScKeyExchangePolicy,
+    /// The TLS authentication policy of every hub dial (#2872): from a
+    /// profile's `authentication`, or `--sc-authentication`; the default
+    /// verifies every algorithm the TLS library supports.
+    pub sc_authentication: bacnet_transport::sc::ScAuthenticationPolicy,
+    /// The most certificates a hub may present in each dial's handshake
+    /// (#2889): from a profile's `peer_chain_limit`, or
+    /// `--sc-peer-chain-limit`; the default is 4.
+    pub sc_peer_chain_limit: bacnet_transport::sc::ScPeerChainLimit,
+    /// Whether each hub dial checks that the hub's certificate names the
+    /// URL's host (#2855): from a profile's `hub_name_check`, or
+    /// `--sc-hub-name-check`; required by default.
+    pub sc_hub_name_check: bacnet_transport::sc::ScHubNameCheck,
+    /// The keys a hub's certificate must carry one of (#2855): from a
+    /// profile's `hub_key_pins`, or `--sc-hub-key-pin`; none by default.
+    pub sc_hub_key_pins: bacnet_transport::sc::ScHubKeyPins,
     pub sc_ca: Option<PathBuf>,
     pub sc_cert: Option<PathBuf>,
     pub sc_key: Option<PathBuf>,
@@ -118,6 +137,11 @@ impl TransportArgs {
             sc_reconnect: (cli.sc_reconnect || cli.sc_failover_url.is_some())
                 .then(bacnet_transport::sc::ScReconnectConfig::default),
             sc_connect_timeout_ms: cli.sc_connect_timeout,
+            sc_key_exchange: cli.sc_key_exchange.unwrap_or_default(),
+            sc_authentication: cli.sc_authentication.unwrap_or_default(),
+            sc_peer_chain_limit: cli.sc_peer_chain_limit.unwrap_or_default(),
+            sc_hub_name_check: cli.sc_hub_name_check.unwrap_or_default(),
+            sc_hub_key_pins: sc_hub_key_pins(&cli.sc_hub_key_pin)?,
             sc_ca: cli.sc_ca.clone(),
             sc_cert: cli.sc_cert.clone(),
             sc_key: cli.sc_key.clone(),
@@ -135,6 +159,8 @@ impl TransportArgs {
     }
 }
 
+/// `N` octets as hex digits, with any of `separators` anywhere between
+/// them and white space around them.
 fn parse_fixed_hex_array<const N: usize>(
     value: &str,
     label: &str,
@@ -145,21 +171,11 @@ fn parse_fixed_hex_array<const N: usize>(
         .chars()
         .filter(|ch| !separators.contains(ch))
         .collect();
-    let expected_len = N * 2;
-    if compact.len() != expected_len {
+    if compact.len() != N * 2 {
         return Err(format!("{label} must contain exactly {N} hex bytes"));
     }
-    if !compact.as_bytes().iter().all(u8::is_ascii_hexdigit) {
-        return Err(format!("{label} contains non-hex characters"));
-    }
-
-    let mut bytes = [0u8; N];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let start = index * 2;
-        *byte = u8::from_str_radix(&compact[start..start + 2], 16)
-            .map_err(|e| format!("failed to parse {label}: {e}"))?;
-    }
-    Ok(bytes)
+    bacnet_types::hex::decode_array(&compact)
+        .map_err(|_| format!("{label} contains non-hex characters"))
 }
 
 /// Parse a BACnet/SC VMAC CLI argument.
@@ -215,7 +231,45 @@ pub async fn build_sc_client(
     BACnetClient<bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>>,
     Error,
 > {
-    sc_client_builder(args)?.build().await
+    // Both steps after the dial are plain calls, so this future holds
+    // nothing but the dial (`future_size_tests`).
+    sc_client_builder(args)?
+        .build()
+        .await
+        .inspect(log_sc_session)
+        .inspect_err(log_sc_policy_hint)
+}
+
+/// Log what the hub connection negotiated, at info level (`-v`).
+#[cfg(feature = "sc-tls")]
+fn log_sc_session(
+    client: &BACnetClient<
+        bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>,
+    >,
+) {
+    if let Some(session) = client.transport().tls_session() {
+        let report = bacnet_ops::sc_report::ScTlsReport::of(&session);
+        tracing::info!(
+            "SC: hub connection over {}; {}; policy {}; authentication {}; chain {}; \
+             signature {}; leaf {}",
+            report.summary(),
+            report.handshake_text(),
+            report.policy_text(),
+            report.authentication_text(),
+            report.chain_limit_text(),
+            report.signature_text(),
+            report.leaf_text()
+        );
+    }
+}
+
+/// Under a refusal by this end's key-exchange or authentication policy,
+/// log the hint: the typed cause is in the error itself.
+#[cfg(feature = "sc-tls")]
+fn log_sc_policy_hint(error: &Error) {
+    if let Some(hint) = sc_policy_hint(error) {
+        tracing::error!("{hint}");
+    }
 }
 
 /// The BACnet/SC client builder for CLI transport arguments, before it
@@ -257,7 +311,13 @@ pub fn sc_client_builder(
     // anything wrong with the CA bundle, is refused here; a chain
     // certificate or key that decodes but TLS can't use waits for the lint,
     // which explains it better.
-    let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path);
+    let tls = ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
+        .and_then(|tls| tls.with_key_exchange_policy(args.sc_key_exchange))
+        // After the key exchange, which this policy is checked against.
+        .and_then(|tls| tls.with_authentication_policy(args.sc_authentication))
+        .and_then(|tls| tls.with_peer_chain_limit(args.sc_peer_chain_limit))
+        .and_then(|tls| tls.with_hub_name_check(args.sc_hub_name_check))
+        .and_then(|tls| tls.with_hub_key_pins(args.sc_hub_key_pins.clone()));
     if let Err(error) = &tls
         && !waits_for_lint(error)
     {
@@ -280,6 +340,11 @@ pub fn sc_client_builder(
         )));
     }
     for warning in lint.of(crate::sc_check::lint::Weight::Warning) {
+        tracing::warn!("{}", warning.text);
+    }
+    // The hub check (#2855), before any socket; each connection made with
+    // the check off logs its own warning too.
+    for warning in crate::sc_check::lint::hub_check(args.sc_hub_name_check, &args.sc_hub_key_pins) {
         tracing::warn!("{}", warning.text);
     }
 
@@ -374,6 +439,93 @@ pub(crate) fn check_sc_connect_timeout(ms: u64) -> Result<(), String> {
     }
 }
 
+/// `--sc-key-exchange` and a profile's `key_exchange`: one of the names
+/// the transport's own parser takes.
+pub(crate) fn parse_sc_key_exchange_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScKeyExchangePolicy, String> {
+    s.parse().map_err(|_| {
+        let names: Vec<&str> = bacnet_transport::sc::ScKeyExchangePolicy::ALL
+            .iter()
+            .map(|policy| policy.as_str())
+            .collect();
+        format!(
+            "'{s}' is not a key-exchange policy: use {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// `--sc-authentication` and a profile's `authentication`: one of the
+/// names the transport's own parser takes.
+pub(crate) fn parse_sc_authentication_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScAuthenticationPolicy, String> {
+    s.parse().map_err(|_| {
+        let names: Vec<&str> = bacnet_transport::sc::ScAuthenticationPolicy::ALL
+            .iter()
+            .map(|policy| policy.as_str())
+            .collect();
+        format!(
+            "'{s}' is not an authentication policy: use {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// `--sc-peer-chain-limit` and a profile's `peer_chain_limit`: a count of
+/// certificates, in the range the transport's own constructor takes.
+pub(crate) fn parse_sc_peer_chain_limit_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScPeerChainLimit, String> {
+    let count = s
+        .parse::<usize>()
+        .map_err(|_| format!("'{s}' is not a number of certificates"))?;
+    bacnet_transport::sc::ScPeerChainLimit::new(count).map_err(|refusal| refusal.to_string())
+}
+
+/// `--sc-hub-name-check` and a profile's `hub_name_check`: `required` or
+/// `off`, by the transport's own names.
+pub(crate) fn parse_sc_hub_name_check_arg(
+    s: &str,
+) -> Result<bacnet_transport::sc::ScHubNameCheck, String> {
+    s.parse()
+        .map_err(|_| format!("'{s}' is not a hub name check: use required or off"))
+}
+
+/// `--sc-hub-key-pin` and each of a profile's `hub_key_pins`:
+/// `spki-sha256:` and 64 hex digits, by the transport's own parser.
+pub(crate) fn parse_sc_key_pin_arg(s: &str) -> Result<bacnet_transport::sc::ScKeyPin, String> {
+    s.parse()
+        .map_err(|error| format!("'{s}' is not a key pin: {error}"))
+}
+
+/// The `--sc-hub-key-pin` values as the transport's set: at most 8, none
+/// twice, by its own rules.
+pub(crate) fn sc_hub_key_pins(
+    pins: &[bacnet_transport::sc::ScKeyPin],
+) -> Result<bacnet_transport::sc::ScHubKeyPins, String> {
+    bacnet_transport::sc::ScHubKeyPins::new(pins.iter().copied())
+        .map_err(|refusal| format!("--sc-hub-key-pin: {refusal}"))
+}
+
+/// What to print under a failed BACnet/SC connect whose cause is this
+/// end's key-exchange or authentication policy: the shared hint, which says
+/// what to check and never offers a lower policy.
+#[cfg(feature = "sc-tls")]
+pub(crate) fn sc_policy_hint(error: &Error) -> Option<String> {
+    use bacnet_transport::sc::{ScDisconnectCause, ScTlsFailure};
+    match ScDisconnectCause::from_error(error) {
+        ScDisconnectCause::Tls(ScTlsFailure::KeyExchange(failure)) => {
+            Some(bacnet_ops::sc_report::key_exchange_hint(failure))
+        }
+        ScDisconnectCause::Tls(ScTlsFailure::Authentication(failure)) => {
+            Some(bacnet_ops::sc_report::authentication_hint(failure))
+        }
+        _ => None,
+    }
+}
+
 /// `--sc-connect-timeout`: milliseconds, 1 to [`MAX_SC_CONNECT_TIMEOUT_MS`].
 pub(crate) fn parse_sc_connect_timeout_arg(s: &str) -> Result<u64, String> {
     let ms = s
@@ -439,6 +591,30 @@ mod tests {
         }
     }
 
+    /// `--timeout` takes what the client takes (#2928): zero, and more
+    /// than a Device can state, are refused by the parser, which names the
+    /// flag.
+    #[test]
+    fn a_timeout_the_client_would_refuse_is_refused_by_the_flag() {
+        let parse = |timeout: &'static str| {
+            crate::parse_on_large_stack(move || {
+                <crate::args::Cli as clap::Parser>::try_parse_from([
+                    "bacnet",
+                    "--timeout",
+                    timeout,
+                    "discover",
+                ])
+            })
+        };
+        for refused in ["0", "4294967296"] {
+            let error = parse(refused).expect_err(refused).to_string();
+            assert!(error.contains("--timeout"), "{error}");
+            assert!(error.contains("1..=4294967295"), "{error}");
+        }
+        assert_eq!(parse("1").unwrap().timeout, 1);
+        assert_eq!(parse("4294967295").unwrap().timeout, u64::from(u32::MAX));
+    }
+
     /// `--share-port` reaches the B/IPv6 client builder too (#2385), with
     /// `--ipv6`: the same two errors on a held port, and the same Windows
     /// exception.
@@ -483,6 +659,11 @@ mod tests {
             sc_failover_url: None,
             sc_reconnect: None,
             sc_connect_timeout_ms: None,
+            sc_key_exchange: Default::default(),
+            sc_authentication: Default::default(),
+            sc_peer_chain_limit: Default::default(),
+            sc_hub_name_check: Default::default(),
+            sc_hub_key_pins: Default::default(),
             sc_ca: Some(PathBuf::from("site-ca.pem")),
             sc_cert: Some(PathBuf::from("cert.pem")),
             sc_key: Some(PathBuf::from("key.pem")),

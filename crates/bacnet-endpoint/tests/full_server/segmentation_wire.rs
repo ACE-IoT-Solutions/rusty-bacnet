@@ -115,7 +115,7 @@ fn answer_segments(invoke_id: u8, name: &str, parts: usize) -> Vec<Apdu> {
 
 /// The first APDU the node sent the peer that `want` takes, once it has.
 pub(super) async fn sent(log: &SendLog, what: &str, want: impl Fn(&Apdu) -> bool) -> Apdu {
-    eventually(WAIT, what, async || sent_to(log, &peer()).iter().any(&want)).await;
+    wait_until_for(WAIT, what, async || sent_to(log, &peer()).iter().any(&want)).await;
     sent_to(log, &peer())
         .into_iter()
         .find(|apdu| want(apdu))
@@ -154,7 +154,7 @@ pub(super) fn answer(invoke_id: u8) -> impl Fn(&Apdu) -> bool {
 /// A node with both roles, segmented both ways: the session, what it sent,
 /// its link, and its client, which [`Reading::read`] reads the peer with.
 struct Reading {
-    session: EndpointSession<TestTransport>,
+    session: Node<TestTransport>,
     log: SendLog,
     link: TestTransportHandle,
     client: Arc<BACnetClient<TestTransport>>,
@@ -162,12 +162,8 @@ struct Reading {
 
 impl Reading {
     async fn new(wire: &Wire) -> Self {
-        let (session, log, link) = node(
-            wire,
-            SessionRole::Both,
-            identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-        )
-        .await;
+        let (session, log, link) =
+            node(wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
         let client = Arc::new(session.client().unwrap());
         Self {
             session,
@@ -187,7 +183,7 @@ impl Reading {
                 .read_property(&peer(), ai1(), PropertyIdentifier::OBJECT_NAME, None)
                 .await
         });
-        eventually(WAIT, "the client's request", async || {
+        wait_until_for(WAIT, "the client's request", async || {
             count(&self.log, |apdu| matches!(apdu, Apdu::ConfirmedRequest(_))) > asked
         })
         .await;
@@ -412,7 +408,6 @@ async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {
     let lab = Reading::new(&wire).await;
     let read = midway(&wire, &lab).await;
     let before = lab.log.len();
-    let coordinator = lab.session.coordinator();
     let Reading {
         session,
         log,
@@ -421,11 +416,10 @@ async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {
     } = lab;
 
     drop(session);
+    // The read ends. (Its invoke ID's return is counted through the
+    // node's coordinator, which only the crate sees since #2617 PR 5b, by
+    // the unit test `node_segmented_drop_tests`.)
     assert!(read.await.unwrap().is_err());
-    eventually(WAIT, "the client's invoke ID back", async || {
-        coordinator.active_count().unwrap() == 0
-    })
-    .await;
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(log.len(), before);
     assert_eq!(link.aborts(), 1);
@@ -455,7 +449,7 @@ async fn the_clients_segment_timeout_is_its_devices() {
     )
     .unwrap();
     wire.deliver(&Wire::mac(NODE), wire::frame(&peer(), npdu.freeze(), true));
-    eventually(WAIT, "the peer's I-Am", async || {
+    wait_until_for(WAIT, "the peer's I-Am", async || {
         lab.client
             .discovered_devices()
             .await
@@ -485,7 +479,7 @@ async fn the_clients_segment_timeout_is_its_devices() {
     };
     sent(&lab.log, "the first segment", first).await;
     let went = tokio::time::Instant::now();
-    eventually(WAIT, "the first segment again", async || {
+    wait_until_for(WAIT, "the first segment again", async || {
         count(&lab.log, first) == 2
     })
     .await;

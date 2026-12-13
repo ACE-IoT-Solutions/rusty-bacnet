@@ -52,9 +52,11 @@ pub(super) trait InnerPort: Send + Sync {
     fn bip_broadcast_endpoint(&self) -> Option<SocketAddrV4>;
     fn bip_port(&self) -> Option<BipPort>;
     fn bip6_port(&self) -> Option<Bip6Port>;
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>>;
     fn number_controls(&self) -> bool;
     fn data_link(&self) -> Option<DataLink>;
     fn attached_networks(&self) -> &[u16];
+    fn attached_data_links(&self) -> &[DataLink];
     fn bip_transport(&self) -> Option<&BipTransport>;
     #[cfg(feature = "ipv6")]
     fn bip6_transport(&self) -> Option<&Bip6Transport>;
@@ -132,6 +134,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     fn bip6_port(&self) -> Option<Bip6Port> {
         TransportPort::bip6_port(self)
     }
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        TransportPort::sc_port_status(self)
+    }
     fn number_controls(&self) -> bool {
         TransportPort::supports_local_nonrouter_number_controls(self)
     }
@@ -140,6 +145,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     }
     fn attached_networks(&self) -> &[u16] {
         TransportPort::attached_networks(self)
+    }
+    fn attached_data_links(&self) -> &[DataLink] {
+        TransportPort::attached_data_links(self)
     }
     fn bip_transport(&self) -> Option<&BipTransport> {
         TransportPort::bip_transport(self)

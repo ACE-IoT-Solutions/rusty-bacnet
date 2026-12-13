@@ -18,11 +18,10 @@ use bacnet_endpoint_core::seat::{
     ClientSeat, InitiationGate, NodeDcc, SeatHold, SeatHolds, SeatNumber,
 };
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
-use bacnet_network::network_number::NumberControl;
 
 use super::dispatch_turn::{Turn, TurnOrder};
 use super::lifecycle::Controls;
-use super::network_number::{self, Owner};
+use super::network_number::{self, Owner, Received};
 use super::*;
 
 /// One turn of the dispatch loop.
@@ -49,7 +48,7 @@ pub(super) trait Inbound<T: TransportPort + 'static>: Send + 'static {
     fn answers_for_device(&self) -> bool;
 
     /// Start the task that takes the Number controls.
-    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<NumberControl>, JoinHandle<()>);
+    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<Received>, JoinHandle<()>);
 
     /// Take the client's transaction state and discovery state, which a
     /// seat closes when its queues end. Called once, before the dispatch
@@ -116,7 +115,7 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
     }
 
     #[inline(always)]
-    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<NumberControl>, JoinHandle<()>) {
+    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<Received>, JoinHandle<()>) {
         network_number::spawn(&self.network, owner)
     }
 
@@ -148,6 +147,9 @@ pub(super) struct Seated<T: TransportPort> {
     holds: SeatHolds,
     /// What closes with the seat: see the `Drop`.
     closing: Option<(Arc<SyncMutex<Tsm>>, Arc<network_number::Discovery>)>,
+    /// How long the close keeps the invoke IDs of the requests it ends:
+    /// the client's APDU timeout (#3024).
+    lease_hold: Duration,
     /// The node's DeviceCommunicationControl state, and whether this client
     /// was started outside it ([`ClientOptions::with_node_dcc_override`]).
     dcc: (NodeDcc, bool),
@@ -188,11 +190,16 @@ impl<T: TransportPort> Drop for Seated<T> {
         if let Some((tsm, discovery)) = self.closing.take() {
             discovery.asking.seal();
             // A blocking lock, where the crate's other drops only try: a
-            // close skipped here would leave the client's leases held and
+            // close skipped here would leave the client's leases taken and
             // its coordinator in place. It can't deadlock: an aborted task
             // is dropped by the runtime, never inside a caller that holds
             // the guard, and no TSM guard is held across an await.
-            tsm.lock().close_coordinated();
+            let held = tsm.lock().close_coordinated();
+            // The node's link may still send a frame of a request ended
+            // here, and its other roles lease from the same pool until it
+            // has stopped: the invoke IDs go back after the hold (#3024),
+            // with the TSM's lock let go of.
+            held.release_after(self.lease_hold);
         }
     }
 }
@@ -234,7 +241,7 @@ impl<T: TransportPort + 'static> Inbound<T> for Seated<T> {
         !self.server
     }
 
-    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<NumberControl>, JoinHandle<()>) {
+    fn spawn_number_owner(&self, owner: Owner) -> (mpsc::Sender<Received>, JoinHandle<()>) {
         let held = HeldNetwork {
             network: Arc::clone(&self.held.network),
             _hold: self.held._hold.clone(),
@@ -304,23 +311,28 @@ impl<T: TransportPort> BACnetClient<T> {
 }
 
 /// The Number work of a seated client. The node has one Number owner, which
-/// answers What-Is-Network-Number and publishes the number to the shared
-/// layer; this task neither answers nor publishes. It asks, as a standalone
-/// client does (on first need, and again when the link returns), which the
-/// node's owner never does, and it folds the discovery table when the
-/// node's owner has published another number.
+/// answers What-Is-Network-Number, decides the number by the shared rule
+/// and publishes it to the shared layer (#2839); this task neither answers
+/// nor publishes. It asks, as a standalone client does (on first need, and
+/// again when the link returns), through the node's layer, so the node's
+/// owner counts the answers to its question, and it folds the discovery
+/// table when the node's owner has published another number.
 fn spawn_seated_number<T: TransportPort + 'static>(
     held: HeldNetwork<T>,
     owner: Owner,
     published: SeatNumber,
-) -> (mpsc::Sender<NumberControl>, JoinHandle<()>) {
+) -> (mpsc::Sender<Received>, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel(network_number::CAPACITY);
     let task = tokio::spawn(async move {
+        // The node's owner decides the number, and runs the router check.
         let Owner {
             discovery,
             device_tx,
             collision_tx,
             mut link_returns,
+            waits: _,
+            reports: _,
+            control_drops: _,
         } = owner;
         let network = &held.network;
         let asking = &discovery.asking;
@@ -451,7 +463,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///   aborts it as an idle client does (Clause 5.4.4.1). Other answers to
     ///   nothing the node asked stay with the node, which counts them;
     /// - [`Self::stop`] stops the client alone. The node stops the link,
-    ///   which it can do once this client is dropped. When the node stops
+    ///   which it can do once this client is dropped. The invoke IDs of the
+    ///   requests a stop or a drop ends stay taken in the node's pool for
+    ///   one APDU timeout past each request's end (the return of a send
+    ///   still in progress included), as a frame may still go out with one, or
+    ///   until the node's link has stopped (#3024). When the node stops
     ///   first, this client's tasks end, its open requests fail, and it
     ///   sends nothing more: every later request and unconfirmed send
     ///   fails at once. [`Self::transport`] is the node's link for as long
@@ -498,6 +514,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             number,
             holds,
             closing: None,
+            lease_hold: config.requests.apdu_timeout(),
             dcc: (dcc, options.node_dcc_override),
             _follows: None,
         };

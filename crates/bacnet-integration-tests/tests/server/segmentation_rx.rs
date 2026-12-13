@@ -45,9 +45,8 @@ async fn recv_segment_ack(
     invoke_id: u8,
     context: &str,
 ) -> (bool, u8, u8) {
-    let received = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let received = bounded(raw_rx.recv())
         .await
-        .unwrap_or_else(|_| panic!("{context}: timed out waiting for SegmentAck"))
         .unwrap_or_else(|| panic!("{context}: channel closed"));
     match bacnet_encoding::apdu::decode_apdu(received.apdu).unwrap() {
         Apdu::SegmentAck(sa) => {
@@ -105,7 +104,6 @@ async fn server_handles_segmented_request() {
     use bacnet_services::read_property::ReadPropertyRequest;
     use bacnet_types::enums::ConfirmedServiceChoice;
     use bytes::BytesMut;
-    use tokio::time::Duration;
 
     // 1. Build a server with an AnalogInput (present_value = 72.5).
     let mut server = make_server().await;
@@ -162,9 +160,8 @@ async fn server_handles_segmented_request() {
         .unwrap();
 
     // 6. Wait for the SegmentAck from the server.
-    let ack0 = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let ack0 = bounded(raw_rx.recv())
         .await
-        .expect("Timed out waiting for SegmentAck 0")
         .expect("Channel closed while waiting for SegmentAck 0");
     let decoded_ack0 = apdu::decode_apdu(ack0.apdu.clone()).unwrap();
     match decoded_ack0 {
@@ -210,9 +207,8 @@ async fn server_handles_segmented_request() {
     let mut got_response = false;
 
     for _ in 0..3 {
-        let received = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+        let received = bounded(raw_rx.recv())
             .await
-            .expect("Timed out waiting for response")
             .expect("Channel closed while waiting for response");
         let decoded = apdu::decode_apdu(received.apdu.clone()).unwrap();
         match decoded {
@@ -287,9 +283,8 @@ async fn server_aborts_segmented_request_with_invalid_window_size() {
         .await
         .unwrap();
 
-    let received = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let received = bounded(raw_rx.recv())
         .await
-        .expect("Timed out waiting for Abort")
         .expect("Channel closed while waiting for Abort");
     let decoded = bacnet_encoding::apdu::decode_apdu(received.apdu).unwrap();
     match decoded {

@@ -13,7 +13,7 @@ use bacnet_types::MacAddr;
 use bacnet_types::enums::ConfirmedServiceChoice;
 
 use super::{
-    CompletionOutcome, FinalSegmentIssue, PendingTransaction, SegmentAckPhase,
+    CompletionOutcome, FinalSegmentIssue, HeldLeases, PendingTransaction, SegmentAckPhase,
     SegmentedResponseAdmission, TransactionOwner, TransactionPhase, TransactionRegistration, Tsm,
     TsmConfig, TsmResponse,
 };
@@ -29,12 +29,6 @@ pub(crate) struct SegmentedAckArrival<'a> {
     pub(crate) sequence_number: u8,
     /// Whether this client advertised acceptance of segmented responses.
     pub(crate) segmented_response_accepted: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingLease {
-    Legacy,
-    Coordinated(LeaseToken),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +57,8 @@ pub(crate) enum CoordinatedRegistrationError {
     /// runs each through a copy that registers with
     /// `Tsm::register_diverted`.
     Diverted,
+    /// The client has stopped, or is stopping (#2637).
+    Stopped,
     Reserve(ReserveError),
     DuplicateInvokeId,
 }
@@ -80,6 +76,7 @@ impl fmt::Display for CoordinatedRegistrationError {
             Self::Diverted => {
                 formatter.write_str("the node's source Audit carries out this request")
             }
+            Self::Stopped => formatter.write_str(STOPPED),
             // A standalone client's share is the whole pool; a node with a
             // server role keeps that role's reserve out of it (#2617).
             Self::Reserve(ReserveError::Exhausted) => formatter
@@ -91,6 +88,10 @@ impl fmt::Display for CoordinatedRegistrationError {
         }
     }
 }
+
+/// Why a stopped client refuses a confirmed request (#2637): it doesn't
+/// start again, so [`Lifecycle::Closed`](bacnet_types::error::Lifecycle::Closed).
+const STOPPED: &str = "the client stopped: a stopped client does not start again";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CoordinatedCompletion {
@@ -132,6 +133,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
             CoordinatedRegistrationError::Diverted => {
                 "the node's source Audit carries out this request"
             }
+            CoordinatedRegistrationError::Stopped => STOPPED,
             CoordinatedRegistrationError::Reserve(ReserveError::Exhausted) => {
                 "invoke IDs exhausted: none free in the client's share of the pool"
             }
@@ -147,6 +149,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
         });
         match error {
             CoordinatedRegistrationError::CoordinatorUnavailable
+            | CoordinatedRegistrationError::Stopped
             | CoordinatedRegistrationError::Reserve(ReserveError::StatePoisoned) => {
                 Self::State(Lifecycle::Closed, refusal)
             }
@@ -172,11 +175,11 @@ impl Tsm {
     ) -> Self {
         Self {
             config,
-            allocators: Default::default(),
             pending: Default::default(),
             leasing: Some(Arc::clone(&coordinator)),
             restricted: false,
             diverted: false,
+            stopped: false,
             request_reassembly: None,
             coordinator: Some(coordinator),
         }
@@ -206,30 +209,33 @@ impl Tsm {
     /// The coordinator to lease from, or `None` while anything stops
     /// leasing.
     fn leasable(&self) -> Option<Arc<OutboundTransactionCoordinator>> {
-        if self.restricted || self.diverted {
+        if self.restricted || self.diverted || self.stopped {
             None
         } else {
             self.coordinator.clone()
         }
     }
 
-    /// Why a registration found `leasing` empty: a closed seat, the node's
-    /// DeviceCommunicationControl, or the client's diversion to its node's
-    /// source Audit, in that order.
+    /// Why a registration found `leasing` empty: a closed seat, the
+    /// client's stop, the node's DeviceCommunicationControl, or the
+    /// client's diversion to its node's source Audit, in that order. A
+    /// seated client's stop closes its seat as it ends, so from then on it
+    /// is refused as any closed seat is (#2637).
     #[cold]
     fn refusal(&self) -> CoordinatedRegistrationError {
-        match (&self.coordinator, self.restricted) {
-            (None, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
-            (Some(_), true) => CoordinatedRegistrationError::InitiationRestricted,
-            (Some(_), false) => CoordinatedRegistrationError::Diverted,
+        match (&self.coordinator, self.stopped, self.restricted) {
+            (None, _, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
+            (Some(_), true, _) => CoordinatedRegistrationError::Stopped,
+            (Some(_), false, true) => CoordinatedRegistrationError::InitiationRestricted,
+            (Some(_), false, false) => CoordinatedRegistrationError::Diverted,
         }
     }
 
     /// [`Self::register_coordinated_transaction_with_progress`] through the
     /// coordinator itself, while registrations are diverted: the request a
     /// node runs for its audited client (#2617). Refused, as every other
-    /// registration is, while the node restricts initiation and once the
-    /// seat has closed.
+    /// registration is, while the node restricts initiation, once the seat
+    /// has closed and once the client stopped.
     pub(crate) fn register_diverted(
         &mut self,
         destination_mac: MacAddr,
@@ -237,7 +243,7 @@ impl Tsm {
         service_choice: ConfirmedServiceChoice,
         segmented: bool,
     ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
-        let coordinator = match (&self.coordinator, self.restricted) {
+        let coordinator = match (&self.coordinator, self.restricted || self.stopped) {
             (Some(coordinator), false) => coordinator,
             _ => return Err(self.refusal()),
         };
@@ -326,7 +332,7 @@ impl Tsm {
             TransactionPhase::AwaitingResponse
         };
         let (entry_value, registration) =
-            Self::new_pending_transaction(service_choice, phase, PendingLease::Coordinated(token));
+            Self::new_pending_transaction(service_choice, phase, token);
 
         match pending.entry((destination_mac, invoke_id)) {
             Entry::Vacant(entry) => {
@@ -443,9 +449,7 @@ impl Tsm {
         else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return Ok(());
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return Err(AdmissionOutcome::UnknownInvokeId);
         };
@@ -553,9 +557,7 @@ impl Tsm {
         else {
             return false;
         };
-        let PendingLease::Coordinated(token) = pending.lease else {
-            return true;
-        };
+        let token = pending.lease;
         let Some(coordinator) = self.coordinator.as_ref() else {
             return false;
         };
@@ -566,84 +568,126 @@ impl Tsm {
         )
     }
 
-    pub(super) fn release_pending(
-        &mut self,
-        mac: &[u8],
-        invoke_id: u8,
-        pending: PendingTransaction,
-        release: PendingRelease,
-    ) {
-        self.release_pending_lease(mac, invoke_id, pending.lease, release);
+    /// End `pending`'s lease, then drop the transaction.
+    pub(super) fn release_pending(&self, pending: PendingTransaction, release: PendingRelease) {
+        self.release_lease(pending.lease, release);
     }
 
-    pub(super) fn release_pending_lease(
+    /// Give `lease` back to the coordinator as `release` says; nothing
+    /// once the seat has closed, which ended every transaction.
+    pub(super) fn release_lease(&self, lease: LeaseToken, release: PendingRelease) {
+        let Some(coordinator) = self.coordinator.as_ref() else {
+            return;
+        };
+        let _ = match release {
+            PendingRelease::Complete => coordinator.complete(lease),
+            PendingRelease::Cancel => coordinator.cancel(lease),
+            PendingRelease::Release => coordinator.release(lease),
+        };
+    }
+
+    /// End the transaction `owner` names, whose request's caller dropped
+    /// it, as [`Self::cancel_transaction_for_owner`] would, but keep its
+    /// invoke ID leased (#3037): a frame of the request may still be
+    /// queued on the link, and the ID given back now could go to the next
+    /// request to the same device, whose answer the old frame's would then
+    /// be taken for. The lease is held as a stopped client's are
+    /// ([`held`](super::held)): for the
+    /// [`dropped_request_hold`](TsmConfig::dropped_request_hold) from the
+    /// request's end, or until the node's link stops. A transaction that
+    /// ended some other way first, an answer's included, is left alone, as
+    /// is a later one keyed the same. Returns whether `owner`'s
+    /// transaction was still open.
+    ///
+    /// Out of line: only a dropped request's cleanup, on the client's
+    /// dispatch task, comes here.
+    #[inline(never)]
+    pub(crate) fn end_dropped_transaction(
         &mut self,
-        mac: &[u8],
+        destination_mac: &[u8],
         invoke_id: u8,
-        lease: PendingLease,
-        release: PendingRelease,
-    ) {
-        match lease {
-            PendingLease::Legacy => self.release_invoke_id(mac, invoke_id),
-            PendingLease::Coordinated(token) => {
-                let Some(coordinator) = self.coordinator.as_ref() else {
-                    return;
-                };
-                let _ = match release {
-                    PendingRelease::Complete => coordinator.complete(token),
-                    PendingRelease::Cancel => coordinator.cancel(token),
-                    PendingRelease::Release => coordinator.release(token),
-                };
-            }
+        owner: &TransactionOwner,
+    ) -> bool {
+        let key = (MacAddr::from_slice(destination_mac), invoke_id);
+        let Entry::Occupied(entry) = self.pending.entry(key) else {
+            return false;
+        };
+        if !entry.get().owner.same_as(owner) {
+            return false;
         }
+        let pending = entry.remove();
+        // As in `release_lease`: with the seat closed, nothing is leased.
+        if let Some(coordinator) = self.coordinator.as_ref() {
+            super::held::hold_dropped(
+                coordinator,
+                pending.lease,
+                &pending.owner,
+                self.config.dropped_request_hold,
+            );
+        }
+        true
     }
 
-    pub(crate) fn cancel_all_transactions(&mut self) {
-        let coordinated: Vec<_> = self
+    /// End every open transaction: each waiter ends at once. The leases
+    /// are not given back here but handed to the caller, which holds them
+    /// until the transactions' frames can no longer be sent
+    /// ([`HeldLeases`], #3024).
+    pub(crate) fn cancel_all_transactions(&mut self) -> HeldLeases {
+        // Each transaction's owner goes with its lease: while a request
+        // still holds one, a send of it may be in progress.
+        let (tokens, owners) = self
             .pending
             .drain()
-            .filter_map(|(_, pending)| match pending.lease {
-                PendingLease::Legacy => None,
-                PendingLease::Coordinated(token) => Some(token),
-            })
-            .collect();
-        self.allocators.clear();
-        if let Some(coordinator) = self.coordinator.as_ref() {
-            for token in coordinated {
-                let _ = coordinator.cancel(token);
-            }
-        }
+            .map(|(_, pending)| (pending.lease, pending.owner))
+            .unzip();
+        HeldLeases::of(self.coordinator.as_ref(), tokens, owners)
+    }
+
+    /// The client is stopping (#2637): every open transaction ends now, and
+    /// every later registration is refused at once. A request still sending
+    /// its frame may yet put it on the wire, so the invoke IDs stay leased
+    /// until the caller lets the returned leases go (#3024). The
+    /// coordinator stays, so a seat's close still finds it to let go of.
+    pub(crate) fn stop_client(&mut self) -> HeldLeases {
+        self.stopped = true;
+        self.leasing = None;
+        self.cancel_all_transactions()
     }
 
     /// End every open transaction and let go of the coordinator, so each
     /// later registration is refused at once: the seat this TSM's client
-    /// ran on has closed (#2617).
-    pub(crate) fn close_coordinated(&mut self) {
-        self.cancel_all_transactions();
+    /// ran on has closed (#2617). The caller holds the transactions'
+    /// leases, as after [`Self::stop_client`].
+    pub(crate) fn close_coordinated(&mut self) -> HeldLeases {
+        let held = self.cancel_all_transactions();
         self.coordinator = None;
         self.leasing = None;
-        // Stop the worker immediately. An explicit client stop can still
-        // claim its handle and wait for cancellation to finish.
-        if let Some(worker) = &self.request_reassembly {
-            worker.abort();
+        // The node has stopped: so does the reassembly task (#2646). Its
+        // join stays, for the client's stop to wait on (#2637).
+        if let Some(reassembly) = &self.request_reassembly {
+            reassembly.abort();
         }
+        held
     }
 
+    /// The coordinator's count of active leases. It panics once the seat has
+    /// closed or if the coordinator's lock is poisoned, so a test's check
+    /// that every invoke ID is free can't pass on a TSM that no longer
+    /// counts (#2924).
     #[cfg(test)]
     pub(crate) fn coordinated_active_count(&self) -> usize {
         self.coordinator
             .as_ref()
-            .and_then(|coordinator| coordinator.active_count().ok())
-            .unwrap_or(0)
+            .expect("the seat is open, so the TSM holds its coordinator")
+            .active_count()
+            .expect("the coordinator's lock is not poisoned")
     }
 
     #[cfg(test)]
     pub(crate) fn coordinated_token(&self, mac: &[u8], invoke_id: u8) -> Option<LeaseToken> {
-        let pending = self.pending.get(&(MacAddr::from_slice(mac), invoke_id))?;
-        match pending.lease {
-            PendingLease::Legacy => None,
-            PendingLease::Coordinated(token) => Some(token),
-        }
+        self.pending
+            .get(&(MacAddr::from_slice(mac), invoke_id))
+            .map(|pending| pending.lease)
     }
 }
 
@@ -653,9 +697,7 @@ impl Drop for Tsm {
             return;
         };
         for (_, pending) in self.pending.drain() {
-            if let PendingLease::Coordinated(token) = pending.lease {
-                let _ = coordinator.release(token);
-            }
+            let _ = coordinator.release(pending.lease);
         }
     }
 }

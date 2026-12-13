@@ -6,8 +6,11 @@ use crate::transport::{
     DEFAULT_SC_CONNECT_TIMEOUT_MS, check_sc_connect_timeout, parse_sc_device_uuid_arg,
     parse_sc_vmac_arg, same_hub_url,
 };
-use bacnet_ops::octets::{hex, hex_sep};
-use bacnet_transport::sc::ScReconnectConfig;
+use bacnet_ops::format::sc_port::{uuid_text, vmac_text};
+use bacnet_transport::sc::{
+    ScAuthenticationPolicy, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin,
+    ScPeerChainLimit, ScReconnectConfig,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
@@ -45,6 +48,35 @@ pub(crate) struct Sc {
     /// The bound on each hub dial and Connect-Request handshake.
     #[serde(default = "default_connect_timeout_ms")]
     pub(crate) connect_timeout_ms: u64,
+    /// The TLS key-exchange policy (#2871): `prefer-hybrid` (the default,
+    /// left out of a saved profile), `classical-only` or
+    /// `hybrid-required`. A profile that sets it changes what MCP consent
+    /// covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "KeyExchange::is_default")]
+    pub(crate) key_exchange: KeyExchange,
+    /// The TLS authentication policy (#2872): `any-supported` (the
+    /// default, left out of a saved profile) or `ml-dsa-required`, which
+    /// needs `key_exchange = "hybrid-required"`. A profile that sets it
+    /// changes what MCP consent covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "Authentication::is_default")]
+    pub(crate) authentication: Authentication,
+    /// The most certificates the hub may present, its own included
+    /// (#2889): 1 to 16, and 4 by default (left out of a saved profile).
+    /// A profile that sets it changes what MCP consent covers, so it is
+    /// authorized again.
+    #[serde(default, skip_serializing_if = "PeerChainLimit::is_default")]
+    pub(crate) peer_chain_limit: PeerChainLimit,
+    /// Whether each hub dial checks that the hub's certificate names the
+    /// URL's host (#2855): `required` (the default, left out of a saved
+    /// profile) or `off`. A profile that sets it changes what MCP consent
+    /// covers, so it is authorized again.
+    #[serde(default, skip_serializing_if = "HubNameCheck::is_default")]
+    pub(crate) hub_name_check: HubNameCheck,
+    /// Keys the hub's certificate must carry one of (#2855), each
+    /// `spki-sha256:` and 64 hex digits, up to 8; none by default (left out
+    /// of a saved profile). A change is authorized again for MCP.
+    #[serde(default, skip_serializing_if = "HubKeyPins::is_empty")]
+    pub(crate) hub_key_pins: HubKeyPins,
     /// Redial a lost hub with backoff (#1831). On by default, so a long
     /// session survives a hub restart; `false` leaves a lost connection
     /// down, and is refused with a failover hub.
@@ -155,6 +187,183 @@ impl serde::de::Visitor<'_> for RoundsVisitor {
     }
 }
 
+/// `key_exchange`: the transport's policy, written and read by the names
+/// its own `Display` and `FromStr` use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeyExchange(pub(crate) ScKeyExchangePolicy);
+
+impl KeyExchange {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for KeyExchange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Serialize for KeyExchange {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyExchange {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_key_exchange_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// `authentication`: the transport's policy, written and read by the names
+/// its own `Display` and `FromStr` use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Authentication(pub(crate) ScAuthenticationPolicy);
+
+impl Authentication {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for Authentication {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Serialize for Authentication {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Authentication {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_authentication_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// `peer_chain_limit`: a whole number of certificates, in the range the
+/// transport's own constructor takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PeerChainLimit(pub(crate) ScPeerChainLimit);
+
+impl PeerChainLimit {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for PeerChainLimit {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.get().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PeerChainLimit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let count = u64::deserialize(deserializer)?;
+        // A count past `usize` is out of range all the same.
+        ScPeerChainLimit::new(usize::try_from(count).unwrap_or(usize::MAX))
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// `hub_name_check`: the transport's setting, by its own names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HubNameCheck(pub(crate) ScHubNameCheck);
+
+impl HubNameCheck {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for HubNameCheck {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for HubNameCheck {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        crate::transport::parse_sc_hub_name_check_arg(&name)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// `hub_key_pins`: a list of pins, by the transport's own parser and its
+/// own rules for the set (at most 8, none twice).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HubKeyPins(pub(crate) ScHubKeyPins);
+
+impl HubKeyPins {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Pins from their texts, as a profile's `hub_key_pins` is read: each
+    /// by the `--sc-hub-key-pin` parser, then the set by the transport's
+    /// rules (at most 8, none twice). The TUI's profile editor reads its
+    /// field through here too (#2903), so the two accept the same lists.
+    pub(crate) fn parse<'a>(
+        pins: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, KeyPinsRefusal> {
+        let pins = pins
+            .into_iter()
+            .enumerate()
+            .map(|(index, pin)| {
+                crate::transport::parse_sc_key_pin_arg(pin)
+                    .map_err(|why| KeyPinsRefusal::Pin { index, why })
+            })
+            .collect::<Result<Vec<ScKeyPin>, KeyPinsRefusal>>()?;
+        ScHubKeyPins::new(pins)
+            .map(Self)
+            .map_err(|refusal| KeyPinsRefusal::Set(refusal.to_string()))
+    }
+}
+
+/// Why [`HubKeyPins::parse`] refused a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyPinsRefusal {
+    /// The pin at `index`, counting from 0, is not one: the parser's words.
+    Pin { index: usize, why: String },
+    /// The pins together break the transport's rules for the set.
+    Set(String),
+}
+
+impl fmt::Display for KeyPinsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pin { why, .. } | Self::Set(why) => f.write_str(why),
+        }
+    }
+}
+
+impl Serialize for HubKeyPins {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.as_slice().iter().map(ToString::to_string))
+    }
+}
+
+impl<'de> Deserialize<'de> for HubKeyPins {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let pins = Vec::<String>::deserialize(deserializer)?;
+        Self::parse(pins.iter().map(String::as_str)).map_err(serde::de::Error::custom)
+    }
+}
+
 /// The SC client's default connect timeout.
 fn default_connect_timeout_ms() -> u64 {
     DEFAULT_SC_CONNECT_TIMEOUT_MS
@@ -170,6 +379,11 @@ impl Default for Sc {
             reconnect_max_delay_ms: default_max_delay_ms(),
             reconnect_max_retries: default_max_retries(),
             connect_timeout_ms: default_connect_timeout_ms(),
+            key_exchange: KeyExchange::default(),
+            authentication: Authentication::default(),
+            peer_chain_limit: PeerChainLimit::default(),
+            hub_name_check: HubNameCheck::default(),
+            hub_key_pins: HubKeyPins::default(),
             ca: PathBuf::new(),
             cert: PathBuf::new(),
             key: PathBuf::new(),
@@ -198,6 +412,19 @@ impl Sc {
         }
         check_sc_connect_timeout(self.connect_timeout_ms)
             .map_err(|e| format!("connect_timeout_ms {e}"))?;
+        // The transport's own pairing rule (#2872), refused here by the
+        // profile's key names and the flags that set them; the TLS
+        // configuration refuses the pairing again when it is built.
+        if let Some(needed) =
+            bacnet_ops::sc_report::authentication_needs(self.authentication.0, self.key_exchange.0)
+        {
+            return Err(format!(
+                "authentication = \"{}\" needs key_exchange = \"{needed}\" \
+                 (--sc-authentication {} needs --sc-key-exchange {needed}), got \
+                 key_exchange = \"{}\"",
+                self.authentication, self.authentication, self.key_exchange
+            ));
+        }
         self.check_reconnect()?;
         for (label, path) in [
             ("CA file", &self.ca),
@@ -208,9 +435,10 @@ impl Sc {
                 return Err(format!("{label} path is required"));
             }
         }
-        if self.min_interval_ms > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
+        if self.min_interval_ms > crate::args::MAX_MIN_INTERVAL_MS {
             return Err("min_interval_ms must be at most 3600000".into());
         }
+        crate::args::check_timeout_ms(self.timeout_ms)?;
         Ok(())
     }
 
@@ -352,22 +580,13 @@ impl DeviceUuid {
 
 impl fmt::Display for Vmac {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex_sep(&self.0, ":"))
+        f.write_str(&vmac_text(&self.0))
     }
 }
 
 impl fmt::Display for DeviceUuid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let b = &self.0;
-        write!(
-            f,
-            "{}-{}-{}-{}-{}",
-            hex(&b[..4]),
-            hex(&b[4..6]),
-            hex(&b[6..8]),
-            hex(&b[8..10]),
-            hex(&b[10..])
-        )
+        f.write_str(&uuid_text(&self.0))
     }
 }
 

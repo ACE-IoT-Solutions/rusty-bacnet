@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::control_tests::{hubs_gone, set};
+use super::control_tests::set;
 use super::hub::{PROCESS_BASE, WatchOptions};
 use super::stream_tests::{lab_device, number, pooled, until};
 use super::test_lab::{Lab, settle};
@@ -42,7 +42,7 @@ async fn two_controls_race(other: bool) {
     let wait = Duration::from_secs(10);
     let mut keeper = match other {
         true => {
-            let mut keeper = lab.hub.stream([two.clone()]).unwrap();
+            let mut keeper = lab.client.watch([two.clone()]).unwrap();
             tokio::time::timeout(wait, until(&mut keeper, |u| u.state == State::Subscribed))
                 .await
                 .unwrap();
@@ -50,7 +50,7 @@ async fn two_controls_race(other: bool) {
         }
         false => None,
     };
-    let mut watch = lab.hub.stream([one.clone()]).unwrap();
+    let mut watch = lab.client.watch([one.clone()]).unwrap();
     tokio::time::timeout(wait, until(&mut watch, |u| u.state == State::Subscribed))
         .await
         .unwrap();
@@ -97,6 +97,8 @@ async fn two_controls_race(other: bool) {
     // holds it.
     assert_eq!(watch.control().remove([&two]).unwrap(), 1);
     table_holds(&lab, if other { 2 } else { 1 }).await;
+    // Joins the hub's tasks, its receiver included (see `Lab::stop`).
+    assert!(lab.client.shutdown_watches(wait).await);
     drop((watch, keeper, device));
     let lab = Arc::try_unwrap(lab).ok().expect("the lab's last holder");
     lab.stop().await;
@@ -177,7 +179,6 @@ async fn an_add_racing_the_shutdown_leaves_nothing_subscribed() {
     );
     table_holds(&lab, 0).await;
     drop((watch, control, device));
-    hubs_gone(&lab).await;
     let lab = Arc::try_unwrap(lab).ok().expect("the lab's last holder");
     lab.stop().await;
 }

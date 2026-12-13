@@ -4,19 +4,24 @@
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
+use bacnet_tool::safety::{Stored, text};
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
 use super::{Theme, centered};
+use crate::tui::app::safety::pages::Dialog;
 use crate::tui::app::safety::{Form, Modal};
 use crate::tui::app::{App, Link};
 use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::{Action, DccTime, MAX_PASSWORD, Request};
-use crate::tui::safety::{Change, Effect, FrontEnd, Gate, Occupancy, Outcome, Planned, Tier};
+use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Preview, Tier};
+
+mod paged;
 
 /// Draw `modal` over the screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, theme: &Theme) {
@@ -53,27 +58,25 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             ..
         } => {
             // The key guard runs from the first frame that shows it.
-            app.drawing_confirm(*req);
+            app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
-            let lines = confirm(change, app.style, typed, error.as_deref(), theme);
-            // An attached agent's request (#2185): who asks, and the queue.
-            match app.safety.agents.banner(*req) {
-                Some((who, queue)) => {
-                    let mut banner = vec![
-                        Line::styled(who, theme.danger()),
-                        Line::styled(queue, theme.dim()),
-                        Line::raw(""),
-                    ];
-                    banner.extend(lines);
-                    (format!(" Agent request: confirm ({tier}) "), banner)
-                }
-                None => (format!(" Confirm ({tier}) "), lines),
-            }
+            let (title, lines) = banner(app, *req, tier, theme);
+            let (gate, why) = (change.gate(), change_why(change));
+            let keys = keys(&gate, why, change.device(), typed, error.as_deref(), theme);
+            // Every item it sends, paged under the banner, the keys pinned
+            // (#3021, #3050).
+            let parts = (title, lines, keys);
+            return paged::confirmation(frame, area, app, (*req, change), parts, theme);
         }
         Modal::Result(outcomes) => (" Result ".to_string(), result(outcomes, theme)),
-        Modal::Ledger { notice, confirm } => (
+        // R asked: every change the light `y` sends, paged (#3021).
+        Modal::Ledger {
+            notice,
+            confirm: true,
+        } => return paged::light(frame, area, app, notice.as_deref(), theme),
+        Modal::Ledger { notice, .. } => (
             format!(" Session ledger ({}) ", app.safety.ledger.len()),
-            ledger(app, notice.as_deref(), *confirm, theme),
+            ledger(app, notice.as_deref(), theme),
         ),
         Modal::ExitGuard(error) => (
             " Changes still in effect ".to_string(),
@@ -81,22 +84,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
         ),
     };
     let width = area.width.saturating_sub(4).min(92);
-    // Borders and padding take four columns; long lines wrap.
-    let inner = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = lines.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
-    let height = (rows as u16 + 2).min(area.height);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = super::dialog_rows(&paragraph, width);
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).min(area.height);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);
     let block = Block::bordered()
         .title(Line::styled(title, theme.accent()))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        box_area,
-    );
+    frame.render_widget(paragraph.block(block), box_area);
 }
 
 fn fields<'a>(form: &'a Form, theme: &Theme) -> Vec<Line<'a>> {
@@ -176,6 +173,13 @@ fn value_text(text: &str) -> String {
     }
 }
 
+/// The line under a change whose two values show alike in the dialog
+/// though their bytes differ (#2985).
+fn unshown(a: &Stored, b: &Stored, theme: &Theme) -> Option<Line<'static>> {
+    text::differs_unshown(a, b, value_text)
+        .then(|| Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn()))
+}
+
 fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
     let before = item.before.as_ref().map(|b| value_text(&b.text));
@@ -194,6 +198,7 @@ fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
             before.as_deref().unwrap_or("?"),
         )));
     }
+    lines.extend((item.before.as_ref()).and_then(|b| unshown(b, &item.value, theme)));
     match &item.effect {
         Effect::Changes { from, to } => lines.push(Line::styled(
             format!(
@@ -290,64 +295,70 @@ fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<L
     lines
 }
 
-/// The confirmation: what goes where (the device and its address, the one
-/// the change is bound to, #2560), and the tier's keys.
-fn confirm(
-    change: &Change,
-    style: AddressStyle,
+/// A confirmation's title, and above it, for an attached agent's request
+/// (#2185), who asks and the queue.
+fn banner(app: &App, req: u64, tier: &str, theme: &Theme) -> (String, Vec<Line<'static>>) {
+    match app.safety.agents.banner(req) {
+        Some((who, queue)) => (
+            format!(" Agent request: confirm ({tier}) "),
+            vec![
+                Line::styled(who, theme.danger()),
+                Line::styled(queue, theme.dim()),
+                Line::raw(""),
+            ],
+        ),
+        None => (format!(" Confirm ({tier}) "), Vec::new()),
+    }
+}
+
+/// Why the change is above T1, as the planner (or, for an agent's
+/// request, the MCP server) gave it (#2973).
+fn change_why(change: &Change) -> Option<&'static str> {
+    match change {
+        Change::Write(preview) => preview.why,
+        Change::Device(_) => Some("device management reaches the whole device"),
+        Change::Revert(revert) => revert.group.tier.1,
+    }
+}
+
+/// What a write sends, and where (the device and its address, the one
+/// the change is bound to, #2560), as the tool says it for every front end
+/// (#3050): the line above its items.
+fn write_head(preview: &Preview, style: AddressStyle) -> Line<'static> {
+    let requests = preview.requests(&preview.address.styled(style));
+    let mut chars = requests.chars();
+    let first: String = (chars.next().map(|c| c.to_uppercase().collect())).unwrap_or_default();
+    Line::raw(format!("{first}{}:", chars.as_str()))
+}
+
+/// A confirmation's keys at its tier, and why it is above T1, after a
+/// blank line: the typed instance at T3, and why the last try failed.
+fn keys(
+    gate: &Gate,
+    why: Option<&str>,
+    device: u32,
     typed: &str,
     error: Option<&str>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let (gate, why_t3) = match change {
-        Change::Write(preview) => {
-            let at = preview.address.styled(style);
-            lines.push(Line::raw(if preview.batch {
-                format!(
-                    "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
-                    preview.items.len(),
-                    preview.device
-                )
-            } else {
-                format!("One WriteProperty to device {} at {at}:", preview.device)
-            }));
-            for item in &preview.items {
-                lines.extend(item_lines(item, theme));
-            }
-            // Over MCP a Relinquish_Default write is T3 at any priority.
-            let fallback = preview.items.iter().any(|item| {
-                item.spec.property == bacnet_types::enums::PropertyIdentifier::RELINQUISH_DEFAULT
-                    && !matches!(item.priority, Some(1 | 2 | 5 | 6))
-            });
-            let why = if fallback {
-                "T3: Relinquish_Default is the value the point falls back to with every slot empty."
-            } else {
-                "T3: this commands a life-safety, critical or reserved priority."
-            };
-            (preview.gate.clone(), why)
-        }
-        Change::Device(request) => {
-            lines.extend(request_lines(request, style, theme));
-            (
-                request.gate(),
-                "T3: device management reaches the whole device.",
-            )
-        }
-    };
-    let device = change.device();
-    lines.push(Line::raw(""));
-    match &gate {
+    let mut lines = vec![Line::raw("")];
+    match gate {
         Gate::Allowed(Tier::T1) => lines.push(Line::styled(
             "T1: Enter sends it | Esc cancels",
             theme.accent(),
         )),
-        Gate::Allowed(Tier::T2) => lines.push(Line::styled(
-            "T2: press y to send it | Esc cancels",
-            theme.warn(),
-        )),
+        Gate::Allowed(Tier::T2) => {
+            if let Some(why) = why {
+                lines.push(Line::styled(format!("T2: {why}."), theme.warn()));
+            }
+            lines.push(Line::styled(
+                "T2: press y to send it | Esc cancels",
+                theme.warn(),
+            ));
+        }
         Gate::Allowed(Tier::T3) => {
-            lines.push(Line::styled(why_t3, theme.danger()));
+            let why = why.unwrap_or("it needs the device instance typed");
+            lines.push(Line::styled(format!("T3: {why}."), theme.danger()));
             lines.push(Line::raw(format!(
                 "Type the device instance ({device}) and Enter to send: {typed}_"
             )));
@@ -378,8 +389,35 @@ fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
+/// Who wrote `entry`, as ` [mcp: "name"]`, or nothing for the person here
+/// (exactly, #2988): the file's text cut short and quoted
+/// ([`Origin::mark`](bacnet_tool::safety::ledger::Origin::mark)), so a
+/// principal never reads as a second mark.
+fn written_by(entry: &Entry) -> String {
+    entry
+        .origin
+        .mark()
+        .map_or_else(String::new, |mark| format!(" [{mark}]"))
+}
+
+/// One entry of the ledger: its target, the value written and the one
+/// that undoes it (each shown from its bytes when the ledger was loaded,
+/// and cleaned and cut short here, #2985), and where it stands.
 fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
-    let undo = entry.undo().map_or("?".into(), |u| u.text);
+    let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
+    Line::from(vec![
+        Span::raw(entry.label()),
+        Span::raw(format!(
+            ": {} (undo: {undo})",
+            value_text(&entry.written.text)
+        )),
+        Span::styled(marks(app, entry), theme.warn()),
+    ])
+}
+
+/// Where an entry stands, after its label: unanswered, from an earlier
+/// run, and whose it is.
+fn marks(app: &App, entry: &Entry) -> String {
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -390,46 +428,42 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
         (false, true) => " [kept, earlier run]",
         (false, false) => " [earlier run]",
     };
-    // Another front end's change (an MCP agent's, #2068), named with its
-    // principal: the TUI reverts it like its own.
-    let by = match (&entry.origin.front_end, &entry.origin.principal) {
-        (FrontEnd::Tui, _) => String::new(),
-        (front_end, Some(principal)) => format!(" [{}: {principal}]", front_end.name()),
-        (front_end, None) => format!(" [{}]", front_end.name()),
-    };
-    Line::from(vec![
-        Span::raw(entry.label()),
-        Span::raw(format!(": {} (undo: {undo})", entry.written.text)),
-        Span::styled(format!("{state}{origin}{by}"), theme.warn()),
-    ])
+    // Another writer's change (an MCP agent's, #2068), named with its
+    // principal: the TUI reverts it in an armed session, and only that
+    // writer's change (#2988).
+    let by = written_by(entry);
+    format!("{state}{origin}{by}")
 }
 
-fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<Line<'static>> {
+fn ledger(app: &App, notice: Option<&str>, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(notice) = notice {
-        lines.push(Line::styled(notice.to_string(), theme.warn()));
+        lines.extend(text_lines(notice, theme.warn()));
     }
-    if app.safety.ledger.is_empty() {
+    if let Some(refused) = &app.safety.refused {
+        // The reason first, then the file on its own line, wrapped: a
+        // long path never pushes the reason out of view.
+        let why = format!("Ledger {}", super::sanitize(&refused.why));
+        lines.push(Line::styled(why, theme.danger()));
+        lines.push(Line::raw(format!(
+            "File: {}",
+            super::sanitize(&refused.path)
+        )));
+        lines.push(Line::raw(
+            "It is left as it is: nothing is reverted from it and no write is recorded \
+             until it is repaired or moved aside.",
+        ));
+    } else if app.safety.ledger.is_empty() {
         lines.push(Line::raw("No changes in effect."));
     }
     for entry in &app.safety.ledger {
         lines.push(entry_line(app, entry, theme));
     }
     lines.push(Line::raw(""));
-    if confirm {
-        lines.push(Line::styled(
-            format!(
-                "Revert {} change(s), newest first? y yes | Esc no",
-                app.safety.ledger.len()
-            ),
-            theme.warn(),
-        ));
-    } else {
-        lines.push(Line::styled(
-            "R revert all (relinquish our slots, restore old values) | Esc close",
-            theme.dim(),
-        ));
-    }
+    lines.push(Line::styled(
+        "R revert all (relinquish our slots, restore old values) | Esc close",
+        theme.dim(),
+    ));
     lines
 }
 
@@ -449,11 +483,18 @@ fn exit_guard(app: &App, error: Option<&str>, theme: &Theme) -> Vec<Line<'static
     }
     lines.push(Line::raw(""));
     if let Some(error) = error {
-        lines.push(Line::styled(error.to_string(), theme.danger()));
+        lines.extend(text_lines(error, theme.danger()));
     }
     lines.push(Line::styled(
         "r revert all, then quit | k keep them, log it, quit | Esc cancel",
         theme.accent(),
     ));
     lines
+}
+
+/// A notice as lines, one per line of its text (a revert's left entries
+/// each have one, #2988), each cleaned as a device's text is.
+fn text_lines(text: &str, style: Style) -> impl Iterator<Item = Line<'static>> {
+    text.split('\n')
+        .map(move |line| Line::styled(super::sanitize(line), style))
 }

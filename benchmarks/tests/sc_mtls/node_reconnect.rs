@@ -6,6 +6,7 @@ use bacnet_objects::{
     device::{DeviceConfig, DeviceObject},
 };
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::{bounded, wait_until};
 use bacnet_transport::{
     any::AnyTransport,
     port::TransportPort,
@@ -42,12 +43,6 @@ const CLIENT_UUID: [u8; 16] = [
 // tests needed about 1.1 MiB of stack in a macOS debug build (#953).
 fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
-}
-
-async fn bounded<T>(f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), f)
-        .await
-        .expect("node TLS barrier timed out")
 }
 
 fn reconnect() -> ScReconnectConfig {
@@ -208,15 +203,12 @@ impl Fixture {
     }
 
     async fn reads_after_reconnect(&self) {
-        bounded(boxed(|| async {
-            loop {
+        boxed(|| {
+            wait_until("a read through the redialled connection", async || {
                 let attempt = tokio::time::timeout(POLL_ATTEMPT, boxed(|| self.read())).await;
-                if matches!(attempt, Ok(Ok(()))) {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        }))
+                matches!(attempt, Ok(Ok(())))
+            })
+        })
         .await;
     }
 
@@ -313,8 +305,8 @@ async fn builder_redial(f: &mut Fixture, client_subject: bool, erased: bool) {
     );
     let error = bounded(f.bad_server.as_mut().unwrap()).await.unwrap();
     f.bad_server = None;
-    // Generated CAs share a subject, not a signing key: BadSignature/DecryptError.
-    assert!(format!("{error:?}").contains("DecryptError"), "{error:?}");
+    // The node does not know the unrelated CA: it answers with unknown_ca.
+    assert!(format!("{error:?}").contains("UnknownCA"), "{error:?}");
     assert!(
         bounded(f.read()).await.is_err(),
         "auth-failing redial must not downgrade"
@@ -440,7 +432,7 @@ async fn node_tls_generic_failover_connector_cannot_bypass_typed_policy() {
             } else {
                 let error = result.expect("untrusted failover must be rejected");
                 assert!(
-                    error.contains("TLS handshake") && error.contains("BadSignature"),
+                    error.contains("TLS handshake") && error.contains("UnknownIssuer"),
                     "{error}"
                 );
                 assert!(bounded(f.read()).await.is_err());

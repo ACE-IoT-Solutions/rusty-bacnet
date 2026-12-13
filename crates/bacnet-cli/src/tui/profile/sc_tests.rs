@@ -15,11 +15,7 @@ fn cli(args: &[&str]) -> crate::args::Cli {
 /// Real PEM files: a self-signed certificate, used as CA and node cert, and
 /// its private key. Returns (ca, cert, key) paths and the key's PEM text.
 pub(crate) fn pem_files(dir: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
-    let pair = rcgen::KeyPair::generate().unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
-        .unwrap()
-        .self_signed(&pair)
-        .unwrap();
+    let cert = bacnet_test_pki::Leaf::self_signed(bacnet_test_pki::Spec::names(["127.0.0.1"]));
     let (ca, crt, key) = (
         dir.join("ca.pem"),
         dir.join("node.pem"),
@@ -27,13 +23,13 @@ pub(crate) fn pem_files(dir: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
     );
     std::fs::write(&ca, cert.pem()).unwrap();
     std::fs::write(&crt, cert.pem()).unwrap();
-    std::fs::write(&key, pair.serialize_pem()).unwrap();
+    std::fs::write(&key, cert.key().pem()).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    (ca, crt, key, pair.serialize_pem())
+    (ca, crt, key, cert.key().pem())
 }
 
 /// An SC profile naming `dir`'s files, with no identity yet.
@@ -425,6 +421,174 @@ fn sc_failover_reconnect_and_timeout_flags_override_a_profile() {
     assert!(!resolve(&[]).unwrap().sc.unwrap().reconnect, "kept off");
     let error = resolve(&["--sc-failover-url", "wss://hub.example"]).unwrap_err();
     assert!(error.contains("differ"), "{error}");
+}
+
+/// #2871: the key-exchange policy is a profile key by the transport's own
+/// names. The default is left out of the file, so a profile written before
+/// the key existed is unchanged and its MCP consent still stands; any other
+/// policy is written, reaches the transport settings and changes what the
+/// consent covered. `--sc-key-exchange` overrides it.
+#[test]
+fn the_key_exchange_policy_is_a_profile_key_and_a_flag() {
+    use bacnet_transport::sc::ScKeyExchangePolicy as Policy;
+    let files = tempfile::tempdir().unwrap();
+    let mut p = sc_profile(files.path(), "wss://hub.example");
+    p.sc_mut().assign_identity().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path().into());
+    let path = root.path().join("profiles/site.toml");
+    let consented = p.link();
+
+    store.save("site", &p, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("key_exchange"), "{text}");
+    assert_eq!(
+        p.transport_args().unwrap().sc_key_exchange,
+        Policy::PreferHybrid
+    );
+
+    for policy in [Policy::ClassicalOnly, Policy::HybridRequired] {
+        p.sc_mut().key_exchange = sc::KeyExchange(policy);
+        store.save("site", &p, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(&format!("key_exchange = \"{policy}\"")),
+            "{text}"
+        );
+        assert_eq!(store.load("site").unwrap(), p);
+        assert_eq!(p.transport_args().unwrap().sc_key_exchange, policy);
+        assert_ne!(p.link(), consented, "a new policy is authorized again");
+    }
+
+    // A name that is none of the three is refused, listing them.
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("hybrid-required", "hybrid")).unwrap();
+    let error = store.load("site").unwrap_err();
+    assert!(
+        error.contains("use prefer-hybrid, classical-only, hybrid-required"),
+        "{error}"
+    );
+
+    // The flag overrides the profile; without it the profile's stands.
+    let resolve = |flags: &[&str]| {
+        let mut args = vec!["bacnet"];
+        args.extend_from_slice(flags);
+        args.extend(["tui", "--profile", "site"]);
+        let effective = Overrides::from_cli(&cli(&args)).unwrap().resolve(&p);
+        effective.unwrap().sc.unwrap().key_exchange.0
+    };
+    assert_eq!(resolve(&[]), Policy::HybridRequired);
+    assert_eq!(
+        resolve(&["--sc-key-exchange", "classical-only"]),
+        Policy::ClassicalOnly
+    );
+    assert!(overrides::has_transport_flags(&cli(&[
+        "bacnet",
+        "--sc",
+        "--sc-key-exchange",
+        "prefer-hybrid",
+        "discover"
+    ])));
+    // On a named profile that is not an SC one the flag is refused, not
+    // dropped. Without a name the command line is refused before this
+    // (args/tests.rs).
+    let bip = Profile::default();
+    let flags = cli(&[
+        "bacnet",
+        "--sc-key-exchange",
+        "hybrid-required",
+        "tui",
+        "--profile",
+        "site",
+    ]);
+    let error = Overrides::from_cli(&flags)
+        .unwrap()
+        .resolve(&bip)
+        .unwrap_err();
+    assert!(error.contains("SC flags"), "{error}");
+}
+
+/// #2889: the peer chain limit is a profile key, a whole number from 1 to
+/// 16. The default of 4 is left out of the file, so an older profile and
+/// its MCP consent are unchanged; another limit is written, reaches the
+/// transport settings and changes what the consent covered.
+/// `--sc-peer-chain-limit` overrides it, and a profile that is not an SC one
+/// refuses the flag.
+#[test]
+fn the_peer_chain_limit_is_a_profile_key_and_a_flag() {
+    use bacnet_transport::sc::ScPeerChainLimit as Limit;
+    let files = tempfile::tempdir().unwrap();
+    let mut p = sc_profile(files.path(), "wss://hub.example");
+    p.sc_mut().assign_identity().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path().into());
+    let path = root.path().join("profiles/site.toml");
+    let consented = p.link();
+
+    store.save("site", &p, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("peer_chain_limit"), "{text}");
+    assert_eq!(
+        p.transport_args().unwrap().sc_peer_chain_limit,
+        Limit::DEFAULT
+    );
+
+    let three = Limit::new(3).unwrap();
+    p.sc_mut().peer_chain_limit = sc::PeerChainLimit(three);
+    store.save("site", &p, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("peer_chain_limit = 3"), "{text}");
+    assert_eq!(store.load("site").unwrap(), p);
+    assert_eq!(p.transport_args().unwrap().sc_peer_chain_limit, three);
+    assert_ne!(p.link(), consented, "a new limit is authorized again");
+
+    // Out of range is refused with the range; not a whole number, too.
+    for (bad, why) in [
+        ("0", "must be from 1 to 16 certificates, got 0"),
+        ("17", "must be from 1 to 16 certificates, got 17"),
+        ("\"3\"", "peer_chain_limit"),
+        ("-1", "peer_chain_limit"),
+    ] {
+        let line = format!("peer_chain_limit = {bad}");
+        std::fs::write(&path, text.replace("peer_chain_limit = 3", &line)).unwrap();
+        let error = store.load("site").unwrap_err();
+        assert!(error.contains(why), "{bad}: {error}");
+    }
+    std::fs::write(&path, &text).unwrap();
+
+    // The flag overrides the profile; without it the profile's stands.
+    let resolve = |flags: &[&str]| {
+        let mut args = vec!["bacnet"];
+        args.extend_from_slice(flags);
+        args.extend(["tui", "--profile", "site"]);
+        let effective = Overrides::from_cli(&cli(&args)).unwrap().resolve(&p);
+        effective.unwrap().sc.unwrap().peer_chain_limit.0
+    };
+    assert_eq!(resolve(&[]), three);
+    assert_eq!(
+        resolve(&["--sc-peer-chain-limit", "9"]),
+        Limit::new(9).unwrap()
+    );
+    assert!(overrides::has_transport_flags(&cli(&[
+        "bacnet",
+        "--sc",
+        "--sc-peer-chain-limit",
+        "4",
+        "discover"
+    ])));
+    let flags = cli(&[
+        "bacnet",
+        "--sc-peer-chain-limit",
+        "3",
+        "tui",
+        "--profile",
+        "site",
+    ]);
+    let error = Overrides::from_cli(&flags)
+        .unwrap()
+        .resolve(&Profile::default())
+        .unwrap_err();
+    assert!(error.contains("SC flags"), "{error}");
 }
 
 /// A save whose file went in place but was reported failed (its directory

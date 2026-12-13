@@ -38,8 +38,20 @@ impl BACnetServer {
     /// end_date)` pair. What the Schedule refuses, such as a time given
     /// twice in a day or a priority outside 1 to 16, raises
     /// BacnetProtocolError and nothing is registered.
+    ///
+    /// `write_every_scheduled_action` sets Write_Every_Scheduled_Action
+    /// (revision 24, #2853): TRUE writes the references at every scheduled
+    /// action, not only when the value changes. A server claiming 24 serves
+    /// the property, FALSE by default; one claiming less has none, and
+    /// refuses TRUE with ValueError naming 24.
     #[pyo3(signature = (
-        instance, name, *, weekly_schedule=None, exception_schedule=None, effective_period=None
+        instance,
+        name,
+        *,
+        weekly_schedule=None,
+        exception_schedule=None,
+        effective_period=None,
+        write_every_scheduled_action=false
     ))]
     fn add_schedule(
         &self,
@@ -48,6 +60,7 @@ impl BACnetServer {
         weekly_schedule: Option<&Bound<'_, PyAny>>,
         exception_schedule: Option<&Bound<'_, PyAny>>,
         effective_period: Option<&Bound<'_, PyAny>>,
+        write_every_scheduled_action: bool,
     ) -> PyResult<()> {
         let week = weekly_schedule
             .map(crate::types::weekly_schedule_from_py)
@@ -59,7 +72,8 @@ impl BACnetServer {
         let period = effective_period
             .map(|period| crate::types::date_range_from_py(period, "effective_period"))
             .transpose()?;
-        let sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        let mut sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        sched.set_write_every_scheduled_action(write_every_scheduled_action);
         self.push_pending(Box::new(sched))
     }
 
@@ -443,15 +457,23 @@ impl BACnetServer {
     /// `machine_room_id` names the Positive Integer Value object served as
     /// Machine_Room_ID. Any other object type raises a protocol error
     /// (VALUE_OUT_OF_RANGE). Omit it to keep the "no room number" default.
-    #[pyo3(signature = (instance, name, machine_room_id=None))]
+    /// `members` fills Group_Members with the group's lifts or escalators;
+    /// any other object type raises a protocol error (VALUE_OUT_OF_RANGE).
+    /// Group_Mode, Landing_Calls and Landing_Call_Control are served only
+    /// while one of them is a Lift (#2961).
+    #[pyo3(signature = (instance, name, machine_room_id=None, *, members=None))]
     fn add_elevator_group(
         &self,
         instance: u32,
         name: &str,
         machine_room_id: Option<PyObjectIdentifier>,
+        members: Option<Vec<PyObjectIdentifier>>,
     ) -> PyResult<()> {
-        let obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
+        let mut obj = elevator_group(instance, name, machine_room_id.map(|oid| oid.to_rust()))
             .map_err(to_py_err)?;
+        for member in members.unwrap_or_default() {
+            obj.add_member(member.to_rust()).map_err(to_py_err)?;
+        }
         self.push_pending(Box::new(obj))
     }
 
@@ -751,8 +773,9 @@ impl BACnetServer {
     /// `log_received_notifications` it also records the event notifications
     /// the server receives, a few per source each second.
     /// `total_record_count` seeds Total_Record_Count, as on `add_trend_log`.
-    /// With `storage_path` (a `str`) the log is kept in that file pair, as
-    /// on `add_trend_log`: a log reopened from it keeps its saved records
+    /// With `storage_path` (a `str`) the log is kept in files beside that
+    /// path, as on `add_trend_log_multiple`: a log reopened from them keeps
+    /// its saved records
     /// and settings, ignores `total_record_count`, and appends a
     /// LOG_INTERRUPTED record (#1541); `buffer_size` wins over the saved
     /// Buffer_Size. The settings include the reporting settings a write set
@@ -782,9 +805,12 @@ impl BACnetServer {
         self.precheck_pending(ObjectType::EVENT_LOG, instance, name)?;
         let mut obj = match storage_path {
             Some(path) => {
-                let storage = bacnet_objects::log_persistence::FileLogPersistence::new(path)
-                    .map_err(to_py_err)?;
-                EventLogObject::with_persistence(instance, name, buffer_size, Arc::new(storage))
+                let storage = bacnet_objects::log_persistence::FileLogStorage::new(
+                    path,
+                    bacnet_objects::log_persistence::LockPolicy::WarnIfUnsupported,
+                )
+                .map_err(to_py_err)?;
+                EventLogObject::with_storage(instance, name, buffer_size, Arc::new(storage))
             }
             None => EventLogObject::new(instance, name, buffer_size),
         }

@@ -24,9 +24,9 @@
 //! authorized.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -40,8 +40,6 @@ pub(crate) const FILE: &str = "plan-budget.json";
 
 /// The file's format.
 const VERSION: u32 = 1;
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +64,7 @@ pub(crate) fn key(plan: &PlanGrant) -> String {
         plan.max_writes,
         plan.expires_unix,
     ]);
-    hex(&Sha256::digest(terms.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(terms.to_string().as_bytes()))
 }
 
 /// The writes counted for `plan` in `workspace`, or why there is no count
@@ -112,12 +110,7 @@ pub(crate) fn write(workspace: &Path, plan: &PlanGrant, used: u32) -> Result<(),
         used,
     })
     .map_err(|e| format!("cannot encode the write count: {e}"))?;
-    let temp = workspace.join(format!(
-        ".plan-budget-{}-{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    bacnet_tool::safety::file::publish(&temp, &path, &text, false)
+    bacnet_tool::safety::file::publish(&path, &text, false)
         .map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
@@ -147,7 +140,7 @@ impl Writes {
     /// takes, so two servers on one workspace can't both spend the last
     /// writes. A count that can't be read for this authorization, or
     /// can't be saved, refuses: nothing goes that wasn't counted first.
-    pub(super) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
+    pub(crate) fn spend(&self, plan: &PlanGrant, n: u32, workspace: &Path) -> Result<(), Approval> {
         let unavailable = |why: String| {
             refused(
                 "plan-budget-unavailable",

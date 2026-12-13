@@ -4,7 +4,7 @@ description: "Object identifiers, property values, structured values and B/IP mo
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 Identifiers, property values, structured values and B/IP modes. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -292,8 +292,8 @@ octets it was read from.
 
 Properties:
 
-- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', 'tagged' (a value read as its tags, `value` a list of `TagNode`), 'bdt' or 'fdt' (a whole Network Port BDT or FDT, `value` a list of `BdtEntry` or `FdtEntry`), or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter', 'bdt\_entry', 'fdt\_entry', 'host\_n\_port'.
-- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), `tagged` a list of `TagNode`, `bdt` a list of `BdtEntry`, `fdt` a list of `FdtEntry`, `host_n_port` the address text (`"ip:port"`, `"[v6]:port"` or `"name:port"`, `None` for no host), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
+- `tag: str`: Type tag: 'null', 'boolean', 'unsigned', 'signed', 'real', 'double', 'octet\_string', 'character\_string', 'bit\_string', 'enumerated', 'date', 'time', 'object\_identifier', 'list', 'application\_data', 'tagged' (a value read as its tags, `value` a list of `TagNode`), 'bdt' or 'fdt' (a whole Network Port BDT or FDT, `value` a list of `BdtEntry` or `FdtEntry`), or one typed constructed element: 'destination', 'port\_permission', 'read\_access\_specification', 'read\_access\_result', 'action\_list', 'device\_object\_reference', 'authentication\_factor\_format', 'stage\_limit\_value', 'access\_rule', 'device\_object\_property\_reference', 'object\_property\_reference', 'property\_access\_result', 'recipient', 'daily\_schedule', 'special\_event', 'calendar\_entry', 'date\_range', 'timestamp', 'cov\_subscription', 'value\_source', 'scale', 'prescale', 'address\_binding', 'shed\_level', 'authentication\_factor', 'event\_parameter', 'bdt\_entry', 'fdt\_entry', 'host\_n\_port', 'sc\_hub\_connection', 'sc\_hub\_function\_connection', 'sc\_direct\_connection', 'sc\_failed\_connection\_request', 'health'.
+- `value: Any`: The Python-native value (int, float, str, bytes, bool, dict, tuple, ObjectIdentifier, BitString, list, or None); `application_data` is `bytes` (except a DateTime Value's set Priority\_Array slot, `[date, time]`), `tagged` a list of `TagNode`, `bdt` a list of `BdtEntry`, `fdt` a list of `FdtEntry`, `host_n_port` the address text (`"ip:port"`, `"[v6]:port"` or `"name:port"`, `None` for no host), a BACnet/SC port's status rows and health an `ScHubConnection`, `ScHubFunctionConnection`, `ScDirectConnection`, `ScFailedConnectionRequest` or `Health` (a list of them for a whole list), and a typed constructed element the form its typed write takes, or the form docs/python-api.md gives it. A date is `(year, month, day, day_of_week)` with the full year, or 255 for an unspecified year, as in every other date the binding reads. A bit string is a `BitString`, named when the value was read from a property of known bit-string type.
 - `name: str | None`: The name of an enumerated value read from a property whose enumeration is known (`"HIGH_LIMIT"` for an Event\_State of 3), else None. `value` stays the number. Values built with the constructors carry no property, so their name is None; copies and pickles of a read value keep it.
 - `read_context: PropertyReadContext | None`: The object, property and array index the ACK named, for a value a network `read_property` or `read_property_multiple` returned; None for any other value (local reads, COV values, Group members, values you build). It takes no part in equality, hashing or `repr`; copies and pickles keep it.
 - `octets: bytes`: The value's octets as a write of it carries them. For a read value, a `tagged` or `application_data` value and a typed constructed element hold the octets exactly as received, and a whole typed collection its elements' back to back. A primitive (or a list of them) is re-encoded from its decoded value in the shortest form, so it decodes to the same value but can differ from what the device sent (an integer with leading zero octets, a character string in UCS-2 or ISO 8859-1 comes back as UTF-8). Raises ValueError for a value that doesn't encode.
@@ -573,7 +573,7 @@ float, int, str or other value itself.
 Properties:
 
 - `value: PropertyValue`: The value as a `PropertyValue`, shaped as `read_property` of the same property returns it (a Priority\_Array slot as a read of that slot by its index).
-- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
+- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL, a string in double quotes with a quote in it as `\"`, a backslash as `\\` and a control or invisible format character as `\u{..}`, its code in hex, so `write` reads it back. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
 - `data: Any`: The value as plain data, the shape of the `bacnet` tool's JSON: None, a bool, an int, a float (a REAL as the shortest decimal that reads back as it) or a str, or a dict or list of them; an enumeration is `{"value": 1, "name": "active"}`. A new copy each time.
 - `raw: bytes`: The value's octets as the device sent them, or as a write sends them: application-tagged.
 
@@ -1122,9 +1122,10 @@ calls.
 
 Made from an address (`"192.168.1.10"`, `"mstp:5"`, `"2:0x05"`, a
 `discover()` row) it is pinned there. Made from an instance (`1234`,
-`"2:1234"`) it follows the instance: when the device stops answering
-at its address and one other address claims the instance, the handle
-moves there. Its calls go to the device one at a time.
+`"2:1234"`) it follows the instance, from where a device confirmed it
+to the client's own question: when the device stops answering at its
+address and one other address claims the instance and answers as it,
+the handle moves there. Its calls go to the device one at a time.
 
 An object is an `ObjectIdentifier` or text (`"ai:1"`,
 `"analog-input:1"`); a property a `PropertyIdentifier` or text
@@ -1256,7 +1257,9 @@ Write one property: one WriteProperty, acknowledged.
 
 `value` is text in the value grammar, read for the property's
 datatype (`"72.5"`, `"active"`, `'"a string"'` in quotes,
-`"72.5@8"` with a priority), an int or a float (read as its
+`\"`, `\\` and `\u{..}` inside them as `Value.text`
+shows a string and no other backslash, `"72.5@8"` with a
+priority), an int or a float (read as its
 text; a bool raises TypeError), or a typed `PropertyValue`, sent
 as it is. The priority is `priority`, or the one the text names,
 or both when they agree. A property the standard makes commandable
@@ -2678,6 +2681,106 @@ Keys:
 - `address: str`
 - `ttl: int`
 - `seconds_remaining: int`
+
+## ScHubConnection
+
+`class ScHubConnection(TypedDict)`
+
+A BACnet/SC Network Port's record of its connection to one hub, as a
+read of SC\_Primary\_Hub\_Connection\_Status or
+SC\_Failover\_Hub\_Connection\_Status gives it (#2852).
+`connection_state` is `"not_connected"`, `"connected"`,
+`"disconnected_with_errors"` or `"failed_to_connect"`, or the
+number of a state those don't name. Each timestamp is a
+`BACnetDateTime`, 255 in every field when unspecified. `error` is
+`(ErrorClass, ErrorCode)`, `None` without one; `error_details`
+is the device's text, as sent.
+
+Keys:
+
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScHubFunctionConnection
+
+`class ScHubFunctionConnection(TypedDict)`
+
+One connection a BACnet/SC port's hub function accepted, as a read
+of SC\_Hub\_Function\_Connection\_Status gives each element (#2852): the
+fields of `ScHubConnection`, and the peer. `peer_address` is
+`"ip:port"`, `"[v6]:port"` or `"name:port"` (`None` when it
+names no host); `peer_vmac` the six octets and `peer_uuid` the
+sixteen of the device UUID the peer claimed.
+
+Keys:
+
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes`
+- `peer_uuid: bytes`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScDirectConnection
+
+`class ScDirectConnection(TypedDict)`
+
+One direct connection of a BACnet/SC port, as a read of
+SC\_Direct\_Connect\_Connection\_Status gives each element (#2852): the
+`uri` the port dialled, empty for one it accepted, then the fields
+of `ScHubFunctionConnection`, the peer's `None` where the record
+leaves them out.
+
+Keys:
+
+- `uri: str`
+- `connection_state: str | int`
+- `connect_timestamp: BACnetDateTime`
+- `disconnect_timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes | None`
+- `peer_uuid: bytes | None`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+- `error_details: str | None`
+
+## ScFailedConnectionRequest
+
+`class ScFailedConnectionRequest(TypedDict)`
+
+One connection request a BACnet/SC port or its hub function refused,
+as a read of SC\_Failed\_Connection\_Requests gives each element (#2852):
+when, from whom (the VMAC and UUID `None` where the record leaves
+them out), the error and its details.
+
+Keys:
+
+- `timestamp: BACnetDateTime`
+- `peer_address: str | None`
+- `peer_vmac: bytes | None`
+- `peer_uuid: bytes | None`
+- `error: tuple[ErrorClass, ErrorCode]`
+- `error_details: str | None`
+
+## Health
+
+`class Health(TypedDict)`
+
+A `BACnetHealth` value, as a read of a Network Port's
+Current\_Health or Command\_Validation\_Result gives it (#2852): when,
+the result as `(ErrorClass, ErrorCode)`, the property it is about
+(`None` for none) and the device's details.
+
+Keys:
+
+- `timestamp: BACnetDateTime`
+- `result: tuple[ErrorClass, ErrorCode]`
+- `property: PropertyIdentifier | None`
+- `details: str | None`
 
 ## AuthenticationPolicy
 

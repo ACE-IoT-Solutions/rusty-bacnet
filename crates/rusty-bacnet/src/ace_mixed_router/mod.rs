@@ -496,6 +496,7 @@ async fn build_router_port(
                 Some(&config.ca_cert),
                 Some(&config.client_cert),
                 Some(&config.client_key),
+                &crate::tls::ScNodeTlsSettings::default(),
             )
             .map_err(|error| PyRuntimeError::new_err(format!("TLS config error: {error}")))?;
             let primary = config.primary_hub.clone();

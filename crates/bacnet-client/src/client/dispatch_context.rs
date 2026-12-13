@@ -11,7 +11,7 @@ pub(super) struct DispatchContext<'a, T: TransportPort + 'static> {
     /// Network layer used to send replies.
     pub(super) network: &'a Arc<NetworkLayer<T>>,
     /// Broadcast channel for COV notifications.
-    pub(super) cov_tx: &'a broadcast::Sender<COVEvent>,
+    pub(super) cov_tx: &'a broadcast::Sender<CovEvent>,
     pub(super) cov_registry: Option<&'a Arc<cov_registry::Registry>>,
     /// Receive settings for segmented confirmed COV, when enabled.
     pub(super) reassembly_hold: Option<&'a bacnet_endpoint_core::seat::SeatHold>,

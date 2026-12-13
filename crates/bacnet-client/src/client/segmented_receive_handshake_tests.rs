@@ -82,7 +82,7 @@ async fn send_windowed_response(
 
 #[tokio::test(start_paused = true)]
 async fn read_property_negotiates_window_before_segment_one() {
-    let (mut client, server, rx) = start().await;
+    let (client, server, rx) = start().await;
     let object = ObjectIdentifier::new(ObjectType::OCTETSTRING_VALUE, 1).unwrap();
     let property = PropertyIdentifier::PRESENT_VALUE;
     let expected = ReadPropertyACK {
@@ -103,7 +103,7 @@ async fn read_property_negotiates_window_before_segment_one() {
 
 #[tokio::test(start_paused = true)]
 async fn read_property_multiple_negotiates_window_before_segment_one() {
-    let (mut client, server, rx) = start().await;
+    let (client, server, rx) = start().await;
     let object = ObjectIdentifier::new(ObjectType::OCTETSTRING_VALUE, 1).unwrap();
     let property = PropertyIdentifier::PRESENT_VALUE;
     let spec = ReadAccessSpecification {
@@ -119,7 +119,7 @@ async fn read_property_multiple_negotiates_window_before_segment_one() {
             list_of_results: vec![ReadResultElement {
                 property_identifier: property,
                 property_array_index: None,
-                property_value: Some(property_value()),
+                property_value: Some(property_value().into()),
                 error: None,
             }],
         }],
@@ -141,7 +141,7 @@ async fn read_property_multiple_negotiates_window_before_segment_one() {
 
 #[tokio::test(start_paused = true)]
 async fn read_range_preserves_segmented_trend_page_with_sequence_zero() {
-    let (mut client, server, rx) = start().await;
+    let (client, server, rx) = start().await;
     let request = ReadRangeRequest {
         object_identifier: ObjectIdentifier::new(ObjectType::TREND_LOG, 1).unwrap(),
         property_identifier: PropertyIdentifier::LOG_BUFFER,
@@ -199,7 +199,7 @@ async fn read_range_preserves_segmented_trend_page_with_sequence_zero() {
 
 #[tokio::test(start_paused = true)]
 async fn atomic_read_file_decodes_segmented_final_stream_window() {
-    let (mut client, server, rx) = start().await;
+    let (client, server, rx) = start().await;
     let file = ObjectIdentifier::new(ObjectType::FILE, 1).unwrap();
     let window = FileAccessMethod::Stream {
         file_start_position: 3072,

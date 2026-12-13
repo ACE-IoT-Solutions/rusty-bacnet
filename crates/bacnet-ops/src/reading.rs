@@ -323,10 +323,26 @@ pub(crate) fn readings(raw: Vec<RawReading>) -> Vec<Reading> {
                 object,
                 property,
                 index,
-                value: value.map(|raw| Value::new(&format, property, index, raw, *units)),
+                value: value.map(|raw| {
+                    // The caller keeps the reading: its octets are its own,
+                    // not a slice of the answer they came in.
+                    Value::new(&format, property, index, owned_octets(raw), *units)
+                }),
             }
         })
         .collect()
+}
+
+/// A row's value as octets of its own, for a [`Value`] (whose
+/// [`raw`](Value::raw) outlives the read): moved out when the value alone
+/// holds its buffer, as one read by ReadProperty does, else copied. Then
+/// trimmed to its length, so the last value left of a ReadPropertyMultiple
+/// answer, which would take over that answer's whole buffer, gives the rest
+/// back.
+pub(crate) fn owned_octets(raw: bytes::Bytes) -> Vec<u8> {
+    let mut octets = Vec::from(raw);
+    octets.shrink_to_fit();
+    octets
 }
 
 #[cfg(test)]

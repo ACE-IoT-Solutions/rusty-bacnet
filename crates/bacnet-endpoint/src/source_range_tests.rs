@@ -99,7 +99,7 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(database(confirmed), SessionRole::Both, &sink);
+        let mut session = session(database(confirmed), &sink).await;
         session.start().await.unwrap();
         let client = client_of(&session);
         let mut sequence = 0;
@@ -111,7 +111,7 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
                 assert_eq!(rr.range, range);
                 let (expected, ack) = range_ack(invoke, &rr, count);
                 send(&peer, &request.source_mac, ack).await;
-                let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+                let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
                 assert_eq!(actual.object_identifier, expected.object_identifier);
                 assert_eq!(actual.property_identifier, expected.property_identifier);
                 assert_eq!(actual.property_array_index, expected.property_array_index);
@@ -167,7 +167,7 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
     use bacnet_encoding::apdu::SegmentAck;
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);
@@ -199,7 +199,7 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
             "segment {sequence}: {acknowledged:?}"
         );
     }
-    let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(actual.item_count, expected.item_count);
     assert_eq!(actual.item_data, expected.item_data);
     assert_eq!(actual.first_sequence_number, expected.first_sequence_number);
@@ -223,8 +223,9 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
 async fn source_read_range_terminal_errors_are_reported() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for case in 0..8 {
         let read = range_start(&client, peer.local_mac(), None);
@@ -281,7 +282,7 @@ async fn source_read_range_terminal_errors_are_reported() {
         if let Some(reply) = reply {
             send(&peer, &request.source_mac, reply).await;
         }
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_err());
         let (record, _) = notification(&receive(&mut records).await, false);
         assert_eq!(record.result, Some(expected), "case{case}");
         assert_eq!(record.invoke_id, Some(invoke_id));
@@ -302,8 +303,9 @@ async fn source_read_range_terminal_errors_are_reported() {
 async fn source_read_range_invalid_preflight_does_not_consume_sequence_or_lease() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for (property, index, range) in [
         (PropertyIdentifier::ALL, None, None),
@@ -407,7 +409,7 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let shared = client_of(&session);
     let request = ReadRangeRequest {
@@ -441,7 +443,7 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
             service_ack: bytes.freeze(),
         });
         send(&peer, &received.source_mac, pdu).await;
-        let outcome = timeout(WAIT, read).await.unwrap().unwrap();
+        let outcome = bounded_for(WAIT, read).await.unwrap();
         let (record, _) = notification(&receive(&mut records).await, false);
         match validation {
             ReadRangeValidation::Strict => {
@@ -479,7 +481,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mac = peer.local_mac().to_vec();
@@ -551,7 +553,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
         service_ack: bytes.freeze(),
     });
     send(&peer, &envelope.source_mac, pdu).await;
-    let page = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let page = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(page.records.len(), 2);
     assert_eq!(page.first_sequence_number, Some(1));
     assert_eq!(page.next, LogCursor::Sequence(3));
@@ -568,8 +570,8 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
 async fn source_read_range_cancelled_caller_keeps_one_retry_record_and_stop_releases() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    let mut session = session(database(false), &sink).await;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);
@@ -604,7 +606,7 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(database(false), &old).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);
@@ -668,7 +670,7 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
 async fn source_read_range_drop_unblocks_retained_caller_and_releases_database() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = Arc::clone(session.database.as_ref().unwrap());
     let client = client_of(&session);
@@ -676,7 +678,7 @@ async fn source_read_range_drop_unblocks_retained_caller_and_releases_database()
     receive(&mut requests).await;
     let coordinator = Arc::clone(&session.coordinator);
     drop(session);
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     assert!(
         client
             .read_range(
@@ -689,7 +691,7 @@ async fn source_read_range_drop_unblocks_retained_caller_and_releases_database()
             .await
             .is_err()
     );
-    eventually(WAIT, "the local Device can be removed", async || {
+    wait_until_for(WAIT, "the local Device can be removed", async || {
         db.write()
             .await
             .remove(&oid(ObjectType::DEVICE, 123))

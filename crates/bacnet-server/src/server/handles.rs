@@ -179,8 +179,22 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// (device profile, data links, network roles, etc.). The vendor and model names, the firmware and
     /// application versions, and the protocol version and revision come from the served Device object,
     /// so the PICS can't contradict what the device reports.
-    pub async fn generate_pics(&self, pics_config: &crate::pics::PicsConfig) -> crate::pics::Pics {
+    ///
+    /// A server over BACnet/SC declares its own node TLS configuration
+    /// (#2871), whatever the caller's `sc_tls.node` is: left out, it is
+    /// filled in; equal, it stands; different, the PICS is refused with
+    /// [`PicsScTlsMismatch`](crate::pics::PicsScTlsMismatch), so a running
+    /// server's PICS cannot state a configuration the server does not run.
+    pub async fn generate_pics(
+        &self,
+        pics_config: &crate::pics::PicsConfig,
+    ) -> Result<crate::pics::Pics, crate::pics::PicsScTlsMismatch> {
         let (config, execution) = (Arc::clone(&self.config), self.execution);
+        let mut filled = pics_config.clone();
+        if let Some(running) = &self.sc_tls {
+            filled.sc_tls.declare_running_node(running)?;
+        }
+        let pics_config = &filled;
         let owned = pics_config.clone();
         let generate = move |db: OwnedRwLockReadGuard<ObjectDatabase>| {
             crate::pics::PicsGenerator::new(&db, &config, &owned)
@@ -192,7 +206,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             .request_tasks
             .for_caller(Arc::clone(&self.db).read_owned(), generate)
             .await;
-        match generated {
+        Ok(match generated {
             Some(pics) => pics,
             // Its runtime dropped the task before it read: read here.
             None => {
@@ -200,7 +214,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     .for_server(self.execution)
                     .generate()
             }
-        }
+        })
     }
 }
 
@@ -230,11 +244,41 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         self.cov_counters.snapshot()
     }
 
+    /// Targeted Who-Is requests of this server's that two or more stations
+    /// answered since start (#2825): for a Device it held no binding for or
+    /// a lapsed one, or the broadcast of a binding check's second read, which
+    /// a station other than the one claiming the device answered. None of
+    /// them was bound or moved to; each is logged with the instance and the
+    /// stations, and the device is asked again later.
+    pub async fn device_binding_conflicts(&self) -> u64 {
+        self.device_bindings.read().await.conflicts()
+    }
+
+    /// Answers to this server's own confirmed requests to devices on other
+    /// networks (event and COV notifications, Command and Channel writes and
+    /// reads, Audit records) dropped since start because they arrived from
+    /// another station than the router the request went through (#2831).
+    /// Such an answer completes nothing: the request waits for its own, and
+    /// is retried or ends unanswered. On a node's server seat the count
+    /// covers the node's shared invoke-ID pool, the source Audit's requests
+    /// included; the client's requests check their path themselves and are
+    /// counted in its own `off_path_answer_drops`.
+    pub fn off_path_answer_drops(&self) -> u64 {
+        self.notification_transactions.off_path_answers()
+    }
+
     /// Sample lifetime mutation authorization decisions, including after `stop()`.
     /// Counts decisions, not completed handlers or response delivery; see
     /// [`MutationDecisionCounters`](crate::mutation::MutationDecisionCounters).
     pub fn mutation_decision_counters(&self) -> crate::mutation::MutationDecisionCounters {
         self.mutation_decisions.snapshot()
+    }
+
+    /// Sample the decisions made on changes to this server's BACnet/SC
+    /// ports, by kind, including after `stop()`; see
+    /// [`ScPortDecisionCounters`](crate::sc_port_change::ScPortDecisionCounters).
+    pub fn sc_port_decision_counters(&self) -> crate::sc_port_change::ScPortDecisionCounters {
+        self.sc_ports.counters()
     }
 
     /// Remove COV subscriptions using this current immediate MAC and routed source.

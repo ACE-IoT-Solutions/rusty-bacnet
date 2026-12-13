@@ -1,7 +1,7 @@
 //! The SC screen: the hub connector and identity panels on top, the hub's
-//! certificate chain, the connection doctor or this node's own credentials
-//! in the middle (Tab switches), and the event timeline below. Every state
-//! is marked by text as well as colour.
+//! certificate chain, the connection doctor, the port's hub records or this
+//! node's own credentials in the middle (Tab switches), and the event
+//! timeline below. Every state is marked by text as well as colour.
 //!
 //! Panes fit their content (#1890): the top row splits where its panels
 //! wrap least, the middle takes what its view needs, and the timeline gets
@@ -18,16 +18,20 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
+use bacnet_ops::format::sc_port::hub_connection_text;
+use bacnet_ops::sc_report::ScTlsReport;
 use bacnet_transport::sc::ScConnectionState;
+use bacnet_types::constructed::BACnetSCHubConnection;
+use bacnet_types::enums::ScConnectionState as RecordState;
 
 use super::{Theme, WIDE_WIDTH};
+use crate::sc_doctor::CertSummary;
+use crate::sc_doctor::{CONNECTED, Diagnosis, Mark, PHASES};
 use crate::tui::app::App;
 use crate::tui::app::devices::age_label;
 use crate::tui::app::sc::{ScState, Severity, View};
 use crate::tui::profile::sc::Vmac;
-use crate::tui::sc::credentials::signature_algorithm;
-use crate::tui::sc::doctor::{CONNECTED, Diagnosis, Mark, PHASES};
-use crate::tui::sc::{CertSummary, hub_name, uuid_text};
+use crate::tui::sc::{HubRecords, hub_name, uuid_text};
 pub(super) use layout::Row;
 
 /// The timeline's least height, borders included: one event line.
@@ -42,6 +46,8 @@ const PHASE_INDENT: usize = 17;
 const CERT_INDENT: usize = 10;
 /// Where Hint, Detail and Hub sent text starts in the doctor.
 const NOTE_INDENT: usize = 9;
+/// Where a hub's record starts in the port records.
+const RECORD_INDENT: usize = 10;
 
 /// The SC screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -78,15 +84,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     timeline(frame, events, app, theme);
 }
 
-/// The middle as one pane with three views; returns its height.
+/// The middle as one pane with four views; returns its height.
 fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Theme) -> u16 {
     let inner = usize::from(rest.width.saturating_sub(2));
     let rows = view_rows(&app.sc, app.sc.view, inner, room, theme);
     let height = fit(&rows, inner, room);
     let area = Rect { height, ..rest };
     let names = [
-        (View::Status, "Hub certificates"),
+        (View::Status, "Hub connection"),
         (View::Doctor, "Doctor"),
+        (View::Records, "Port rows"),
         (View::Credentials, credentials_name(&app.sc)),
     ];
     let title = tabs(app, &names, app.sc.view, theme);
@@ -94,13 +101,14 @@ fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Th
     height
 }
 
-/// The middle at [`WIDE_WIDTH`] and up: the chain or the doctor, with the
-/// credentials beside it; returns its height.
+/// The middle at [`WIDE_WIDTH`] and up: the chain, the doctor or the port
+/// rows, with the credentials beside it; returns its height.
 fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Theme) -> u16 {
     let sc = &app.sc;
-    // Tab still steps through all three; on the credentials, the chain shows.
+    // Tab still steps through all four; on the credentials, the chain shows.
     let left_view = match sc.view {
         View::Doctor => View::Doctor,
+        View::Records => View::Records,
         View::Status | View::Credentials => View::Status,
     };
     let credentials = super::sc_credentials::rows(sc.credentials.as_ref(), theme);
@@ -119,7 +127,11 @@ fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Them
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)])
             .areas(Rect { height, ..rest });
-    let names = [(View::Status, "Hub certificates"), (View::Doctor, "Doctor")];
+    let names = [
+        (View::Status, "Hub connection"),
+        (View::Doctor, "Doctor"),
+        (View::Records, "Port rows"),
+    ];
     let selected = if sc.view == View::Credentials {
         None
     } else {
@@ -148,8 +160,9 @@ fn fit(rows: &[Row], inner: usize, room: u16) -> u16 {
 /// fit in `room`, so the error text stays on screen.
 fn view_rows<'a>(sc: &ScState, view: View, inner: usize, room: u16, theme: &Theme) -> Vec<Row<'a>> {
     match view {
-        View::Status => chain(&sc.chain, theme),
+        View::Status => chain(&sc.chain, sc.tls.as_deref(), theme),
         View::Credentials => super::sc_credentials::rows(sc.credentials.as_ref(), theme),
+        View::Records => records(sc.records.as_deref(), theme),
         View::Doctor => {
             let full = doctor(sc, false, theme);
             if layout::height(&full, inner) + 2 > usize::from(room) {
@@ -335,8 +348,11 @@ fn identity_rows<'a>(sc: &ScState, now: Instant, theme: &Theme) -> Vec<Row<'a>> 
     rows
 }
 
+/// One certificate as the hub sent it. The leaf is labelled `leaf`: TLS
+/// verified it. A later entry is labelled `sent`, not `issuer`: TLS built
+/// the leaf's path from whichever of them it needed, and may have used none.
 fn certificate<'a>(index: usize, cert: &CertSummary, theme: &Theme) -> Vec<Row<'a>> {
-    let role = if index == 0 { "leaf" } else { "issuer" };
+    let role = if index == 0 { "leaf" } else { "sent" };
     let detail = |text: String| Row::hang(format!("{:CERT_INDENT$}{text}", ""), CERT_INDENT);
     vec![
         Row::hang(
@@ -348,26 +364,74 @@ fn certificate<'a>(index: usize, cert: &CertSummary, theme: &Theme) -> Vec<Row<'
         ),
         detail(format!("issued by {}", cert.issuer)),
         detail(format!("expires {}", cert.not_after)),
-        detail(format!(
-            "signed with {}",
-            signature_algorithm(&cert.signature_algorithm)
-        )),
+        detail(format!("signed with {}", cert.signature_algorithm)),
     ]
 }
 
-fn chain<'a>(chain: &[CertSummary], theme: &Theme) -> Vec<Row<'a>> {
-    if chain.is_empty() {
+/// What TLS negotiated with the hub: the shared report's lines. A policy
+/// other than the default, and a hub certificate accepted without naming
+/// the dialled host (#2855), are marked and coloured as warnings.
+fn negotiated<'a>(tls: &ScTlsReport, theme: &Theme) -> Vec<Row<'a>> {
+    tls.lines()
+        .into_iter()
+        .map(|(label, text)| {
+            let style = match label {
+                "Policy" if tls.key_exchange_policy_note.is_some() => theme.warn(),
+                "Auth" if tls.authentication_policy_note.is_some() => theme.warn(),
+                "Identity" if tls.peer_name == "not-matched" => theme.warn(),
+                "TLS" => theme.accent(),
+                _ => Style::new(),
+            };
+            field(label, CERT_INDENT, text, style, theme)
+        })
+        .collect()
+}
+
+fn chain<'a>(chain: &[CertSummary], tls: Option<&ScTlsReport>, theme: &Theme) -> Vec<Row<'a>> {
+    if chain.is_empty() && tls.is_none() {
         return vec![Row::flow(Line::styled(
-            "No hub certificate: not connected to a hub.",
+            "No hub connection: not connected to a hub.",
             theme.dim(),
         ))];
     }
-    let mut rows = vec![Row::flow(Line::styled(
-        "As the connected hub presented them, leaf first. Display only: TLS verified the chain.",
+    let mut rows = tls.map_or_else(Vec::new, |tls| negotiated(tls, theme));
+    rows.push(Row::flow(Line::styled(
+        // Short enough for one row at 120 columns and under half of 200, so
+        // neither the timeline nor the credentials beside it lose room.
+        "As the hub sent them, leaf first. TLS verified the leaf; it may not have used the rest.",
         theme.dim(),
-    ))];
+    )));
     for (index, cert) in chain.iter().enumerate() {
         rows.extend(certificate(index, cert, theme));
+    }
+    rows
+}
+
+/// This node's record of its connection to each hub, as its Network Port
+/// object would serve it and `read` would show it (#2852): the shared
+/// formatter's text, times in the UTC the worker lends the link.
+fn records<'a>(records: Option<&HubRecords>, theme: &Theme) -> Vec<Row<'a>> {
+    let Some(records) = records else {
+        return vec![Row::flow(Line::styled(
+            "No port records yet: they come with the hub connector's first report.",
+            theme.dim(),
+        ))];
+    };
+    let style = |record: &BACnetSCHubConnection| match record.connection_state {
+        RecordState::CONNECTED => theme.accent(),
+        RecordState::NOT_CONNECTED => theme.dim(),
+        _ => theme.danger(),
+    };
+    let mut rows = vec![Row::flow(Line::styled(
+        "The hub connection records this node's Network Port serves; times in UTC.",
+        theme.dim(),
+    ))];
+    for (label, record) in [
+        ("Primary", &records.primary),
+        ("Failover", &records.failover),
+    ] {
+        let text = hub_connection_text(record);
+        rows.push(field(label, RECORD_INDENT, text, style(record), theme));
     }
     rows
 }
@@ -462,6 +526,11 @@ fn doctor<'a>(sc: &ScState, compact: bool, theme: &Theme) -> Vec<Row<'a>> {
         Row::hang(Line::from(vec![label, text]), NOTE_INDENT)
     };
     rows.push(note("Hint", theme.warn(), Span::raw(d.hint.clone())));
+    // A hub certificate for another host: the names it does carry, bounded
+    // and escaped, as the hub sent them (#2909).
+    if let Some(names) = last.failure.mismatched_names() {
+        rows.push(note("Names", theme.warn(), Span::raw(names.to_string())));
+    }
     // The BACnet error code by name, as a management tool would report the
     // failure (Annex AB.7.5); its number only when it has no name (#2438).
     if let Some(code) = last.failure.code {
@@ -476,10 +545,7 @@ fn doctor<'a>(sc: &ScState, compact: bool, theme: &Theme) -> Vec<Row<'a>> {
             theme.dim(),
             Span::raw(format!(
                 "subject {}, issued by {}, expires {}, signed with {}",
-                leaf.subject,
-                leaf.issuer,
-                leaf.not_after,
-                signature_algorithm(&leaf.signature_algorithm)
+                leaf.subject, leaf.issuer, leaf.not_after, leaf.signature_algorithm
             )),
         ));
     }

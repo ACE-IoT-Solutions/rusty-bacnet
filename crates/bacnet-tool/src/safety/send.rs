@@ -13,13 +13,14 @@ use serde_json::{Value, json};
 
 use super::{Outcome, Planned, Preview};
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 
 /// Send the preview as one WriteProperty or one WritePropertyMultiple, and
 /// give each write its outcome. A WritePropertyMultiple error names the
 /// first write that failed: the ones before it took effect and the rest
 /// were not tried (Clause 15.10.2). A batch names each property once (the
-/// plan and the worker both refuse a repeat), so that name is unambiguous.
+/// plan and the worker both refuse a repeat, and an element with its whole
+/// array), so that name is unambiguous.
 pub(super) async fn send<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     preview: &Preview,
@@ -129,11 +130,11 @@ pub fn item_json(item: &Planned) -> Value {
             "property": bacnet_ops::label::kebab(spec.property),
             "index": spec.index,
         },
-        "params": { "value": item.value.text, "encoded": hex(&item.value.bytes) },
+        "params": { "value": item.value.text, "encoded": hex::encode(&item.value.bytes) },
         "priority": item.priority,
         "pre_image": {
             "value": item.before.as_ref().map(|b| b.text.clone()),
-            "encoded": item.before.as_ref().map(|b| hex(&b.bytes)),
+            "encoded": item.before.as_ref().map(|b| hex::encode(&b.bytes)),
             "out_of_service": item.out_of_service,
         },
     })

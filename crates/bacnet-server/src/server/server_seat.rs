@@ -53,6 +53,7 @@ use bacnet_endpoint_core::seat::{
     ClientCopies, NodeDevice, SeatHolds, SeatNumber, ServerDcc, ServerSeat,
 };
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
+use bacnet_network::router_learning::RouterReports;
 
 use super::audit_recipient_routes::AuditRoutes;
 use super::*;
@@ -106,6 +107,10 @@ pub(super) struct Started<T: TransportPort, A> {
     pub(super) audit_routes: Arc<AuditRoutes>,
     /// The Number controls, when the server answers for the network number.
     pub(super) controls: Option<mpsc::Receiver<ReceivedNetworkControl>>,
+    /// The router announcements the link receives, for the server's router
+    /// learning (#2831): fed from `controls` on its own link, by the node
+    /// on a seat.
+    pub(super) router_reports: RouterReports,
     pub(super) notification_transactions: Arc<NotificationTransactions>,
     pub(super) seated: Option<Seated>,
     /// The Device's execution profile: the server's alone, or on a node
@@ -128,7 +133,11 @@ pub(super) trait Link<T: TransportPort + 'static>: Send + Sized + 'static {
     /// Where its APDUs come from.
     type Apdus: Apdus;
 
-    /// The transport, before the link is up.
+    /// Whether the transport is already running when the server checks its
+    /// settings against it: a node's seat, whose node started the link.
+    const STARTED: bool;
+
+    /// The transport, before the server's side of the link is up.
     fn transport(&self) -> &T;
 
     /// Bring the link up, with the registered Network Port and the Audit
@@ -150,6 +159,8 @@ pub(super) struct Own<T>(pub(super) T);
 impl<T: TransportPort + 'static> Link<T> for Own<T> {
     type Apdus = ApduReceiver;
 
+    const STARTED: bool = false;
+
     fn transport(&self) -> &T {
         &self.0
     }
@@ -162,11 +173,13 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
     ) -> Result<Started<T, ApduReceiver>, Error> {
         let (network, apdus, audit_routes, controls) =
             super::network_port::start(db, config, self.0, routes).await?;
+        let (controls, drops) = controls.unzip();
         Ok(Started {
             network: Arc::new(network),
             apdus,
             audit_routes,
             controls,
+            router_reports: RouterReports::new(drops),
             notification_transactions: NotificationTransactions::new(),
             seated: None,
             execution: DeviceExecution::server(false, &config.time_sync_policy),
@@ -177,13 +190,10 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
     }
 
     async fn abandon(network: Arc<NetworkLayer<T>>) -> Result<(), Error> {
-        // Another holder still has the network the cleanup must own.
-        let network = Arc::try_unwrap(network)
-            .map_err(|_| Error::limit_reached("startup cleanup has an unexpected network owner"))?;
-        super::heap_futures::boxed(|| {
-            super::network_port::StartingNetwork::from_network(network).cleanup()
-        })
-        .await
+        // Through the layer's shared reference (#2637): a clone still held
+        // elsewhere sees it stopped.
+        let runtime = tokio::runtime::Handle::current();
+        super::heap_futures::boxed(|| super::network_port::stop_on_task(&runtime, network)).await
     }
 }
 
@@ -192,6 +202,8 @@ pub(super) struct Seat<T: TransportPort>(ServerSeat<T>, Option<oneshot::Receiver
 
 impl<T: TransportPort + 'static> Link<T> for Seat<T> {
     type Apdus = SeatApdus;
+
+    const STARTED: bool = true;
 
     fn transport(&self) -> &T {
         self.0.network.transport()
@@ -212,6 +224,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             dcc,
             node,
             client_copies,
+            router_reports,
             ..
         } = self.0;
         // The node's link is up already: the Audit routes take its facts
@@ -225,6 +238,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             },
             audit_routes: Arc::new(audit_routes),
             controls: None,
+            router_reports,
             notification_transactions: NotificationTransactions::with_coordinator(coordinator),
             seated: Some(Seated::new(&holds)),
             execution: DeviceExecution::server(
@@ -340,7 +354,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         config.device = identity
             .resolve(node.client_max_apdu_length)?
             .resolve(link.capacity)?;
-        config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         config.notification_retries = node.apdu_retries;
         let bindings = self.configured_device_bindings.clone();
         let settled = super::lifecycle::settings::settle(&mut config, bindings, link.is_group)?;
@@ -431,9 +445,9 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///
     /// The server is the one a transport of its own gives, with the same
     /// services, policies and counters. It answers what the node hands it:
-    /// every request but a ConfirmedCOVNotification, which is a seated
-    /// client's, the answers to its own requests, and a requester's Abort or
-    /// Segment-ACK. What differs:
+    /// every request but a confirmed COV notification of either form, which
+    /// is a seated client's, the answers to its own requests, and a
+    /// requester's Abort or Segment-ACK. What differs:
     ///
     /// - the node has the one owner of the local network number, so the
     ///   server answers no What-Is-Network-Number and takes the number the
@@ -457,6 +471,15 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   I-Have and both COV notifications beside the server's services.
     ///   Segmentation_Supported is the identity's, which the server follows,
     ///   as the endpoint's session has its client do too;
+    /// - on a node with a client role, a ConfirmedCOVNotification or
+    ///   ConfirmedCOVNotificationMultiple that comes while no client is
+    ///   attached reaches the server, which answers it as a client with its
+    ///   default policy would (#3029): one that decodes is acknowledged with
+    ///   a Simple-ACK, counted in the seat's
+    ///   [`unclaimed_cov_notifications`](bacnet_endpoint_core::seat::ServerSeatCounters::unclaimed_cov_notifications)
+    ///   and dropped, and one that doesn't draws the client's Reject. A
+    ///   server with no client role beside it rejects both services as ones
+    ///   it doesn't execute (UNRECOGNIZED_SERVICE);
     /// - target Audit routes its recipient by the number the node publishes.
     ///
     /// Fails, before it changes anything, on a builder that had a transport
@@ -515,7 +538,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
                 .and_then(|device| device.device_authority_internal())
         {
             device.set_apdu_timing(
-                u32::try_from(node.apdu_timeout_ms).unwrap_or(u32::MAX),
+                u32::try_from(node.apdu_timeout_ms()).unwrap_or(u32::MAX),
                 u32::from(node.apdu_retries),
             );
         }
@@ -585,7 +608,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         // The node accepts the smaller of its roles' largest APDUs
         // (Clause 12.11.18); the link's capacity bounds it further at start.
         self.config.device = identity.resolve(node.client_max_apdu_length)?;
-        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         self.config.notification_retries = node.apdu_retries;
         Ok(state_timing)
     }
@@ -630,7 +653,7 @@ fn node_contradictions(
             "cov_retry_timeout_ms",
             config.cov_retry_timeout_ms,
             defaults.cov_retry_timeout_ms,
-            node.apdu_timeout_ms,
+            node.apdu_timeout_ms(),
         ),
         (
             "notification_retries",
@@ -673,13 +696,13 @@ fn node_contradictions(
             Some(u64::from(model.apdu_retries)),
         );
         let node_timing = (
-            Some(node.apdu_timeout_ms),
+            Some(node.apdu_timeout_ms()),
             Some(u64::from(node.apdu_retries)),
         );
         state_timing = declared == defaults;
         if state_timing {
             tracing::debug!(
-                apdu_timeout_ms = node.apdu_timeout_ms,
+                apdu_timeout_ms = node.apdu_timeout_ms(),
                 apdu_retries = node.apdu_retries,
                 "the database's Device declares the object model's default APDU timing: \
                      it is given the node's"
@@ -690,7 +713,7 @@ fn node_contradictions(
                     "a server on a node's seat serves the node's APDU_Timeout ({} ms) and \
                      Number_Of_APDU_Retries ({}): the database's Device declares others",
                 )
-                .with_values(node.apdu_timeout_ms, u64::from(node.apdu_retries)),
+                .with_values(node.apdu_timeout_ms(), u64::from(node.apdu_retries)),
             ));
         }
     }
@@ -713,6 +736,11 @@ mod tests;
 #[cfg(test)]
 #[path = "server_seat_node_tests.rs"]
 mod node_tests;
+
+/// A confirmed COV notification no client on the node took (#3029).
+#[cfg(test)]
+#[path = "server_seat_cov_tests.rs"]
+mod cov_tests;
 
 /// The server's share of the node's invoke IDs beside its client (#2617).
 #[cfg(test)]

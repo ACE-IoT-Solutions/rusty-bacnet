@@ -10,6 +10,7 @@ use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyPointResetCom
 use bacnet_objects::value_types::CharacterStringValueObject;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::port::{DirectScIdentity, ReceivedNpdu};
 use bacnet_transport::sc::{ScConnection, WebSocketPort};
 use bacnet_transport::sc_frame::{decode_sc_message, encode_sc_message};
@@ -17,8 +18,9 @@ use bacnet_transport::sc_tls::{DirectAcceptConfig, DirectListener, ScNodeTlsConf
 use bacnet_types::enums::LifeSafetyState;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+#[path = "direct_principal_admission_tests.rs"]
+mod admission;
 #[path = "direct_principal_certificate_tests.rs"]
 mod certificates;
 #[path = "direct_principal_complete_tests.rs"]
@@ -35,36 +37,21 @@ mod responses;
 mod router;
 #[path = "direct_principal_segment_tests.rs"]
 mod segments;
+#[path = "direct_principal_throttle_tests.rs"]
+mod throttle;
 use super::warn_spy;
 
 const PEER_MAC: [u8; 6] = [0x22; 6];
 const PEER_UUID: [u8; 16] = [7; 16];
 
-struct TestCa {
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
-    der: CertificateDer<'static>,
-}
+struct TestCa(bacnet_test_pki::Ca);
 impl TestCa {
     fn new() -> Self {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().unwrap();
-        let der = params.self_signed(&key).unwrap().der().clone();
-        Self { params, key, der }
+        Self(bacnet_test_pki::Ca::new())
     }
     fn tls(&self, name: &str) -> ScNodeTlsConfig {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec![name.into()])
-            .unwrap()
-            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
-            .unwrap();
-        ScNodeTlsConfig::from_der(
-            vec![self.der.clone()],
-            vec![cert.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap()
+        let leaf = self.0.leaf(bacnet_test_pki::Spec::names([name]));
+        ScNodeTlsConfig::from_der(vec![self.0.der()], leaf.chain(), leaf.key().der()).unwrap()
     }
 }
 
@@ -95,6 +82,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(ca: &TestCa, config: ServerConfig, db: ObjectDatabase) -> Self {
+        Self::with_peers(ca, config, db, 1).await
+    }
+    /// A fixture whose listener keeps up to `peers` connections at once.
+    async fn with_peers(
+        ca: &TestCa,
+        config: ServerConfig,
+        db: ObjectDatabase,
+        peers: usize,
+    ) -> Self {
         let (listener, admitted) = DirectListener::start(
             DirectAcceptConfig::new(
                 "127.0.0.1:0".parse().unwrap(),
@@ -102,7 +98,7 @@ impl Fixture {
                 [9; 16],
                 ca.tls("localhost"),
             )
-            .with_max_established_peers(1),
+            .with_max_established_peers(peers),
         )
         .await
         .unwrap();
@@ -128,20 +124,54 @@ impl Fixture {
         tls: ScNodeTlsConfig,
         configure: impl FnOnce(&mut ScConnection),
     ) -> Peer {
+        self.connect(tls, PEER_MAC, PEER_UUID, configure).await
+    }
+    /// A peer that claims `vmac` and `uuid` in place of the usual pair.
+    async fn peer_as(&mut self, tls: ScNodeTlsConfig, vmac: [u8; 6], uuid: [u8; 16]) -> Peer {
+        self.connect(tls, vmac, uuid, |_| {}).await
+    }
+    /// Connect with the certificate in `tls`, claiming `vmac` and `uuid`.
+    ///
+    /// Only the certificate that holds a connection can replace it (#2954).
+    /// A peer the listener refuses for that reason takes the claims the way
+    /// another certificate can: the fixture closes the current peer's
+    /// connection, and dials again once the listener has let it go. Work
+    /// the earlier peer had admitted stays queued in the fixture meanwhile.
+    async fn connect(
+        &mut self,
+        tls: ScNodeTlsConfig,
+        vmac: [u8; 6],
+        uuid: [u8; 16],
+        configure: impl FnOnce(&mut ScConnection),
+    ) -> Peer {
         let url = format!(
             "wss://localhost:{}/.bacnet/sc",
             self.listener.local_addr().port()
         );
-        let ws = bounded(TlsWebSocket::connect_direct(&url, tls))
-            .await
-            .unwrap();
-        let mut connection = ScConnection::new(PEER_MAC, PEER_UUID);
+        let mut connection = ScConnection::new(vmac, uuid);
         configure(&mut connection);
-        let mut wire = BytesMut::new();
-        encode_sc_message(&mut wire, &connection.build_connect_request());
-        ws.send(&wire).await.unwrap();
-        let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
-        assert!(connection.handle_connect_accept(&accept));
+        // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ws = loop {
+            let ws = bounded(TlsWebSocket::connect_direct(&url, tls.clone()))
+                .await
+                .unwrap();
+            let mut wire = BytesMut::new();
+            encode_sc_message(&mut wire, &connection.build_connect_request());
+            ws.send(wire.freeze()).await.unwrap();
+            let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
+            if connection.handle_connect_accept(&accept) {
+                break ws;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listener never let the claims go"
+            );
+            if let Some(holder) = self.current_peer.take() {
+                let _ = bounded(holder.close(Some(1000))).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
         let ws = Arc::new(ws);
         self.current_peer = Some(ws.clone());
         Peer { ws, connection }
@@ -183,9 +213,9 @@ impl Fixture {
                 .build_direct_encapsulated_npdu(&npdu, &[])
                 .unwrap(),
         );
-        peer.ws.send(&wire).await.unwrap();
+        peer.ws.send(wire.freeze()).await.unwrap();
         let admitted = bounded(self.admitted.recv()).await.unwrap();
-        assert_eq!(admitted.source_mac.as_ref(), PEER_MAC);
+        assert_eq!(admitted.source_mac.as_ref(), peer.connection.local_vmac);
         assert!(admitted.provenance.direct_sc_identity().is_some());
         admitted
     }
@@ -242,12 +272,6 @@ impl Fixture {
 struct Peer {
     ws: Arc<TlsWebSocket>,
     connection: ScConnection,
-}
-
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("fixture made no progress")
 }
 
 /// What a peer reads once the listener stops (#2520): its Disconnect-Request,

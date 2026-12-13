@@ -8,7 +8,7 @@ writes) of the MCP epic (#2064), and most of phase 4 (#2185, #2201,
 approves). The design, with
 the later phases, is [design/mcp.md](design/mcp.md); the user guide is the
 website's [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/)
-page. Experimental in 0.15.
+page. Experimental in 0.16.
 
 ## Pieces
 
@@ -24,9 +24,10 @@ page. Experimental in 0.15.
 | Writes | `crates/bacnet-mcp/src/writes/`, `tools/write.rs`, `tools/revert.rs` | The write session, the approvers (`ClientElicitation`, `PlanApprover`, `Deny`), the sealed confirmation state, and the two write tools |
 | Attached mode | `crates/bacnet-mcp/src/attach/`, `crates/bacnet-cli/src/tui/attach.rs` | The TUI's local socket or, on Windows, named pipe (`attach::Listener`), the peer checks, and `bacnet mcp connect`'s bridge (`attach::bridge`) (#2185, #2201) |
 
-The SDK is `rmcp` 3.9.0 (pinned, server role, stdio only). It answers both
-the 2026-07-28 request form (`server/discover`, version and capabilities in
-each request's `_meta`) and the older `initialize` handshake.
+The SDK is `rmcp` 3.12.1 (pinned, server role, stdio only, built without
+its default `chrono` feature). It answers both the 2026-07-28 request form
+(`server/discover`, version and capabilities in each request's `_meta`) and
+the older `initialize` handshake.
 
 ## Tools
 
@@ -44,10 +45,29 @@ on that network, or the address of a device in the discovery table
 `2001:0x33` behind a router, `2001:0xFF:one-station` for a MAC that is the broadcast on an MS/TP
 network but a single station on the remote link, which only the operator
 can say: a tool refuses the bare form and tells the agent to ask the
-operator; #2560, #2738); nothing is sent to resolve one, and
-every request of the call goes to the address the policy checked. An
-instance two addresses claim is refused (`ambiguous-device`), naming both:
-name one by its address.
+operator; #2560, #2738). No Who-Is is sent to resolve one, and every
+request of the call goes to the address the policy checked. An instance is
+reached only where its device answered the server's own question of which
+device answers there (#2824): exactly the addresses claiming it, once the
+policy allows every one, are asked once (one read of its Device object;
+none for an address whose device confirmed it before). A claim that doesn't
+answer as it is refused (`unconfirmed-device`), and an instance two
+addresses claim (`ambiguous-device`) unless the policy allows both and only
+one answers as it. Both refusals carry the addresses under `claims`, each
+marked `"confirmed": false` (with what it answered), as data: the message
+asks the agent to have the operator check the device and run a discovery,
+never to name an unconfirmed address itself. As the server sends no Who-Is
+of its own, a quiet device that never announced itself isn't heard: a
+forged claim with a responder behind it is the residual here. A
+point subscribed by its instance (a listen stream or a legacy
+subscription) goes only to an address whose device confirmed the instance
+already, as a tool's call on the device asks it; otherwise it isn't
+honoured (`unconfirmed-device`). A revert of a ledger entry kept by its
+instance alone (written before #2560) is placed the same way: every claim
+passes the policy before any is asked, and one outside it stops the revert
+with nothing sent anywhere; a device not placed is refused attached as
+`ambiguous-device` or `unconfirmed-device`, and reported not reverted
+detached, asking the operator, naming no address.
 
 | Tool | Notes |
 |---|---|
@@ -334,8 +354,8 @@ under its own account and budget, and a cancelled read sends nothing more.
 | `.../property/{prop}` | one property (`name` or `name[index]`; `[`, `]` and `:` may be percent-encoded) | a property watch (SubscribeCOVProperty) |
 | `bacnet://alarms` | each device in reach: its first page of GetEventInformation, as far as the read's budget goes (`unread` past it, `errors` per device) | a poll every 60 s; an update when the events change |
 | `bacnet://device/{instance}/alarms` | one device's first page of events | the same, for one device. A session's per-device alarm URIs, on listen streams and legacy subscriptions alike, count against its 64-URI bound (the acknowledgment leaves out the rest), so the poll reads at most that many devices |
-| `bacnet://session` | level (`read-only`, `write-session` while a session or plan grant is in force, `write-session (expired)`), `writes` (`not offered`, or the mode, arming and what the client may confirm), `expires` (seconds left in an armed session), `grants` (a plan grant: in force, used, budget, expiry; `used` is null and `count_unavailable` says why when the plan's write count can't be trusted, so its writes are refused), limits, the request meter (`requests_last_10_s`, and of those `agents_requests_last_10_s`, every MCP caller's), the principal's watches and the hub's footprint (points, subscribed, polled, requests, lagged notifications, `cov_multiple_ignored`, the COV-multiple notifications none of its watches answers, lifetime); `routed_paths` (#2667): `paths`, each routed path holding more than the default 228 octets (`router` in the link's own form, `network`, `max_npdu`, `source`: `default`, `configured` or `learned`, `configured_max_npdu`, `learned_max_npdu` and `below_minimum_reject_seen`), and the counters `too_long_reject_drops` and `below_minimum_reject_drops`, which say why requests through a router may time out, and `off_path_answer_drops`, answers refused because they came by another path than their request took (#2831) (read-only: the server sets no limit); on a session attached to the TUI, `tui.armed`, read-only: whether the TUI's write session is armed, so a write could be confirmed there now | an update when this server arms a session, a write spends a plan grant's budget, or the armed session or the plan grant runs out (announced when it ends, with no request needed) (#2160) |
-| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes | an update when one of this server's writes is recorded as `sending`, and again when it settles (two updates, folded into one when they come close together); when a revert settles; and when it settles an entry left `sending` as unknown. A write the device refused announces its `sending` row and then the row's removal, so the ledger ends as it was. The TUI's own changes to the shared ledger aren't announced (#2160) |
+| `bacnet://session` | level (`read-only`, `write-session` while a session or plan grant is in force, `write-session (expired)`), `writes` (`not offered`, or the mode, arming and what the client may confirm), `expires` (seconds left in an armed session), `grants` (a plan grant: in force, used, budget, expiry; `used` is null and `count_unavailable` says why when the plan's write count can't be trusted, so its writes are refused), limits, the request meter (`requests_last_10_s`, and of those `agents_requests_last_10_s`, every MCP caller's), the principal's watches and the hub's footprint (points, subscribed, polled, requests, lagged notifications, `cov_multiple_ignored`, the COV-multiple notifications none of its watches answers, lifetime); `routed_paths` (#2667): `paths`, each routed path holding more than the default 228 octets (`router` in the link's own form, `network`, `max_npdu`, `source`: `default`, `configured` or `learned`, `configured_max_npdu`, `learned_max_npdu` and `below_minimum_reject_seen`), and the counters `too_long_reject_drops` and `below_minimum_reject_drops`, which say why requests through a router may time out, `off_path_answer_drops`, answers refused because they came by another path than their request took (#2831), and `network_number_disagreements`, windows of answers about the client's network number that decided nothing because the answers disagreed or may have: two numbers, one a router on the link routes to, or an answer that may have been lost (#2826) (read-only: the server sets no limit); on a BACnet/SC profile, `transport_security` (#2871): `transport`, `connected`, `hub` (`primary` or `failover`), `key_exchange_policy` with `key_exchange_policy_note` when it is not the default, and `tls`, what the hub connection negotiated, `null` while it is not connected (`side`, `key_exchange_policy`, `key_exchange_policy_note`, `key_exchange_fips_fallback`, true when a configured `prefer-hybrid` fell back to `classical-only` because the TLS library's FIPS module cannot run ML-KEM on this CPU, `key_exchange_group`, `key_exchange_kind`, `tls_version`, `cipher_suite`, `handshake`, `hello_retry`, `leaf` with `public_key` and `signature`, `leaf_authentication`, `presented`, `presented_omitted`, `peer_name` and `key_pin`, the hub check's outcomes (#2855), `peer_chain_limit`, the limit the connection was made under (#2902), and `peer_signature_scheme`, the scheme of the hub's handshake signature by IANA name such as `ecdsa_secp256r1_sha256`, `not-observed` on a resumed session (#2904); only `leaf` describes authentication, and only the leaf certificate), with a `note` that a failed handshake is never by itself a reason to lower the policy (what a hybrid group protects: [the post-quantum note](sc-post-quantum.md)); the connection state and `tls` are read one after the other, so across a reconnect they can describe neighbouring connections (read-only: the policy is the profile's `key_exchange`; `bacnet mcp` refuses `--sc-key-exchange`); on a session attached to the TUI, `tui.armed`, read-only: whether the TUI's write session is armed, so a write could be confirmed there now | an update when this server arms a session, a write spends a plan grant's budget, or the armed session or the plan grant runs out (announced when it ends, with no request needed) (#2160) |
+| `bacnet://ledger` | this principal's ledger entries in effect (`ledger_id`, target, value written, what undoes it, state, time), read from the profile workspace's `ledger.json`; empty without writes, and empty with the reason under `refused` when the file can't be used (#2985) | an update when one of this server's writes is recorded as `sending`, and again when it settles (two updates, folded into one when they come close together); when a revert settles; and when it settles an entry left `sending` as unknown. A write the device refused announces its `sending` row and then the row's removal, so the ledger ends as it was. The TUI's own changes to the shared ledger aren't announced (#2160) |
 
 A watched point is read from the hub, which sends nothing. An unwatched one
 is read once. Each device's alarms are read at most once a minute, whoever
@@ -359,7 +379,7 @@ all) is a -32603 with the same body.
 
 ## Subscriptions
 
-`rmcp` 3.9.0 implements `subscriptions/listen` (2026-07-28): the server
+`rmcp` 3.12.1 implements `subscriptions/listen` (2026-07-28): the server
 sends the acknowledgment, then `notifications/resources/updated` carrying
 only the URI; the client reads the resource. A legacy client (one that
 opens with the older `initialize` handshake, such as a 2025-06-18 host)
@@ -542,7 +562,29 @@ profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
 Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
-(entries marked `front_end: mcp` with the principal) and audit log.
+(entries marked `front_end: mcp` with the principal) and audit log. Each
+writer keeps its own ledger entries (#2988): a principal's writes to a
+target join that principal's entry, never the person's at the TUI or
+another principal's, until another writer changes that target or the
+principal writes it at another address of the device; a write after that
+is a new entry whose old value is what was there then. A slot
+whose newest entry is another writer's is another commander's, so
+relinquishing it is rated as such (T2 or above).
+
+The principal is the OS user that runs the server (`USER`, then
+`USERNAME`; an empty one counts as unset, then `local-user`; one over 256
+bytes or with a control character, which the ledger can't name, stops the
+server and the TUI's listener from starting, saying why), so every
+agent one OS user runs is one writer: several stdio servers, and every
+session attached to the TUI's listener, share one principal. One such agent
+can revert another's change with no "changed by someone else" check, as its
+own; run agents that must not undo each other's changes as different OS
+users. The TUI, in turn, rates its revert of an agent's slot entry as the
+undo of that write: relinquishing a slot at 9 to 16 is T1 there (in an
+armed session, confirmed for each device), though a write of the person's
+own relinquishing that slot is T2. The revert sends only once the slot
+still holds what the agent's entry wrote and no later entry is over it,
+so it takes back that one change and nothing another commander did.
 
 - **`bacnet_write`**: `device`, `writes` (1 to 20: `object`, `property`
   with an optional `[index]` (`present-value` when left out), `value`,
@@ -553,8 +595,34 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   [CLI value grammar](CLI.md#writing-properties), checked
   before anything is sent. A Priority_Array element is never written
   (`read-only-property`: command or relinquish the slot through
-  `present-value` at that priority), and a write to Relinquish_Default is
-  T3 over MCP, so only a plan grant can approve it. The result names each write's `outcome` (the
+  `present-value` at that priority). A Command object's Present_Value, a
+  Program's Program_Change and a Network Port's Command are never sent
+  (`person-only`, before the device is looked up or anything read, plan
+  or not, at any priority): a person sends them from the bacnet TUI, at
+  T3. Over MCP a write that isn't on the T1 allow-list (Present_Value of
+  an input, output or value object; a name other than the Device's; a
+  description or location; state texts other than an output's; units) is
+  T3 at any priority (an Accumulator's or an Access Door's Present_Value
+  at 16 among them): the table is a floor, so a device that shows a
+  Priority_Array never lowers it, and the host's form can't approve it.
+  A plan grant that names the property can, unless the object type
+  decides the tier (a Schedule's, an Accumulator's or an Access Door's
+  Present_Value, a setting raised only because its object is access
+  control, life safety, a lift or a Network Port, an Audit Log's Enable),
+  or its value is itself a priority, an address or a place to write or
+  report to, or what an object writes to its references at its own
+  priority (Priority_For_Writing, a Priority_Array, a lighting command or
+  its default priority, a Command's action lists, object, loop and target
+  references, recipient lists, address bindings, the device address
+  proxy table, the authorization server, a Schedule's weekly and
+  exception schedules, default and effective period, a Calendar's dates,
+  a Timer's state and running flag, a Staging object's stages), which the
+  plan's ranges can't bound; an alarm limit, enable or delay is covered
+  where named. The person at an attached TUI can approve
+  any of them. That covers Out_Of_Service and
+  Relinquish_Default, as well as the TUI's T3 group (#2973; the lists are
+  in `crates/bacnet-tool/src/safety/tiers.rs`). The
+  result names each write's `outcome` (the
   TUI's outcome JSON), `applied` (true, false, or null when unknown) and
   `ledger_id`, with a `revert` hint; when a write isn't acknowledged it is
   an error result (`error`: `timeout` with `applied: "unknown"`, `bacnet`,
@@ -564,8 +632,9 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   allows) is refused (`priority-6`). A plan grant in force approves the
   writes it covers at once, under the workspace's lock; one it doesn't
   cover is refused (`outside-plan`). Otherwise the client may approve T1
-  only (priority 9 to 16, or a property that isn't commandable): T2 and T3
-  are refused (`needs-verified-approver`). A T1 write returns
+  only (a property on the allow-list, at priority 9 to 16 or with none):
+  T2 and T3 are refused (`needs-verified-approver`, with the
+  reason the change is above T1). A T1 write returns
   `input_required` (multi round-trip requests, 2026-07-28) with a form
   elicitation `confirm` (the device and its address, the canonical
   targets, the value now and after,
@@ -604,7 +673,7 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   are refused and audited, with nothing sent. A declined or cancelled form
   is audited `declined`. The confirmed write runs on a task of its own: it
   takes the workspace's lock (refused `workspace-locked`, naming the
-  holder, when the TUI has it), reads the targets again, refuses a preview
+  holder, when another process holds it), reads the targets again, refuses a preview
   that changed (`stale`, audited as a stale decline), records each write as
   `sending` in the ledger and the audit log, sends, and settles; a timeout
   leaves the entry `unknown`. The lock is released after. A planned write
@@ -624,9 +693,46 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 - **`bacnet_revert`**: `entries` (ledger ids) or `all`, this principal's
   MCP entries only (`not-yours` for another's), on devices the policy
   reaches, checked by the address each entry's write went to
-  (`network-not-allowed`, `device-not-allowed`); no prompt and no armed
-  session, as in the TUI. Latest write first, through the desk; the result
-  names each entry's outcome and how many are `left`. It sends no Who-Is:
+  (`network-not-allowed`, `device-not-allowed`). A revert is a write
+  (#2968): each entry's revert takes the tier of the write that puts its
+  old value back (its priority, the object type and property, and the
+  allow-list raise), and is approved as `bacnet_write` would approve that
+  write. A plan grant in force covers it only where it would cover the
+  write (else `outside-plan`), and counts it against the plan's budget;
+  with no plan, the client confirms the T1 reverts (one confirmation for
+  them all, which arms the session like a write's, and is refused as
+  `stale` if the entries it showed change before the retry), and an
+  entry at T2 or T3 is left (`needs-verified-approver`) for a person to
+  revert from the bacnet TUI. With `mcp_arm = "never"`, no armed session
+  and no plan, nothing is reverted (`not-armed`). Latest write first,
+  through the desk, which reads each slot or property first and leaves an
+  entry whose target no longer holds the value written (nor the old one):
+  putting the old value back would overwrite what it holds now (a fresh
+  write does it, at its own tier). Before that read, an entry another
+  writer has written over since (the person at the TUI or another
+  principal, with a later entry of theirs for the same slot or an
+  overlapping part of the same array, #2988) is left with nothing sent,
+  its outcome naming that writer and their entry: putting the old value
+  back would undo their change too. So is an older entry of the agent's
+  own while its newer entry for the same target (one made after another
+  writer's change, or at another address) is still in effect, its outcome
+  naming that entry, its target and its address ("a later change for the
+  same device instance, object and property is still in effect"): latest
+  write first, each change unwinds in turn. An entry that can't be
+  reverted (its old value unknown, or its target changed since) holds back
+  every older entry for its target; deleting it from `ledger.json`, while
+  no server or TUI has the workspace open, lets them go, and that change
+  is then forgotten, to be put back by hand if it needs it. A server or
+  TUI still running saves its own copy over the file, so the deletion may
+  be lost; that is safe, since each revert reads its target first. A plan grant's budget is spent before
+  that read, so an entry left this way still counts against it. The
+  result names each entry's outcome, how many were `reverted` and how
+  many are `left`. An entry not approved is listed under `skipped` with a
+  `reason` and why (and counted in `left_for_a_person`), stays in the
+  ledger, and gets an audit record (`revert`, outcome `skipped`); it
+  doesn't make the call an error. That includes an entry an older release
+  wrote for the `person-only` group, which is never reverted over MCP
+  (#2973). It sends no Who-Is:
   an entry whose device the discovery table can't place (a routed station
   with no row, or an entry from before addresses were kept whose instance
   no row claims) is reported not reverted, saying why.
@@ -639,9 +745,50 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   revert is checked against the policy where the desk finds the entry's
   device, in its local form, and an attached revert only goes to the
   address the person confirmed.
+- **A ledger file that can't be used** (#2985). The ledger is read as
+  untrusted input: a file this release couldn't have written (not a
+  regular file, over 32 MiB, another format, over 10,000 entries, an id
+  used twice, an entry whose target, priority or values no write
+  records, an entry naming a writer no release writes (the TUI with a
+  principal, MCP without one, a principal or front end name that is
+  empty, over 256 bytes or holds a control character) is refused whole
+  and left as it is; an entry naming a front end this
+  release doesn't know loads, as no writer's. That includes a ledger
+  written by 0.16 or earlier while it holds entries, since one entry
+  there may hold two writers' changes: revert them with the release that
+  wrote it (an empty one loads, and is saved in this format). Every write and revert is
+  then refused (`ledger-refused`, or `ledger-unreadable` when the file
+  can't be read; the message names the file and why) with nothing read or
+  sent, and `bacnet://ledger` lists no entries. When the reason names an
+  entry, fix or delete that entry in `ledger.json` and the others keep
+  their reverts; or move the file aside and revert its changes by hand
+  from it (each entry gives the device, object, property, priority and the
+  old value's bytes in hex). The next call reads it again. An old value a
+  device returned that doesn't decode, which an older release kept as it
+  came, loads as unknown: that change can't be reverted, and the rest
+  load. The message carries none of the file's content and is cut to
+  1,000 characters. Values in a confirmation and in `bacnet://ledger` are
+  shown as their bytes decode, never as the file's text: a state shows as
+  its number, and a long value as its first part, after a mark saying
+  how much of it that is. A confirmation whose old and new values show
+  alike though their bytes differ says so. Text from the file
+  (principal, time) is cleaned and cut short. A write whose entry the
+  ledger couldn't load again, past its 10,000 entries, or taking the file
+  past 16 MiB is refused before it is sent.
 - **Plan grants** (`[mcp.plan]`: `devices`, `properties` (`present-value`
   by default), `priority_min` and `priority_max` (8 and 16 by default),
-  `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`) run from
+  `max_writes` (1 to 10,000), `hours` (1 to 8), `reason`). A plan names
+  properties, not object types: a write the table raises is covered when
+  its property is listed, except that `present-value` covers only the
+  input, output and value objects (never a Schedule's, Timer's, Channel's,
+  Staging's or Accumulator's), nothing covers the `person-only` group, and
+  nothing covers a property whose value is itself a priority, an address
+  or a place to write or report to, or what an object writes at its own
+  priority (`priority-for-writing`, `priority-array`, references,
+  recipient lists, address bindings, the address proxy table, the
+  authorization server, schedule, calendar, timer and staging contents;
+  #2973). Plans
+  run from
   `bacnet mcp authorize` (never from a later time than now, so a
   hand-edited time can't lengthen one; the server refuses a plan running
   more than 8 hours from start), which spells out what the plan lets
@@ -657,7 +804,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   count to trust, and `bacnet://session` shows why. While a server runs,
   the count it has seen is a floor, so a count file put back from a
   backup can't hand writes out again. A plan that ends between a call's
-  check and its write is refused (`plan-spent`). `bacnet mcp
+  check and its task is refused there (`plan-spent`, audited, nothing
+  sent): a write answers it as an error result (`refused`), while a
+  revert answers a result body that lists each entry under `skipped` with
+  that reason, left in the ledger. `bacnet mcp
   serve` warns when writes are offered with `mcp_arm = "never"` and no
   plan, since every write is then refused (`not-armed`).
   Offering writes, letting the client arm, or adding or changing a plan
@@ -689,7 +839,8 @@ Nothing that needs traffic is offered.
   rate-limited) and `unknown-device` sent nothing; `bacnet` (the device's
   Error, Reject or Abort, kebab-case names with their numbers),
   `network-reject` (a router on the way refused the request: `router` in
-  the link's own form, `refused_by` for a farther router that sent it,
+  the link's own form, or `0x` and hex where the transport doesn't name
+  its link, #2926, `refused_by` for a farther router that sent it,
   `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
   `no` when the request sent one frame and `unknown` once a retry or a
   segment went first, #2724), `timeout` (with `router_busy`, the router and
@@ -720,8 +871,16 @@ Nothing that needs traffic is offered.
   bidirectional, zero-width, tag characters and the rest), variation
   selectors and Hangul fillers are dropped; `http://` becomes
   `hxxp://` (other schemes `scheme[:]//`), and the text is capped (256
-  characters by default). The 223 export's Turtle keeps device text
-  exactly, escaped, outside any envelope.
+  characters by default). A character string's display text comes to the
+  envelope already escaped as the value grammar writes it (`\"`, `\\`, and
+  `\u{..}` for a control, separator or format character, #2993), so the
+  envelope shows those by their codes instead of dropping them. It still
+  drops a zero width joiner, which the escaping keeps as the screens do,
+  and defangs and caps the text, so an envelope's text is for reading, not
+  for typing back; a value the CLI or the TUI shows whole reads back
+  exactly.
+  The 223 export's Turtle keeps device text exactly, escaped, outside any
+  envelope.
 - Cursors are `hex(body).hex(HMAC-SHA256)` under a key drawn per process,
   binding the tool, a digest of the principal (the OS user's name doesn't
   show), a digest of the other arguments, an expiry (10 minutes) and the
@@ -788,6 +947,23 @@ it sent nothing, else `timeout`.
 - Live traffic needs a profile (maintainer decision, 2026-10-25). Without
   one, `serve` runs only with `--passive`; with one, transport flags are
   refused, since they would change the transport that was authorized.
+  A BACnet/SC profile's `key_exchange` and `peer_chain_limit` (the most
+  certificates the hub may present, 1 to 16, 4 by default; #2889) are part
+  of that transport, and every `bacnet mcp` action refuses
+  `--sc-key-exchange` and `--sc-peer-chain-limit`, naming the key to set
+  instead. `transport_security` shows the policy, and `tls.peer_chain_limit`
+  the limit the live connection was made under (#2902). A profile's
+  `authentication` (#2872: `any-supported`, or `ml-dsa-required` beside
+  `key_exchange = "hybrid-required"`) is part of the transport in the same
+  way: changing it is authorized again, every `bacnet mcp` action refuses
+  `--sc-authentication` naming the key, and `transport_security` shows
+  `authentication_policy` with its note, on the link and in `tls`. The same holds for
+  `hub_name_check` and `hub_key_pins` (#2855): turning the check off, or
+  changing the pins, is authorized again, and `--sc-hub-name-check` and
+  `--sc-hub-key-pin` are refused. `transport_security.tls` reports what the
+  dial learned in `peer_name` (`matched`, or `not-matched` when the check
+  is off) and `key_pin` (`none-set` or `matched`), and the scheme the hub
+  signed its handshake with in `peer_signature_scheme` (#2904).
 - A profile serves MCP only once `bacnet mcp authorize` (a person typing
   the profile's name in a terminal) records, in the `[mcp]` table,
   `authorized_at_unix`, the table it covered as `[mcp.authorized]`, and the
@@ -800,6 +976,23 @@ it sent nothing, else `timeout`.
   device at shutdown. The `bacnet_mcp::reads` target stays on at info
   whatever `-v` or `RUST_LOG` say; they set the rest. They are not written
   to the TUI's `audit.jsonl`.
+- A live server serves its profile alone from before its transport is
+  built until it exits, writing or idle: it holds `serving.lock` in the
+  profile's workspace exclusively, as a TUI session on the profile and a
+  one-shot `bacnet write` do, since each builds the profile's own
+  transport (the same port, VMAC and Device UUID). So one front end runs
+  on a profile at a time (#2979, #3038): a server doesn't start while a
+  TUI session or a write has the profile, exiting non-zero with a message
+  naming it and its process id (`this profile is served by bacnet tui
+  (pid 4242)`; on Windows, which can't read the locked file, only that
+  another bacnet process has it); a TUI session doesn't connect while a
+  server runs; and a write is refused (`workspace-locked`). A passive TUI
+  session takes no hold, but it is B/IP only and listens on the profile's
+  own port: beside a server on the same profile both must share it
+  (`share_port = true` in the profile), and it sees only the traffic that
+  reaches its own socket (see Port sharing in [CLI.md](CLI.md#port-sharing)).
+  To watch an agent's work, give the TUI a profile of its own, or attach
+  the agent to the TUI ([below](#attached-to-the-tui)).
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.
@@ -857,14 +1050,19 @@ stderr; when the TUI ends the session it exits cleanly.
   `mcp_arm` and a `[mcp.plan]` play no part here (a plan grant still
   works on stdio).
   - A write's first call reads the targets and previews the change at its
-    tier over MCP (a Relinquish_Default write is T3; priority 6 is
+    tier over MCP (a write off the T1 allow-list is T3 at any priority,
+    and the dialog says why; priority 6 and the `person-only` group are
     refused). The call then waits, outside its `call_budget_s`, for the
     TUI's answer.
   - The request opens the TUI's preview dialog under an "agent request"
     banner naming the agent (its connection number, and the name its
     client claims). The dialog is the TUI's own: a key within 300 ms of it
     opening is ignored, T1 takes Enter, T2 `y` and T3 the device instance
-    typed out, and after 120 s it is declined.
+    typed out, and after 120 s it is declined. It lists every write in the
+    order it goes (a revert's newest first, a WriteProperty each), and a
+    list longer than the screen pages (`PgDn`, `PgUp`) under the banner,
+    with the keys in view: Enter, `y` or the typed instance counts only
+    once every page has been shown whole (#3050).
   - The TUI's write session must be armed (`W`), and its profile mustn't
     set `writes = "never"`; otherwise the request is refused at once
     (`not-armed`, `write-not-granted`), unshown.
@@ -893,16 +1091,17 @@ stderr; when the TUI ends the session it exits cleanly.
     stdio, and the TUI flashes it.
   - Declined, timed out, the TUI quitting or its session ending, the call
     returns `declined`, with nothing sent, and the agent's session audits
-    it (`event: "declined"`, `asked_via: "tui"`). Device text and values in
-    the dialog are shown cleaned of control and invisible characters and
-    cut to 80 characters, and the client's claimed name loses any quotes. An agent that cancels
+    it (`event: "declined"`, `asked_via: "tui"`). A string value in the
+    dialog shows its quotes, backslashes and control or invisible
+    characters escaped (#2993); other device text is cleaned of them; both
+    are cut to 80 characters, and the client's claimed name loses any quotes. An agent that cancels
     its call (`withdrawn`) or disconnects has its request taken off the
     queue, or its dialog closed. However the TUI or the agent ends, no
     call waits longer than the queue's full turn (490 s).
   - `bacnet_revert` is confirmed in the same dialog (the banner says it
     reverts): it shows the writes that put the pre-images back, each at
-    the tier of the write it undoes (T1 at least; undoing a
-    Relinquish_Default write is T3, as the write was), and the TUI's write
+    the tier of the write it undoes (T1 at least; undoing a write off the
+    allow-list is T3, as the write was), and the TUI's write
     session must be armed, checked again just before anything is sent
     (`tui-refused` otherwise). The desk sends exactly what was confirmed:
     it rebuilds the revert from the ledger as it is then, and refuses it
@@ -1027,8 +1226,10 @@ stderr; when the TUI ends the session it exits cleanly.
 - **The lock.** A listener holds an exclusive lock on `mcp.lock` in the
   workspace for its whole life, taken before it touches the socket path
   or makes the pipe.
-  A second TUI on the same profile finds it held and doesn't listen; the
-  first keeps serving. On Unix, holding the lock, any socket at the path
+  A second TUI on the same profile is refused when it connects, before it
+  would listen, since the first holds the profile's serving marker
+  (#3038); the lock still keeps any second listener out, and the first
+  keeps serving. On Unix, holding the lock, any socket at the path
   is one a crashed TUI left, and it is removed; a symbolic link or any other file
   there is neither followed nor removed.
 - **Audit.** Each connection's open (`mcp-connect`), close
@@ -1179,7 +1380,7 @@ stderr; when the TUI ends the session it exits cleanly.
 - `crates/bacnet-cli`: the `[mcp]` table, authorization and its
   revocation, the write policy and plan grant from the table, and the stdio
   hygiene test against the real binary. The TUI lists an MCP entry from the
-  shared ledger marked `[mcp: user]` (`tui/tests/writes_app.rs`).
+  shared ledger marked `[mcp: "user"]` (`tui/tests/writes_app.rs`).
 - `crates/bacnet-mcp/src/tests/writes.rs` and `plan.rs` (#2068): the write
   tools absent with `never` and listed with `elicit`; a T1 write previewed,
   confirmed, sent, ledgered, audited and reverted; T2, T3 and priority 6

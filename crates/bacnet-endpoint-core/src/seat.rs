@@ -23,7 +23,11 @@
 //!   the client seat;
 //! - a Confirmed-Request goes to the server role. A ConfirmedCOVNotification
 //!   or ConfirmedCOVNotificationMultiple goes to the client seat instead,
-//!   with its reply authority. A
+//!   with its reply authority. With no client seat attached, or one whose
+//!   client is gone, it goes to the server role like any other request: a
+//!   server whose Device lists the client's services acknowledges it in
+//!   the client's place and counts it
+//!   ([`ServerSeatCounters::unclaimed_cov_notifications`], #3029). A
 //!   ConfirmedEventNotification goes to the server role, and a copy with no
 //!   reply authority to the client seat. One that comes in segments goes to
 //!   the server alone, segment by segment: once the server has reassembled
@@ -405,10 +409,18 @@ pub struct NodeDevice {
     pub client: bool,
     /// The largest APDU the node's client role accepts.
     pub client_max_apdu_length: u16,
-    /// The node's APDU_Timeout, in milliseconds.
-    pub apdu_timeout_ms: u64,
+    /// The node's APDU_Timeout.
+    pub apdu_timeout: core::time::Duration,
     /// The node's Number_Of_APDU_Retries.
     pub apdu_retries: u8,
+}
+
+impl NodeDevice {
+    /// The APDU timeout in the milliseconds a Device states it in. The
+    /// node's settings keep it within 32 bits of whole milliseconds.
+    pub fn apdu_timeout_ms(&self) -> u64 {
+        u64::try_from(self.apdu_timeout.as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// What a full client is handed in place of a transport: see the
@@ -481,6 +493,10 @@ pub struct ServerSeat<T: TransportPort> {
     /// from segments that the client hears a copy of (#2743).
     #[doc(hidden)]
     pub client_copies: ClientCopies,
+    /// The router announcements the node's link receives, for the server's
+    /// router learning (#2831).
+    #[doc(hidden)]
+    pub router_reports: bacnet_network::router_learning::RouterReports,
 }
 
 impl<T: TransportPort> std::fmt::Debug for ServerSeat<T> {
@@ -506,7 +522,8 @@ pub struct ClientSeatCounters {
     pub control_full_drops: u64,
 }
 
-/// What ingress did for the server seat since the endpoint started. Each
+/// What ingress did for the server seat since the endpoint started, and
+/// the COV notifications the server answered in a client's place. Each
 /// count saturates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -522,6 +539,17 @@ pub struct ServerSeatCounters {
     /// answer: its requester's retry is its recovery. The endpoint's own
     /// counts never count what the server seat refused.
     pub full_drops: u64,
+    /// ConfirmedCOVNotification and ConfirmedCOVNotificationMultiple
+    /// requests that came while no client was attached, which the server
+    /// acknowledged with a Simple-ACK, as a client's default policy does,
+    /// and dropped (#3029). Only a server whose Device lists the client's
+    /// services (a node with a client role) does this; one with no client
+    /// role rejects them as services it doesn't execute. One that doesn't
+    /// decode draws the Reject a client gives it and is not counted here.
+    /// Also counted in [`Self::apdus`], as the seat took each. A segmented
+    /// one counts once here, once the server has it whole, and once per
+    /// segment in [`Self::apdus`].
+    pub unclaimed_cov_notifications: u64,
 }
 
 /// Which of the endpoint's two seats.
@@ -607,6 +635,11 @@ pub(crate) struct SeatSlot {
     /// By [`Role`].
     counts: [Counts; 2],
     control_full_drops: AtomicU64,
+    /// The COV notifications the server acknowledged while no client was
+    /// attached ([`ServerSeatCounters::unclaimed_cov_notifications`]).
+    unclaimed_cov_notifications: AtomicU64,
+    /// The link's router announcements, shared with a server seat (#2831).
+    router_reports: bacnet_network::router_learning::RouterReports,
     /// The octets of the reassembled requests' copies the client seat holds
     /// (see [`ClientCopies`]).
     reassembled_octets: Arc<AtomicUsize>,
@@ -635,7 +668,9 @@ struct Made {
 
 impl SeatSlot {
     /// An empty slot, and the receiver that ends when every hold is gone.
-    pub(crate) fn new() -> (Arc<Self>, mpsc::Receiver<()>) {
+    pub(crate) fn new(
+        router_reports: bacnet_network::router_learning::RouterReports,
+    ) -> (Arc<Self>, mpsc::Receiver<()>) {
         let (holds, held) = mpsc::channel(1);
         let slot = Arc::new(Self {
             state: Mutex::new(State {
@@ -647,6 +682,8 @@ impl SeatSlot {
             dcc: NodeDcc::default(),
             counts: Default::default(),
             control_full_drops: AtomicU64::new(0),
+            unclaimed_cov_notifications: AtomicU64::new(0),
+            router_reports,
             reassembled_octets: Arc::default(),
         });
         (slot, held)
@@ -678,6 +715,7 @@ impl SeatSlot {
         ServerSeatCounters {
             apdus: counts.apdus.load(Ordering::Relaxed),
             full_drops: counts.full_drops.load(Ordering::Relaxed),
+            unclaimed_cov_notifications: self.unclaimed_cov_notifications.load(Ordering::Relaxed),
         }
     }
 
@@ -721,6 +759,7 @@ impl SeatSlot {
             dcc: self.dcc.claim(),
             node: None,
             client_copies: ClientCopies(Arc::downgrade(self)),
+            router_reports: self.router_reports.clone(),
         })
     }
 

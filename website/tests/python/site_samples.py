@@ -294,6 +294,10 @@ SAMPLES: dict[str, object] = {
         Run(DEVICE, (ok(r'"value": "72\.5"'),)),
     "connect/bacnet-sc.md::cargo install --path crates/bacnet-cli --locked --features sc-tls": Skip("F", INSTALL),
     "connect/bacnet-sc.md::bacnet --sc \\": Parse(),
+    "connect/bacnet-sc.md::bacnet -v --sc --sc-key-exchange hybrid-required \\": Parse(),
+    "connect/bacnet-sc.md::bacnet sc-check --sc-cert hub-cert.pem --json": Parse(),
+    "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
+    "connect/bacnet-sc.md::import asyncio": ApiCheck(),
     "connect/ipv6.mdx::bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-instance 4321 read "
     "'[2001:db8::10]:47808' dev:1234 object-name": Parse(),
     "connect/ipv6.mdx::import asyncio": ApiCheck(),
@@ -345,7 +349,8 @@ SAMPLES: dict[str, object] = {
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
     "guides/safe-writes.md::bacnet write 192.168.1.100 av:1 pv null --priority 8":
         Run(DEVICE, (REFUSED, ok(r'"value": "0"'))),
-    "guides/safe-writes.md::bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8":
+    # On a profile the harness writes (B/IP on loopback), each write at T2.
+    "guides/safe-writes.md::bacnet --allow-write --accept-tier t2 write 192.168.1.100 av:1 pv 72.5 --priority 8 --profile site-a":
         Run(DEVICE, (WRITTEN, WRITTEN)),
     'integrate/pics.mdx::<Code code={picsManifest} lang="toml" title="Cargo.toml" />': PICS_A,
     'integrate/pics.mdx::<Code code={picsSource} lang="rust" title="src/main.rs" />': PICS_A,
@@ -387,6 +392,7 @@ SAMPLES: dict[str, object] = {
         Skip("F", "benchmarks; run sequentially by hand"),
     "project/upgrading/v0-14.md::python -m pip install --upgrade rusty-bacnet==0.14.0": Skip("F", INSTALL),
     "project/upgrading/v0-15.md::python -m pip install --upgrade rusty-bacnet==0.15.0": Skip("F", INSTALL),
+    "project/upgrading/v0-16.md::python -m pip install --upgrade rusty-bacnet==0.16.0": Skip("F", INSTALL),
     "start/embedded.md::cargo run -p bacnet-mstp-core --example node": CargoRun((
         (r"^station 0: PassToken, \d+ frames received", r"^station 1: PassToken"),
         (r"^MS/TP: \d+ frames sent, \d+ received", r"router: 2 routes"),

@@ -65,8 +65,10 @@ async fn outcomes(
                     r.device_instance,
                     r.result.map(|ack| {
                         assert_eq!(
-                            ack.list_of_read_access_results[0].list_of_results[0].property_value,
-                            Some(vec![0x21, 42])
+                            ack.list_of_read_access_results[0].list_of_results[0]
+                                .property_value
+                                .as_deref(),
+                            Some(&[0x21, 42][..])
                         );
                     }),
                 )
@@ -98,7 +100,7 @@ async fn outcomes(
 async fn reversed(service: u8, reject: bool) {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut rx = peer.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

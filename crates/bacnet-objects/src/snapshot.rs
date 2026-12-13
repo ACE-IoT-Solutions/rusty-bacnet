@@ -2,7 +2,7 @@
 //! (#2047).
 //!
 //! Each durable object keeps its state through a storage trait, such as
-//! [`LogPersistence`] or [`WriteConfigPersistence`], and the hosted build
+//! [`LogStorage`] or [`WriteConfigPersistence`], and the hosted build
 //! ships a file backend for each. A device without std, or with storage of
 //! its own (flash, EEPROM, a database row), implements the trait itself.
 //! This module gives it the same octets the file backends write, so state
@@ -26,7 +26,7 @@
 //!
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
-//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3 (2, 3) | `FileLogPersistence`, one slot of two |
+//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3, 4 (4) | `FileLogStorage`, one slot of two, beside the [`journal`] |
 //! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1, 2, 3, 4 (3, 4) | `FileAuditLogPersistence`, one slot of two |
 //! | [`write_config`] | [`WriteConfigSnapshot`] | `RBNWCF01` | kinds 1 to 6 (2 to 6) | `FileWriteConfigPersistence` |
 //! | [`notification_class`] | [`NotificationClassSnapshot`] | `RBNNCL01` | 1, 2 (1, 2) | `FileNotificationClassPersistence` |
@@ -35,6 +35,7 @@
 //! | [`color`] | [`ColorOutputSnapshot`] | `RBNCLR02` | 1 (`RBNCLR01`), 2, 3 (2, 3) | `FileColorOutputPersistence` |
 //! | [`access_rights`] | [`AccessRightsSnapshot`] | `RBNACR01` | 1, 2 (1, 2) | `FileAccessRightsPersistence` |
 //! | [`load_control`] | [`LoadControlSnapshot`] | `RBNLCT02` | 1 (`RBNLCT01`), 2 (1, 2) | `FileLoadControlPersistence` |
+//! | [`sc_port`] | [`ScPortSnapshot`] | `RBNSCP01` | 1 (1) | `FileScPortPersistence` |
 //!
 //! A written Description (#2364) takes the newest version (or kind) in each
 //! row it changed: log schema version 3, the Audit Log's schema version 4
@@ -55,6 +56,10 @@
 //! newer version of a format's tag, or a kind this build doesn't know, is
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind), never damage.
+//!
+//! [`journal`] is the format of the journal a durable log will keep beside
+//! its two slots (#2921): its header, transactions and replay. No backend
+//! writes one yet.
 //!
 //! # Stability
 //!
@@ -123,7 +128,7 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`LogSnapshot`]: crate::log_persistence::LogSnapshot
 //! [`AuditLogSnapshot`]: crate::audit::AuditLogSnapshot
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence
@@ -134,15 +139,18 @@
 //! [`ColorOutputSnapshot`]: crate::color::ColorOutputSnapshot
 //! [`AccessRightsSnapshot`]: crate::access_control::AccessRightsSnapshot
 //! [`LoadControlSnapshot`]: crate::load_control::LoadControlSnapshot
+//! [`ScPortSnapshot`]: crate::network_port::ScPortSnapshot
 
 pub mod access_rights;
 pub mod audit_log;
 pub mod color;
 pub(crate) mod framing;
+pub mod journal;
 pub mod load_control;
 pub mod log;
 pub mod notification_class;
 pub mod notification_forwarder;
+pub mod sc_port;
 pub mod tags;
 pub mod write_config;
 

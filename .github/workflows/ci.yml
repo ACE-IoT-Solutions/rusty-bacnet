@@ -9,12 +9,15 @@ name: CI
 #
 #   Lean  — every PR to dev/main, push to dev/main, v* tags, weekly, manual:
 #           lint (fmt, file-size cap, no-secret scan, script regressions,
-#           changelog fragments, the pins, the fuzz crates' lockfiles),
+#           changelog fragments, the pins, the fuzz crates' lockfiles,
+#           unused dependencies),
 #           clippy and rustdoc with warnings denied (every feature, the PyO3
 #           crate, and each published crate alone with default features, for
 #           Linux, Windows and macOS; the every-feature and PyO3 rustdoc runs
 #           include private items), the no_std crates on bare-metal targets
-#           and their alloc tests on the host, and the firmware images
+#           and on wasm32 (with the std builds of the codec, object and
+#           device-core crates there too) and their alloc tests on the host,
+#           and the firmware images
 #           (MS/TP and B/IP without an allocator, the APDU stack with one)
 #           linked and checked against their size budgets,
 #           every-feature Linux tests plus bacnet-cli's feature-off tests
@@ -185,6 +188,17 @@ jobs:
       # lock` fails here, not in a scheduled fuzz run (docs/ci.md, "Fuzzing").
       - name: Fuzz crate lockfiles
         run: bash scripts/ci/fuzz.sh lock --check
+      # A [dependencies] entry no source file of its package names, in every
+      # package under the root, the fuzz crates included (#2925). Without
+      # --with-metadata, which can rewrite lock files, it reads the manifests
+      # alone: dev- and target-only dependencies aren't checked. A crate named
+      # only for its features goes in the package's
+      # [package.metadata.cargo-machete] ignored list (docs/ci.md, "Unused
+      # dependencies").
+      - name: Install cargo-machete
+        run: bash scripts/ci/install-tools.sh cargo-machete
+      - name: Unused dependencies
+        run: cargo machete
       - name: Rustfmt
         run: cargo fmt --all --check
       - name: File-size cap (700 LOC)
@@ -200,6 +214,10 @@ jobs:
           bash scripts/ci/check-no-secrets.sh
       - name: Plan script regressions
         run: bash scripts/ci/test-plan-skip.sh
+      # The script the Prune caches jobs run, here and in native-tests.yml,
+      # against a stub gh: no network and no real waits.
+      - name: Prune-caches script regressions
+        run: bash scripts/ci/test-prune-caches.sh
       - name: MSRV script regressions
         run: python3 scripts/ci/test-check-msrv.py
       - name: Firmware size script regressions
@@ -229,6 +247,9 @@ jobs:
       DEFAULT_FEATURES_TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
       # Bare-metal targets for the no_std check (#1604), in the cache key too.
       NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
+      # WebAssembly targets for the portable crates' check (#2995), in the
+      # cache key too.
+      WASM_TARGETS: wasm32-unknown-unknown
       # Targets the firmware link test builds its images for (#1626), each with
       # budgets in firmware/link/size-budget.toml; in the cache key too.
       FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
@@ -262,7 +283,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          env-vars: LINUX_FEATURES DEFAULT_FEATURES_TARGETS NO_STD_TARGETS FIRMWARE_TARGETS
+          env-vars: LINUX_FEATURES DEFAULT_FEATURES_TARGETS NO_STD_TARGETS WASM_TARGETS FIRMWARE_TARGETS
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       # Warnings are errors for workspace code only; dependencies are unaffected.
       # The workspace includes the samples in examples/rust/samples (#1450).
@@ -295,6 +316,18 @@ jobs:
           rustup target add $NO_STD_TARGETS
           # shellcheck disable=SC2086
           bash scripts/ci/check-no-std.sh $NO_STD_TARGETS
+      # The same crates and feature sets on WebAssembly, then the std builds
+      # of bacnet-time, bacnet-types, bacnet-encoding, bacnet-services,
+      # bacnet-objects and bacnet-device-core, which bare metal never
+      # compiles (#2995). Only the target's standard library is needed:
+      # clippy doesn't link.
+      - name: Clippy (portable crates, wasm32)
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per target
+          rustup target add $WASM_TARGETS
+          # shellcheck disable=SC2086
+          bash scripts/ci/check-wasm.sh $WASM_TARGETS
       # bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and
       # bacnet-device-core with alloc and without std, tests included: Test
       # runs those tests, and no run above lints them (#1613, #1615, #2178).
@@ -381,6 +414,10 @@ jobs:
       # nextest runs each test in its own process (.config/nextest.toml);
       # it does not run doctests, so cargo test --doc covers those.
       - run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES" --profile ci
+      # A server without sc-tls refuses certificate File writes (#2852); LINUX_FEATURES compiles those tests out.
+      - name: bacnet-server certificate File tests (without sc-tls)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p bacnet-server --lib --locked --profile ci -E 'test(/files_unjudged/)'
       - run: cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES"
       # Tests that exist only with a feature off (the CLI's rebuild advice for
       # sc-tls and pcap); LINUX_FEATURES compiles them out.

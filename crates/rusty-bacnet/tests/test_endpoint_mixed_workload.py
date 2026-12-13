@@ -191,7 +191,8 @@ class MixedWorkloadTests(unittest.IsolatedAsyncioTestCase):
             await self.send(bytes((0x30, request[2], RP)) + request[4:] + bytes.fromhex("3e 44 42000000 3f"))
             self.assertEqual(await followup, rb.PropertyValue.real(32.0))
             status = await self.endpoint.status()
-            self.assertEqual(status["active_leases"], 0)
+            # The RP cancelled after transmission still holds its invoke ID.
+            self.assertEqual(status["active_leases"], 1)
             self.assertTrue(status["transport_health"]["ready"])
 
             # Stop during a new confirmed call. Attach an empty frame subscription

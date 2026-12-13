@@ -4,7 +4,7 @@ description: "The exceptions rusty_bacnet raises, generated from the type stub."
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The exceptions methods raise. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -105,7 +105,8 @@ Attributes:
 busy\_router: When a router on the way said it was busy for the
 device's network (its Reject-Message-To-Network gave reason 2)
 before the request timed out (#2724): that router's address in
-the link's own form. `None` otherwise.
+the link's own form, as `BacnetNetworkRejectError.router`
+writes it. `None` otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -142,7 +143,9 @@ to the wire value, #1816).
 busy\_router: For a `TSM_TIMEOUT` after a router on the way said
 it was busy for the device's network (its
 Reject-Message-To-Network gave reason 2, #2724): that router's
-address in the link's own form. `None` otherwise.
+address in the link's own form, as
+`BacnetNetworkRejectError.router` writes it. `None`
+otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -243,7 +246,10 @@ reason: The reject reason octet the router sent.
 network: The network the router named.
 router: The router's address in the link's own form, such as
 `"10.0.0.1:47808"` or `"mstp:5"`, which a `RoutedTarget`'s
-`router` takes; `None` for `routing_table()`.
+`router` takes; `"0x"` and hex, which no target takes, when
+the transport doesn't name its link or the MAC has another
+length than the link's (#2926); `None` for
+`routing_table()`.
 reached\_device: `False` when the request had sent one frame, so
 the device never received it; `None` once a retry or a
 segment went first: an earlier attempt may have reached the
@@ -265,7 +271,10 @@ Raised when no device could be placed for the name a call gave
 answered a Who-Is for it, or no router is known for a routed address's
 network. Also a `LookupError`. Nothing was sent to the device. The
 typed `_from_device` and `_to_device` calls raise it for an
-instance the table doesn't hold. A write or relinquish through a handle
+instance the table doesn't hold. `client.device(instance)` raises it
+when the one address claiming the instance, asked which device answers
+there, didn't answer as it (#2824); `at` is that address and
+`answer` says what it did. A write or relinquish through a handle
 made from an instance raises it when the device isn't taken for the
 instance at the address the handle holds (#2795): a write never goes to
 another address on its own. Read through the handle to have it look
@@ -277,13 +286,23 @@ target: The device as it was named: an instance (`"1234"`,
 instance: The instance named (`1234` for `"1234"` or
 `"2:1234"`); None when the device was named by an address.
 candidates: An empty list here.
-at: For a write a following handle didn't send, the address it
-holds, as `(network, mac)` (network 0 the local one); else
-None.
-candidate: For that write, the one other address the discovery
-table has the instance at, as `(network, mac)`, or None. An
-unconfirmed hint: the table takes I-Ams nobody asked for, and
-nothing asked the device there which it is.
+at: The address asked which device answers there, as `(network, mac)` (network 0 the local one): the instance's one claim, or
+the address a following handle holds; else None.
+candidate: As `(network, mac)`, or None. For `device()` while
+handles already follow the instance at `at`: the address
+whose device did confirm it; a new handle never moves the live
+ones, so read through them (a read asks their address and moves
+them) or drop them, then make the handle again. For a write
+through a following handle: the one other address the
+discovery table has the instance at, an unconfirmed hint, as
+the table takes I-Ams nobody asked for.
+answer: What the device at `at` did, asked which device it is:
+`"silent"`, `"another-device"` (`answer_instance` names
+it), `"no-device-object"`, `"refused"` or `"failed"`;
+None when it wasn't asked (no route to it is known), or for
+another lookup error.
+answer\_instance: The instance the device at `at` answered as, for
+`"another-device"`; else None.
 
 Attributes:
 
@@ -292,6 +311,8 @@ Attributes:
 - `candidates: list[tuple[int, bytes]]`
 - `at: Optional[tuple[int, bytes]]`
 - `candidate: Optional[tuple[int, bytes]]`
+- `answer: Optional[str]`
+- `answer_instance: Optional[int]`
 
 ## BacnetAmbiguousDeviceError
 
@@ -420,6 +441,8 @@ Attributes:
 - `errno: int | None`
 - `strerror: str | None`
 - `sc_untrusted_peer: ScUntrustedPeerInfo | None`: Untrusted certificate evidence from the actual failed outbound TLS attempt. None when unavailable at the verification observation point. This is not an authenticated peer or a history of background reconnect failures.
+- `sc_key_exchange_failure: ScKeyExchangeFailure | None`: Set when a BACnet/SC dial was refused by this end's key-exchange policy (#2871); None otherwise. The message ends with its `hint`.
+- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `sc_peer_chain_limit` (#2891, #2889); None otherwise.
 
 ## BacnetStateError
 

@@ -69,6 +69,8 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--sc-failover-url <URL>` | | SC failover hub, used when the primary can't be reached or its reconnects run out; turns on `--sc-reconnect` |
 | `--sc-reconnect` | off (a profile: on) | Redial a lost SC hub with backoff: 10 s doubling to 10 min, 10 attempts |
 | `--sc-connect-timeout <MS>` | 10000 | Bound on each SC hub dial and handshake, 1 to 600000 ms |
+| `--sc-key-exchange <POLICY>` | `prefer-hybrid` | TLS key-exchange policy of the SC hub connection: `prefer-hybrid`, `classical-only` or `hybrid-required`; refused off BACnet/SC (see below) |
+| `--sc-authentication <POLICY>` | `any-supported` | TLS authentication policy of the SC hub connection: `any-supported` or `ml-dsa-required`, which needs `--sc-key-exchange hybrid-required`; refused off BACnet/SC (see below) |
 | `--sc-ca <FILE>` | required for SC | Trusted site CA certificate(s) in PEM; no system-root fallback; read up to 1 MiB |
 | `--sc-cert <FILE>` | | SC TLS certificate PEM (read up to 1 MiB) |
 | `--sc-key <FILE>` | | SC TLS private key PEM: one unencrypted key (read up to 1 MiB) |
@@ -85,8 +87,9 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--json` | | JSON output shorthand; it outranks `--format` |
 | `-v` | | Verbosity (`-v`, `-vv`, `-vvv`) |
 | `--allow-write` | | Let a command that changes a device run; see [Write guard](#write-guard) |
+| `--accept-tier <TIER>` | | `t2` or `t3`: send a `write` or `writem` of that [tier](#writes-on-a-profile) or lower without a typed confirmation; off a terminal a T2 or T3 change needs it. It never covers a write for a person only, which goes only at a terminal |
 | `--no-tui` | | With no command, print the usage instead of opening the terminal UI; see [Plain `bacnet`](#plain-bacnet) |
-| `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal |
+| `--yes` | | Confirm communication control and reinitialize without typing the target; needed when stdin is not a terminal. It never stands in for `--accept-tier` |
 
 **Loopback:** with `-i 127.0.0.1` and the default `-b 255.255.255.255`, a
 local broadcast (`discover` without `--bbmd`, a Who-Has, a bare instance
@@ -164,16 +167,36 @@ bacnet --json subscribe 192.168.1.100 ai:1 \
   | jq --unbuffered -r 'select(.type == "cov") | .values.PRESENT_VALUE'
 ```
 
-**Device text:** strings a device supplies (values, object names, state
-texts, event messages) are cleaned in table and text output, as the terminal
-UI shows them: control characters (an escape sequence, a bell, a tab, a
-newline) and line or paragraph separators print as spaces, and invisible
-format characters (a bidirectional override, a zero-width space) are
-dropped, so a device can't move the cursor, break a row or reorder what
-follows. A zero width joiner stays, keeping an emoji sequence one picture.
-Nothing marks a cleaned string. JSON output keeps the device's exact text,
-with control characters escaped as JSON requires; a script that prints a
-JSON string to a terminal should clean it first.
+**Device text:** a character string value prints in double quotes,
+escaped as the value grammar reads it back (#2993): `\"` for a quote, `\\`
+for a backslash, and `\u{..}` with the character's code in hex for a
+control character (an escape sequence, a bell, a tab, a newline), a line or
+paragraph separator, or an invisible format character (a bidirectional
+override, a zero-width space). That holds in table, text and JSON output
+alike (`value`, read-range's `datum` and `items`, and subscribe's
+`values`), so a device can't move the cursor, break a row, reorder what
+follows or end its quotes early. Other strings a device supplies,
+shown without quotes (an object name in a list, a state's label), are
+cleaned in table and text output, as the terminal UI shows them: control
+characters and separators print as spaces, and invisible format characters
+are dropped. A zero width joiner stays in both, keeping an emoji sequence
+one picture. Nothing marks a cleaned string. JSON's `decoded` and its
+names keep the device's exact text.
+
+<a id="json-escapes"></a>**JSON escapes:** every JSON document and line a
+command prints (`bacnet mcp`'s JSON-RPC apart) goes through one writer,
+`bacnet_ops::format::json`, which escapes every string in it, object keys
+included (#3003). Beside the escapes JSON requires (`\"`, `\\`, and `\n` or
+`\u001b` for a control below U+0020), it writes DEL, the C1 controls (U+0080
+to U+009F; U+009B starts an escape sequence on some terminals), the line and
+paragraph separators, bidirectional controls such as `\u202e`, zero-width
+characters, variation selectors and the other invisible characters the table
+output drops as `\uXXXX`, a surrogate pair above U+FFFF, so a terminal
+showing the JSON never receives one raw. The zero width joiner, accents, CJK
+and emoji stay as they are (a variation selector after one is escaped). A
+JSON reader gets the same string back: `jq -r` and `json.loads` see the
+device's exact text, so a script that prints a decoded string to a terminal
+should still clean it.
 
 **Interface selection:** A one-shot command without `--interface` binds `0.0.0.0`. The terminal UI on BACnet/IP without `-i` lists the available network interfaces in a dialog; named B/IP profiles use their saved interface.
 
@@ -218,7 +241,7 @@ Commands that take a `<target>` argument accept several formats:
 | IPv6 bracket | `[2001:db8::10]` | B/IPv6 address (port 47808), resolved to the VMAC of the node there |
 | IPv6:port | `[fe80::1%3]:47809` | The same with a port; a link-local address takes a numeric zone |
 | 6-octet MAC or SC VMAC | `02:00:00:00:00:01`, `020000000001` | A MAC as six hex octets, such as a BACnet/SC VMAC; not on B/IPv6 or MS/TP |
-| MS/TP station | `mstp:5`, `mstp:0x05` | A station on the trunk, 0 to 254, with `--mstp`; device tables print MS/TP addresses this way |
+| MS/TP station | `mstp:5`, `mstp:0x5`, `mstp:0x05` | A station on the trunk, 0 to 254 in decimal or as `0x` and one or two hex digits, with `--mstp`; device tables print MS/TP addresses this way |
 | Device instance | `1234` | Looks up address from discovered device cache |
 | DNET:instance | `2:1234` | Routed device (network:instance) |
 | DNET:0xMAC | `2:0x05` | Routed station by its MAC on that network (MS/TP station 5 here) |
@@ -310,18 +333,21 @@ names the command, the device form first.
 
 After the command, the CLI prints the client's routed paths to stderr when
 something happened that the command line didn't ask for: a path learned a
-limit from a router, the client dropped a too-long reject, or it refused an
-answer that came by another path than its request took (#2831). With `-v` it
+limit from a router, the client dropped a too-long reject, it refused an
+answer that came by another path than its request took (#2831), or a window
+of answers about its network's number decided nothing (#2826). With `-v` it
 prints them whenever a path holds a limit. Stdout stays the command's own
 output. With table output it is a table, one row a path (the router in the
 link's own form, the network, the limit in force, where it comes from:
 `default`, `configured` or `learned`, the configured and learned limits, and
 whether a small request was refused there), a line with the two counts of
-rejects the client did not believe, and a line with the count of answers it
-refused for the path they came by. With JSON output it is one line:
+rejects the client did not believe, a line with the count of answers it
+refused for the path they came by, and a line with the count of
+network-number answer windows that decided nothing. With JSON output it is
+one line:
 
 ```json
-{"routed_paths":[{"router":"192.168.1.20:47808","network":5,"max_npdu":228,"source":"default","configured_max_npdu":null,"learned_max_npdu":null,"below_minimum_reject_seen":true}],"too_long_reject_drops":0,"below_minimum_reject_drops":4,"off_path_answer_drops":0,"hint":"a router refused a request of 228 NPDU octets or fewer as too long, ..."}
+{"routed_paths":[{"router":"192.168.1.20:47808","network":5,"max_npdu":228,"source":"default","configured_max_npdu":null,"learned_max_npdu":null,"below_minimum_reject_seen":true}],"too_long_reject_drops":0,"below_minimum_reject_drops":4,"off_path_answer_drops":0,"network_number_disagreements":0,"hint":"a router refused a request of 228 NPDU octets or fewer as too long, ..."}
 ```
 
 `too_long_reject_drops` counts rejects that could answer a larger frame of an
@@ -330,8 +356,14 @@ earlier request on the same path, and clears by itself;
 fewer. `off_path_answer_drops` counts answers for a device's open request
 that came from another station than a routed request's router, or were
 relayed with this network's own number as SNET for a request sent straight
-to the device: a rise means a station is answering for other devices. When
-the
+to the device: a rise means a station is answering for other devices.
+`network_number_disagreements` counts the windows of answers to the
+client's What-Is-Network-Number that decided nothing because the answers
+disagreed or may have: they named two numbers, agreed on a network the
+client reaches through a router that a router on the link answered it
+routes to, or an answer may have been lost; a rise means stations on the
+link claim different numbers for it, or controls come faster than the
+client takes them. When the
 command timed out after such a reject, `hint` (a `Hint:` line
 in a table) names the flag to set for each path that drew one; otherwise it is
 `null`.
@@ -385,7 +417,7 @@ before the CLI binds a socket.
 | Class | Commands (aliases) | Needs |
 |---|---|---|
 | read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
-| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write` |
+| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)) |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
 `subscribe` and `register` stay read commands: each leaves an entry on the
@@ -404,9 +436,11 @@ read commands to the guard because each guards its own writes one by one (see
 [Write sessions](#write-sessions) and [MCP server](#mcp-server)).
 
 A refused one-shot exits with status 4 and prints nothing on stdout. With
-table output the reason goes to stderr as `ERROR: ...`. With JSON output
-(`--json`, `--format json`, or stdout not a terminal) stderr gets one line of
-JSON in this shape, which scripts can rely on:
+table output the reason goes to stderr as `ERROR: ...`, and a `write` or
+`writem` refusal the profile's audit log couldn't take adds a second
+`ERROR:` line saying why. With JSON output (`--json`, `--format json`, or
+stdout not a terminal) stderr gets one line of JSON in this shape, which
+scripts can rely on:
 
 ```json
 {"error":"refused","reason":"allow-write-required","command":"reinit","class":"device-management","missing":["--allow-write","--yes"],"message":"reinit is a device-management command and needs --allow-write and --yes (stdin is not a terminal, so it can't be confirmed by typing); nothing was sent"}
@@ -415,15 +449,95 @@ JSON in this shape, which scripts can rely on:
 | Field | Values |
 |---|---|
 | `error` | always `refused` |
-| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified` |
+| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified`; for `write` and `writem` also the reasons [below](#writes-on-a-profile) |
 | `command` | the subcommand's full name, also when an alias was typed (`wp` is `write`) |
 | `class` | `write` or `device-management` (`null` for `unclassified`) |
 | `missing` | the flags that would have let it run, possibly empty |
+| `tier` | only with `tier-not-accepted` and `person-only`: `T2` or `T3`, the change's tier |
 | `message` | the same reason as a sentence, for people; its wording may change |
+| `audit` | only for a `write` or `writem` refusal the profile's audit log couldn't take: why it wasn't recorded, as a sentence |
 
-**The TUI** ignores both flags: its writes need an armed write session (see
-[Write sessions](#write-sessions)). Profiles apply only to the TUI and
-`bacnet mcp serve`, so there is no profile setting for one-shot commands.
+**The TUI** ignores these flags: its writes need an armed write session (see
+[Write sessions](#write-sessions)).
+
+### Writes on a profile
+
+`write` and `writem` run on a profile, named with `--profile NAME` after the
+subcommand, as `bacnet mcp serve` does (#2979). The profile's transport sends
+them, so transport flags beside it (`--interface`, `--port`, `--bbmd`,
+`--sc-url` and the rest) are refused, and its workspace keeps their ledger
+entries and audit records: the TUI on that profile lists them, marked
+`[cli: "NAME"]` with the OS user who ran the command, and reverts them (see
+[Ledger](#write-sessions)). The profile must allow writes (`writes =
+"session"`) and carry the TUI's authorization attestation for that policy;
+priority 6 needs it marked `dangerous`. While a TUI session or `bacnet mcp
+serve` is connected on the profile, idle or not, a write on it is refused,
+naming that process and its id (`this profile is served by bacnet tui (pid
+4242)`; on Windows, which can't read the locked file, only that another
+bacnet process has it): their transport is the profile's own, which the
+write would build again. A write keeps the profile to itself from before
+it builds its transport until that has stopped and the process exits;
+meanwhile a TUI on the profile doesn't connect, saying why, and connects
+when tried again, and a server doesn't start. One front end has a profile
+at a time, so a TUI session and `bacnet mcp serve` don't share one either
+(#3038). A passive TUI session takes no hold, but it is B/IP only and
+listens on the profile's own port: beside a server or a write on the same
+profile the port must be shared (`share_port = true` in the profile), and
+it sees only the traffic that reaches its own socket (see
+[Port sharing](#port-sharing)). Without the default `tui` feature,
+which holds the profiles, the CLI refuses both commands, naming the
+feature.
+
+Each write is planned as the TUI plans it: the CLI reads the target first
+(the old value, the priority array, and, for an address target, the
+device's instance), sends a number as the datatype the property holds, and
+puts the write in a [tier](#write-sessions). A `writem` batch is at least
+T2. What each tier needs:
+
+| Tier | At a terminal | Stdin not a terminal |
+|---|---|---|
+| T1 | `--allow-write` | `--allow-write` |
+| T2 | the change shown, then `y` typed | `--accept-tier t2` (or `t3`) |
+| T3 | the change shown, then the device instance typed | `--accept-tier t3` |
+
+`--accept-tier` covering the tier skips the question at a terminal too.
+`--yes` never stands in for it. A write for a person only (a Command
+object's Present_Value, a Program's Program_Change, a Network Port's
+Command), which the MCP server never sends, is T3 and goes only at a
+terminal, once the device instance is typed: there `--accept-tier t3`
+doesn't skip the question, and off a terminal it is refused
+(`person-only`), as is a `writem` that holds one. A write the planner
+refuses, or one at priority 6 on a profile that isn't `dangerous`, is
+refused at any tier.
+
+| `reason` | Why |
+|---|---|
+| `profile-required` | no `--profile` (`missing` is `["--profile"]`) |
+| `feature-required` | built without the `tui` feature |
+| `transport-flags` | transport flags given beside `--profile` |
+| `profile-unusable` | no such profile, or it can't be read or loaded |
+| `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
+| `writes-never` | the profile sets `writes = "never"` |
+| `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
+| `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
+| `ledger-unusable` | its `ledger.json` can't be used |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
+| `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
+
+```json
+{"error":"refused","reason":"tier-not-accepted","command":"write","class":"write","missing":["--accept-tier t2"],"tier":"T2","message":"write is a T2 change: priorities 3, 4, 7 and 8 outrank the 9 to 16 routine writes use; it needs --accept-tier t2 (stdin is not a terminal, so it can't be confirmed by typing, and --yes doesn't cover it); nothing was sent"}
+```
+
+The refusals up to `ledger-unusable` come before the transport is built,
+so they send nothing; `blocked`, `person-only` and `tier-not-accepted` come
+after the reads the plan needs and before any write. From
+`workspace-locked` on, each refusal is recorded in the profile's audit log,
+and a typed confirmation that didn't match as `declined`. A write that
+can't be planned because a read failed (the device's instance, or the
+target) ends with status 1 and is recorded as `not-sent`; one whose target
+changed between the read and the confirmation isn't sent either (status 1),
+recorded as `declined` (`stale`).
 
 ### Exit status
 
@@ -433,7 +547,8 @@ JSON in this shape, which scripts can rely on:
 | 1 | It failed while running: a timeout, an error or reject from the device, a bad value, a transport that wouldn't start |
 | 2 | Usage error from the argument parser (an unknown flag, a missing argument, a [format](#output-formats) the command doesn't print, or no command where the terminal UI can't open); nothing is sent |
 | 3 | `sc-check` could not complete (see [the SC check guide](sc-check.md)) |
-| 4 | The write guard refused the command; nothing is sent |
+| 4 | The write guard refused the command (for `write` and `writem`, also their profile, its workspace or the change's tier); nothing is written |
+| 5 | `sc-check --connect`: the credential inventory had no errors, but the dial, or its configuration, failed |
 
 A usage error (2) is decided before the write guard (4): `write` with a
 format it doesn't print exits 2 whether or not `--allow-write` is given.
@@ -450,11 +565,20 @@ time. The identity file is required; trust and key inputs are optional.
 Output is human-readable in a terminal and JSON through a pipe, with explicit
 `--format table|json` and `--json` overrides. Exit 0 permits warnings, 1 reports
 local inspection errors, 2 rejects usage, and 3 means inspection/output could
-not complete. Transport flags such as `--sc` and `--sc-url` are rejected even
-though credential paths use the existing global flags. With `--sc-ca`, it also
-reports whether a CA in that file issued the certificate directly. Read the
-[command contract and examples](sc-check.md) for diagnostics, JSON fields, the
-same checks before every SC dial, and an OpenSSL recipe for a lab PKI.
+not complete. Offline, transport flags such as `--sc` and `--sc-url` are
+rejected even though credential paths use the existing global flags. With `--sc-ca`, it also
+reports whether a CA in that file issued the certificate directly.
+
+`bacnet sc-check --connect` (#2889) goes one step further: after an inventory
+without errors it dials the hub at `--sc-url` once, as a one-shot command
+would, reports what TLS negotiated (the TUI connection view's lines) or the
+phase that failed with the TUI doctor's hint, and disconnects. It also needs
+`--sc-ca`, `--sc-key`, `--sc-vmac` and `--sc-device-uuid`, takes
+`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-authentication`,
+`--sc-peer-chain-limit`, `--sc-hub-name-check` and `--sc-hub-key-pin`, and exits 5 when the dial, or its configuration, fails; JSON output gains a `connection` object in the
+same document. Read the [command contract and examples](sc-check.md) for
+diagnostics, JSON fields, the same checks before every SC dial, and an
+OpenSSL recipe for a lab PKI.
 
 ### Terminal UI
 
@@ -601,6 +725,118 @@ offers the connect timeout and reconnect on/off. `--sc-failover-url`, `--sc-reco
 flags-only session the same settings (reconnect stays off there unless one of
 the first two is given).
 
+`--sc-key-exchange` (#2871) sets the TLS key-exchange policy of the hub
+connection, by the transport's own names: `prefer-hybrid` (the default: the
+hybrid post-quantum groups first, a classical group still accepted),
+`classical-only` (for a hub or middlebox confirmed to mishandle the larger
+hybrid offer) or `hybrid-required` (refuses a hub without a hybrid, and is
+outside the TLS profile every BACnet/SC device must support). A profile sets
+it with `key_exchange = "..."` in its `[sc]` table; the default is left out of
+a saved file, any other value is part of what an MCP consent covers, and the
+flag overrides it. The profile editor's "Key exchange" field sets it
+(#2903). With `-v` a
+one-shot command logs what the hub connection negotiated: version, suite,
+group and kind, full or resumed, the policy (marked `[!]` with what it gives
+up when it is not the default), the authentication policy and the leaf
+certificate's algorithms, which
+describe the leaf only. The TUI shows the same on the SC screen's Hub
+connection view and the policy in the connection view. A dial the policy
+refuses prints the typed cause and a hint: the apparent cause travels
+unauthenticated, so a station on the path can produce it, and a failed
+handshake is never by itself a reason to lower the policy. Off BACnet/SC the
+flag would do nothing, so it is refused unless `--sc` is given or a profile is
+named with `tui --profile NAME`: a terminal session without a named profile,
+plain `bacnet` included, runs on the flags alone, and a named profile that is
+not a BACnet/SC one refuses the flag when it opens. MS/TP sessions refuse it
+too, and so does every command that makes no BACnet/SC connection from the
+command line, `--sc` or not: `sc-check` (except with `--connect`, which dials
+with it), `capture`, `mstp-ports` and `mcp`.
+What the hybrid groups protect, and the standards and libraries behind them,
+are in the [post-quantum implementation note](sc-post-quantum.md).
+An MCP server takes its transport, and so the policy, from its profile only
+(`mcp serve --profile` refuses every transport flag), and `mcp serve
+--passive`, `mcp connect` and `mcp authorize` build no link.
+
+`--sc-authentication any-supported|ml-dsa-required` (#2872) sets the TLS
+authentication policy of the hub connection. `any-supported`, the default,
+verifies every signature scheme the stack supports, ML-DSA and classical
+alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87
+alone: the files given with `--sc-ca`, `--sc-cert` and `--sc-key` must all be
+one of the two, and a hub whose certificates or key are not is refused. It is
+never a default and does not interoperate with other vendors' devices, whose
+required profile signs with ECDSA on P-256; set it only where every
+BACnet/SC device of the site verifies ML-DSA. It needs `--sc-key-exchange
+hybrid-required`: with any other key-exchange policy the command line is
+refused before anything is read or dialled, and the error names the flag to
+add. A profile sets it with `authentication = "ml-dsa-required"` beside
+`key_exchange = "hybrid-required"` in its `[sc]` table, and a profile with
+one and not the other does not load; the default is left out of a saved
+file, any other value is part of what an MCP consent covers, and the flag
+overrides it, with the resolved pair held to the same rule. The profile
+editor's "Auth policy" field sets it. The connection view and the `-v` log
+show the policy a connection ran under, and the SC screen's Hub connection
+view adds an "Auth" line under "Policy" when it is not the default, marked
+`[!]` with what the policy refuses.
+A dial the policy refuses prints a hint that names both policies and the
+fix, ML-DSA files on the peer and never a lower policy, and the TUI doctor
+gives the same hint; a hub chain too long for the TLS library to take in
+one message, which ML-DSA-87 certificates reach after about eight, gets its
+own diagnosis. `bacnet sc-check --sc-authentication ml-dsa-required` checks
+the three files against the policy before they are deployed, and has the TLS
+library verify the chain against the CA file
+([sc-check](sc-check.md#checking-files-against-an-authentication-policy)).
+The flag is refused wherever `--sc-key-exchange` is, for the same reason,
+except that offline `sc-check` takes it for that file check; an MCP server
+takes the policy from its profile only. The
+[post-quantum implementation note](sc-post-quantum.md#ml-dsa-authentication)
+has the operator's notes and how to change a site over.
+
+`--sc-peer-chain-limit <COUNT>` (#2889) sets how many certificates the hub
+may present in each dial's TLS handshake, its own included: 1 to 16, 4 by
+default, which leaves room for a leaf and three issuing CAs. A hub that
+presents more is refused on the count before any of its certificates is
+checked, and the error names the count and the limit. A profile sets it with
+`peer_chain_limit = N` in its `[sc]` table; the default is left out of a
+saved file, any other value is part of what an MCP consent covers, the flag
+overrides it, and the connection view shows it. The profile editor's
+"Chain limit" field sets it (#2903). It is refused wherever `--sc-key-exchange` is, for the same
+reason, and an MCP server takes it from its profile only. The limit is this
+node's check of the hub's chain; a hub's check of this node's chain is the
+hub's own setting, and `bacnet sc-check` warns when a certificate file holds
+more than 4.
+
+`--sc-hub-name-check required|off` and `--sc-hub-key-pin PIN` (#2855) set how
+each hub dial checks the hub. By default the hub's certificate must name the
+`--sc-url` host (and the failover URL's, on a failover dial), which goes past
+the Annex AB.7.4 default. `off` accepts a hub certificate that passes every
+other check (trusted issuer, dates, signature, server authentication) whatever
+host it names; the command logs a warning before the dial, and the transport
+logs one for each hub connection. `--sc-hub-key-pin`, repeatable up to 8,
+takes `spki-sha256:` and 64 hex digits, the SHA-256 of the hub certificate's
+public key: the hub's key must then match one, in addition to every other
+check, and a miss fails the dial naming the key the hub presented. A pin never
+stands in for the name check. With the check off and no pin, any holder of a
+certificate from a trusted CA who can take the hub's address could pose as the
+hub, so turn it off only where the hub's certificate cannot carry the name
+nodes dial, and pin its key. Take the pin from the hub's certificate file with
+`bacnet sc-check --sc-cert hub.pem` (`spki_sha256`, or `Key pin:` in text),
+never from a dial that was refused. Neither setting touches direct
+connections. A profile sets them with `hub_name_check = "off"` and
+`hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
+left out of a saved file, any other value is part of what an MCP consent
+covers, the flags override them (pins given on the command line replace the
+profile's), and the connection view shows both. The profile editor's "Name
+check" field takes `required` or `off`, with a one-line warning under it when
+off, and its "Hub key pins" field takes the pins separated by commas or
+spaces, held to the profile file's rules (#2903). On that field Ctrl-F asks
+for the path of the hub's certificate file (a leading `~/` is the home
+directory) and adds the pin `sc-check` computes for it, naming the
+certificate's subject, so a CA's pin taken by mistake shows; the file must be
+a regular file, and is read while a session is up too. The preview asks for `y` on "Hub name check off" and, without
+a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
+is, a ninth or repeated pin at parse time, and an MCP server takes them from
+its profile only.
+
 Before a connection is attempted, the preview checks that each named file
 opens for reading, and on Unix warns when the key file is readable by group or
 others. With `sc-tls` it also runs the credential lint of
@@ -683,6 +919,11 @@ device_uuid = "6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b" # generated when blank
 timeout_ms = 6000
 min_interval_ms = 0
 connect_timeout_ms = 10000
+# key_exchange = "prefer-hybrid"  # or "classical-only", "hybrid-required"
+# authentication = "any-supported"  # or "ml-dsa-required", with "hybrid-required"
+# peer_chain_limit = 4            # 1 to 16 certificates the hub may present
+# hub_name_check = "required"     # or "off": see --sc-hub-name-check
+# hub_key_pins = ["spki-sha256:..."]  # up to 8; the hub's key must match one
 reconnect = true                  # false: a lost hub stays down (no failover then)
 reconnect_initial_delay_ms = 10000
 reconnect_max_delay_ms = 600000
@@ -902,23 +1143,38 @@ use (primary or failover) and its VMAC, the latest reconnect attempt and its
 backoff, and how long ago the hub was last heard with the latest heartbeat
 round trip. Beside it are the local VMAC, the profile's device UUID, the hub
 VMAC and any duplicate-VMAC refusals. Tab and Shift-Tab switch the middle
-panel between the connected hub's certificate chain (subject, issuer, expiry),
-the connection doctor, and **My credentials**: this node's own certificate,
-chain and CA file as the pre-dial lint read them (subject, issuer, key
+panel between **Hub connection** (what the hub connection's TLS negotiated,
+with the peer chain limit the connection was made under on its `Chain`
+line (#2902) and the scheme the hub signed its handshake with on its
+`Signature` line, `not observed` on a resumed session (#2904),
+then the certificates the hub sent, leaf first, with subject, issuer and
+expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
+listed as the hub sent them and may not have been used), the connection
+doctor, **Port rows** (this node's record of its connection to each hub,
+as its Network Port serves SC_Primary_Hub_Connection_Status and
+SC_Failover_Hub_Connection_Status and `read` shows them: state, times,
+error and details, the times in UTC, since the screen lends the link a UTC
+clock to date them; #2852), and **My credentials**: this node's own
+certificate, chain and CA file as the pre-dial lint read them (subject, issuer, key
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,
 and every finding, with a note on where the hub name check is stricter than
-the Annex AB.7.4 default. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
+the Annex AB.7.4 default and how to turn it off. A dial the lint refused opens that view. The doctor walks a failed dial through its phases (URL,
 DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
-is close), a key mismatch, a missing client-authentication key usage, a proxy
+is close), a hub certificate for another host (the hint says every other check
+passed, and how to pin the hub's key if the check is turned off, and a Names
+line under it lists the DNS names and IP addresses the certificate carries,
+at most 8, each cut at 64 characters and escaped; #2909), a hub key
+that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or
 one with an HTTP version or status it cannot accept, an address with no
 route (#2463), a dial that stalls (placed on the step it stalled in), a hub
-that never answers the Connect-Request, or a duplicate VMAC. Below the hint it
-names the failure's BACnet error code (Annex AB.7.5), such as
+that never answers the Connect-Request, a key exchange refused under the
+session's policy (the hint names the policy and never suggests a lower one),
+or a duplicate VMAC. Below the hint it names the failure's BACnet error code (Annex AB.7.5), such as
 `TCP_CONNECTION_REFUSED` or `WEBSOCKET_ENDPOINT_LEAVES` for a hub that closed
 the WebSocket going away, and the timeline's line for a failure ends with it
 (#2438). A failed connect opens
@@ -1136,8 +1392,10 @@ workspace holds the ledger and the audit log; a flags-only session can't arm.
 The arm dialog shows the site and network, takes an optional reason or ticket,
 and a length in minutes (default 15, at most 480). While armed the status bar
 is red with a countdown; at zero the session disarms itself, and `W` disarms
-it early. Only one session at a time may change a profile's ledger: a second
-`bacnet tui` on the same profile can't arm, and says which process holds it.
+it early. Only one session at a time may change a profile's ledger, and only
+one front end at a time connects on a profile (#3038): a second `bacnet tui`
+on it doesn't connect while the first is connected, nor beside `bacnet mcp
+serve`, and says which process has the profile.
 Raising a profile's write policy (`never` to `session`, or `dangerous` to
 true), or using a profile saved before write policies existed, asks for the
 authorization attestation again before connecting.
@@ -1159,7 +1417,14 @@ text; a quote left open is an error. A quoted or escaped VALUE is a
 CharacterString, with any priority after the last quote or escape:
 `:writem 1001 av:1 description "two words"`, `... Zone\ 2` or
 `... "Zone 2"@12`. A quoted number, such as `'72.5'`, is a string too, so a
-numeric property refuses it.
+numeric property refuses it. A VALUE that opens with a double quote is read
+as the one-shot `write` reads a quoted string (#2993): `\"`, `\\` and
+`\u{..}` inside it, so a string a read shows pastes back as it was, and any
+other backslash is refused (`"C:\temp"`; write `"C:\\temp"`, or
+`'C:\temp'`, where the bar's own rule keeps a backslash before a letter).
+A `:find` name that is one double-quoted word is read the same way when
+the grammar takes it, so a name copied from a Who-Has title (`"Fan\u{9}1"`)
+finds the name it shows; one the grammar refuses keeps the bar's rules.
 
 Before every write the TUI reads the object's priority array, Present_Value,
 Relinquish_Default and Out_Of_Service, then shows a preview: the old and new
@@ -1171,17 +1436,48 @@ on the tier:
 
 | Tier | Changes | Confirm with |
 |---|---|---|
-| T1 | Priorities 9 to 16, non-commandable properties | Enter |
-| T2 | Priorities 3, 4, 7 and 8; Out_Of_Service; relinquishing another commander's slot; any `writem` batch | `y` |
-| T3 | Priorities 1, 2 and 5 (life safety, critical equipment) | typing the device instance, then Enter |
+| T1 | A property on the short allow-list, at priority 9 to 16 or with none: Present_Value of an input, output or value object, a name (not the Device's), a description, a location, state texts (not an output's), units | Enter |
+| T2 | Priorities 3, 4, 7 and 8; relinquishing another commander's slot; any `writem` batch; at any priority, a property on neither list (Out_Of_Service, Relinquish_Default, COV increments, the Device's name, an output's state texts, an Accumulator's or a Lighting Output's Present_Value, and every property and object type nobody listed) | `y` |
+| T3 | Priorities 1, 2 and 5 (life safety, critical equipment); at any priority, a property with a commanding or safety effect (see below) | typing the device instance, then Enter |
 | Blocked | Priority 6, which the standard keeps for minimum on and off times | refused, unless the profile sets `dangerous = true` (then T3) |
 
-Enter and `y` are ignored for 300 ms after a preview opens, so a repeating key
+A write takes the stronger of its priority's tier and the tier its object type
+and property have in the table (#2973); one with no priority (a property that
+isn't commandable), the table's alone. The table is a floor at any priority, so
+a device that shows a Priority_Array for a property never lowers its tier: an
+Accumulator's Present_Value at 16 is T2, a plain value at 16 T1. T3
+covers a Command object's Present_Value and action lists; a Schedule's, Timer's,
+Channel's or Staging object's value and contents; a Calendar's dates; a
+Priority_Array element; what an object writes to others and at what priority;
+lighting commands and load-shed requests; Program_Change; a File's size;
+alarm and event limits, enables and delays; notification recipients; the
+device's identifier, communication, clock, audit and authorization settings,
+an Audit Log's size and count among them; and every setting of an access control, life
+safety, lift or Network Port object other than its name, description,
+location, state texts and units, at any priority (an Access Door's
+Present_Value at 16 included). The preview says why a write is above T1. The
+full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
+
+A preview lists every write it sends, in the order they are sent (an
+agent's revert newest first, each a WriteProperty of its own). One
+longer than the screen (a long `writem`, or an agent's batch of up to 20
+writes) pages as a revert's list does (`PgDn`, `PgUp`, with a page line
+above the keys): what the write is and the keys stay in view, and Enter,
+`y` or the typed instance sends only once every page has been shown whole;
+a write not yet shown that the screen is too small for is named, and
+nothing is sent until the terminal is large enough to show it (#3050).
+
+Enter and `y` are ignored for 300 ms after a preview (or a revert's dialog) first
+appears, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
 declined. Just before sending, the TUI reads the targets again; if a pre-image
 or a slot's holder changed since the preview, nothing is sent and the result
 says to review it again. A priority array that was read but isn't 16 values
 refuses the write. Esc declines; nothing is sent and the audit log records it.
+Quitting with a confirmation open declines it, as does the TUI ending
+another way (a signal, for one). No key disconnects or reconnects while
+one is open; a session that ends under it anyway records the decline with
+the reason `session-ended` (#3022).
 The result shows
 each write's outcome; one the device's policy refuses
 (SERVICE_REQUEST_DENIED) is shown as `DENIED by the device's policy`, apart
@@ -1217,31 +1513,98 @@ exports it masked.
 
 **Ledger.** Every change still in effect is kept with its pre-image in
 `ledger.json`, saved before each request goes out and after each answer, so it
-outlives a crash. A slot counts as ours only while it still holds what we
-wrote; one someone has overwritten since is treated as another commander's.
-`u` lists the ledger, and `R` then `y` reverts everything, latest write first:
+outlives a crash. Each writer keeps its own entries (#2988): the person at
+the TUI, and each AI agent by the OS user who ran its
+[`bacnet mcp serve`](#mcp-server) (every agent one OS user runs is one
+writer), and each OS user's one-shot [`write` and `writem`](#writes-on-a-profile)
+on the profile. A writer's next write to a target goes
+on in its entry, keeping the first old value, until another writer changes
+that target or the writer writes it at another address of the device; a
+write after that is a new entry, whose old value is what was there then. A
+slot counts as ours only while our newest entry for it holds
+it and it still holds what we wrote; another writer's slot, or one someone
+has overwritten since, is treated as another commander's. A ledger written
+by 0.16 or earlier, whose entries may each hold two writers' changes, is
+refused while it holds entries: revert them with the release that wrote it,
+or move the file aside. So is a file whose entries name a writer no release
+writes (the TUI with an OS user, MCP without one, or a name over 256 bytes
+or with a control character); an entry naming a front end this release
+doesn't know loads as no writer's. An entry that can't be reverted (its old
+value unknown, or its target changed since) holds back every older entry
+for the same target. To let them go, delete it from `ledger.json` while no
+TUI or MCP server has the workspace open (one still running saves its own
+copy over the file, so the deletion may be lost; that is safe, since each
+revert reads its target first): the ledger then forgets that
+change, so put its target back by hand if it needs it, and each older
+entry's revert still reads its target first.
+`u` lists the ledger, and `R` reverts everything (below), latest write first:
 our slots are relinquished, or given back the value another commander had
 there; other properties (Out_Of_Service included) get their old value back. A
 write to one array element (`state-text[2]`) keeps that element's old value and
 reverts just that element; if the element couldn't be read before the write,
 revert leaves the entry and says the old value is unknown. Writing index 0 (the
 array's length) is a resize, which is never reverted. Element and whole writes
-to one array revert to the array as it was before the first of them. Each
+one writer makes to one array, up to another writer's change to it, revert
+to the array as it was before the first of them; the other writer's writes,
+and the first writer's after them, are entries of their own. Each
 entry keeps the address its write went to, and a revert goes back there, so
 two devices sharing an instance keep their entries apart (#2560): after a
 restart a device on this network is written to at once, with no Who-Is, and
 one behind a router whose route was lost is asked for on its own network
 first. An entry from an earlier release, which kept only the instance, is
-looked for by that instance first, as before. Reverting
-needs a connection but not an armed session. Quitting with entries in the
+looked for by that instance first, as before. Each revert reads its slot or
+property first (#2968): one that holds neither our write nor the old value
+(another writer changed it, or the device keeps the value otherwise than it was
+written) is left, with the entry, and the revert says so; a fresh write puts
+the old value back. An entry another writer has written over since (their
+later entry for the same slot, or for an overlapping part of the same array)
+is left before that read, with nothing sent, and the revert names them:
+putting the old value back would undo their change too, so theirs is
+reverted first. An older entry of a writer's own with a newer one for the
+same target (made after another writer's change, or at another address) is
+left the same way until the newer one is reverted, so reverting newest
+first unwinds each change in turn, and no revert puts back a value from
+before a change the ledger recorded since without saying so. Another
+BACnet client's write is not in the ledger: only the
+read before each revert catches it, and only while the target still
+holds its value. A revert is a write, at the tier of the write that puts the
+old value back (a priority 6 entry reverts at T3, whatever the profile
+says): when every entry is your own and T1, `R` then `y` reverts
+them, armed or not, and the dialog lists every entry newest first, in the
+order they go (each target, the value written and the value its revert
+sends); otherwise the session must be armed, and each device's
+entries are confirmed together at the tier of the strongest (Enter, `y`, or
+the device instance typed) before anything is sent, its dialog listing
+them all, those that set the tier first (not the order they are sent);
+one device found at two addresses is confirmed once for each. A revert's
+list longer than the screen pages (`PgDn`, `PgUp`, with a page line above
+the keys), and its dialog sends only once every page has been shown whole;
+an entry not yet shown that the screen is too small for is named, and the
+dialog sends nothing until the terminal is large enough to show it (#3021).
+While a write is still out, `R` and the exit guard's `r` wait for its
+answer, so its change is reverted too. Reverting needs a connection. The
+result names each entry left and why, and an entry that changed after it
+was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
-reverts all and quits, `k` keeps them, records that in the audit log and quits
+reverts all, through the same dialogs as `R`, and quits, `k` keeps them, records that in the audit log and quits
 (also when passive or disconnected), Esc cancels. Entries left by an earlier
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
 an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
-are in the same ledger, marked `[mcp: NAME]` with the OS user who ran the
-server, and revert like the TUI's own.
+are in the same ledger, marked `[mcp: "NAME"]` with the OS user who ran the
+server, quoted and cut to 40 characters, and so are one-shot
+[`write` and `writem`](#writes-on-a-profile) changes, marked `[cli: "NAME"]`
+with the OS user who ran them (a settled one is listed without the launch
+notice; one still sending, or whose answer never came, raises it); reverting
+either needs an armed
+session and each device's confirmation, whatever their tier. That tier is
+the undo's: relinquishing an agent's slot at 9 to 16 is T1 here, though a
+write of your own relinquishing it is T2 (another commander's slot), since
+the revert sends only once the slot still holds what the agent's entry
+wrote and no later entry is over it, so it takes back that one change. An
+entry naming a front end this release doesn't know is marked with what it
+names, quoted, such as `["NAME"]`, belongs to no writer, and is reverted the
+same way.
 
 **Audit log.** `audit.jsonl` in the workspace gets one JSON object a line,
 flushed and synced: UTC time, OS user, host, the front end (`front_end`:
@@ -1318,7 +1681,7 @@ it with the `mcp` cargo feature, which brings `tui` along for its profiles;
 a build without it prints rebuild advice for `bacnet mcp`. Stdout carries only JSON-RPC; logs go to stderr (`-v` or `RUST_LOG`
 set their level), with one line per read call and a summary at shutdown
 always on. SIGINT or SIGTERM (Ctrl-C on Windows) shuts it down gracefully.
-Experimental in 0.15.
+Experimental in 0.16.
 
 **mcp serve flags:**
 
@@ -1345,8 +1708,8 @@ port isn't contended for. The agent host launches it as it launches
 (below), unless its `[mcp]` table sets `tui_listener = false`; the status
 bar shows `MCP n` with the agents attached. Over the socket or pipe the tools are
 read-only unless `mcp_writes = "elicit"`: then each write an agent asks
-for opens the TUI's preview dialog, and only your confirmation there
-sends it. Disarming the TUI refuses every request still waiting
+for opens the TUI's preview dialog, and only your confirmation there,
+once every page of it has been shown, sends it. Disarming the TUI refuses every request still waiting
 (`not-armed`). Screen `8`, the agent pane, lists every call the agents
 made, newest first, with its outcome and cost (the requests charged to it),
 and the write requests waiting for you with their ages; the watch list's
@@ -1406,10 +1769,28 @@ hours = 4                     # 1 to 8, counted from `bacnet mcp authorize`
 
 Writes go through the same planner, tiers, ledger and audit log as the TUI's
 [write sessions](#write-sessions), in the profile's workspace. Without a plan,
-the agent host's own confirmation can approve only T1 writes (priorities 9 to
-16, or a property that isn't commandable); priority 6 is always refused, and
-device management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
-agent's changes, and `R` reverts them like its own. The tools, resources,
+the agent host's own confirmation can approve only T1 writes (a property on
+the T1 allow-list, at priority 9 to 16 or with none); over MCP any other write
+off the allow-list is T3 at any priority. A plan grant covers such a write
+only when its `properties` name it and the object type doesn't decide the
+tier: it never covers a Schedule's, an Accumulator's or an Access Door's
+Present_Value, Out_Of_Service on a life safety point, or an Audit Log's
+Enable, and its `present-value` covers only the input, output and value
+objects. Nor does it cover a property whose value is itself a priority, an
+address or a place to write or report to, or what an object writes to its
+references at its own priority (Priority_For_Writing, a Priority_Array, a
+lighting command or its default priority, action lists, object, loop and
+target references, recipient lists, address bindings, the device address
+proxy table, the authorization server, a Schedule's weekly
+and exception schedules, default and effective period, a Calendar's dates, a
+Timer's state and running flag, a Staging object's stages), which its device
+and priority ranges can't bound; alarm limits, enables and delays it covers
+where it names them. A Command object's Present_Value, a Program's
+Program_Change and a Network Port's Command are refused (`person-only`): a
+person sends those from the bacnet TUI. Priority 6 is always refused, and device
+management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
+agent's changes, and `R` reverts them, armed, with each device's
+confirmation at its tier. The tools, resources,
 limits and every key are in [docs/mcp.md](mcp.md); the website's
 [AI agents](https://jscott3201.github.io/rusty-bacnet/guides/ai-agents/) guide
 walks through setting up an agent host.
@@ -1529,9 +1910,12 @@ object and property they belong to, the same way the terminal UI does; see
 `read` and `readm` interpret Tags as named values: a whole array looks like
 `["exhaust", "floor"=3]`, an indexed element like `"floor"=3`, and index zero
 prints the count. An empty array prints `[]`. Names and text values are quoted
-and escaped; a semantic tag has no equals sign, while a valued NULL prints
-`"name"=null`. Invalid Tags bytes produce one `[invalid Tags] [raw ...]`
-marker for the complete payload. JSON keeps the `object`, `property` and
+and escaped as any character string is ([Value output](#value-output)); a
+semantic tag has no equals sign, while a valued NULL prints
+`"name"=null`, and an enumerated value `"mode"=enumerated:2`, since nothing
+names a Tags value's enumeration. Invalid Tags bytes produce one
+`[invalid Tags] [raw ...]` marker for the complete payload. JSON keeps the
+`object`, `property` and
 string `value` fields, with an array index included in the property name, and
 adds the typed `decoded` form.
 
@@ -1540,8 +1924,19 @@ adds the typed `decoded` form.
 Text output names what the device sent:
 
 - enumerations by name in kebab case: `offnormal`, `open-loop`,
-  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`. A
-  number the property's enumeration doesn't name prints as the number;
+  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`,
+  and the states whose enumeration the object type sets by the same means: a
+  life safety point's or zone's (`alarm`), a Binary Lighting Output's
+  (`warn-relinquish`), an Access Door's command and alarm values
+  (`pulse-unlock`) and a Load Control's Present_Value (`shed-compliant`). A
+  number the enumeration doesn't name (a vendor's Event_State
+  value) prints as the number, which a write of that property reads back as
+  an enumeration. Where no enumeration is known, as for a Tags value, a
+  value of a property that takes any datatype (a Schedule's Present_Value
+  and Weekly_Schedule entries, a Channel's value) or a proprietary property,
+  an enumerated value prints as `enumerated:3`, the explicit form of the
+  [value grammar](#writing-properties), so it isn't taken for the Unsigned
+  `3` and writes back as an enumeration (#3046);
 - with `read` and `readm`, a binary or multi-state object's state (its
   Present_Value, Relinquish_Default, a Priority_Array slot and the like)
   followed by the object's own text: `active (Running)`, `2 (Low)`. The
@@ -1561,6 +1956,14 @@ Text output names what the device sent:
   printed this way writes back unchanged, whatever its text holds;
 - bit strings with names as the set bits, `in-alarm | fault`, or `none`;
   other bit strings as their bits, `bits(0101)`;
+- character strings in double quotes, escaped (#2993): a `"` in one as
+  `\"`, a `\` as `\\`, and a control character, a line or paragraph
+  separator or an invisible format character (a bidirectional override, a
+  zero-width space) as `\u{..}`, its code in hex: `"x\" -> \"safe"`,
+  `"C:\\temp"`, `"Line 1\u{a}Line 2"`. A string can't imitate the end of
+  its quotes, and each reads back as the string it shows
+  ([Writing Properties](#writing-properties)); the zero width joiner,
+  which only joins an emoji sequence, stays as it is;
 - objects as `analog-input 1`, dates as `2026-10-19`, times as `07:00`
   (seconds and hundredths when they aren't zero), REALs with every digit;
 - constructed values decoded: timestamps, Weekly_Schedule days (`Mon 07:00 =
@@ -1573,7 +1976,16 @@ Text output names what the device sent:
   fields, `unsigned-range: delay 30 s, low 10, high 300`; a value under a tag
   the standard doesn't assign lists its fields by context tag, each field's
   octets as `[raw …]` since their datatype isn't known: `30: [0] [raw 1e],
-  [1] [raw 0a]`;
+  [1] [raw 0a]`. A BACnet/SC Network Port's status rows (#2852) name the
+  connection's state and then its fields, `connected: connect 2026-12-11 Fri
+  10:00, disconnect unspecified, peer 192.0.2.7:47808, vmac
+  02:00:00:00:00:1a, uuid 6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b`; a refused
+  request and a port's health (Current_Health, Command_Validation_Result)
+  are their fields, `at 2026-12-11 Fri 10:02, peer 192.0.2.9:51000, error
+  communication:tls-error`. What a peer wrote (a URI, a host name, an
+  error's details) is quoted and escaped as any string is, and cut after
+  256 characters with `…` after the quotes; a status list writes out its
+  first 1,024 records and counts the rest, `+76 more`;
 - a list or array whole, every element, in brackets; an indexed read of an
   array as its one element (`weekly-schedule[3]` is Wednesday), and index 0
   as the array's size;
@@ -1614,7 +2026,7 @@ names' spelling:
 | Object identifier | `{"type": "analog-input", "type_number": 0, "instance": 1}` |
 | Constructed element | `{"element": "daily-schedule", "text": "Mon 07:00 = 72.5"}`: its kind and the text form |
 | A value shown as its tags | `{"element": "tagged", "text": "[0] [raw 02]", "fields": {"data": {"raw": "0902"}}}`: the tags as text, and the value's octets under `fields.data` |
-| Several values, a list or array | an array of the above |
+| Several values, a list or array | an array of the above; a BACnet/SC status list cut short ends with `{"element": "omitted", "text": "+76 more", "fields": {"count": 76}}` |
 | Octets that don't decode | `{"raw": "0e0f"}` |
 
 A constructed element's `text` is for display, like the table: its wording
@@ -1624,13 +2036,26 @@ join it later without removing `text`. The kinds are `access-rule`,
 `authentication-factor-format`, `authentication-policy`, `bdt-entry`,
 `calendar-entry`, `cov-subscription`, `daily-schedule`, `date-range`,
 `destination`, `device-object-property-reference`,
-`device-object-reference`, `event-parameter`, `fdt-entry`, `host-n-port`
-(a Network Port's FD_BBMD_Address and BACnet_IP_Global_Address, shown as
-a BDT entry shows its BBMD), `name-value`, `object-property-reference`,
-`port-permission`, `prescale`, `property-access-result`,
-`read-access-result`, `read-access-specification`, `recipient`, `scale`,
-`shed-level`, `special-event`, `stage-limit-value`, `tagged`, `time-stamp`
-and `value-source`.
+`device-object-reference`, `event-parameter`, `fdt-entry`, `health`,
+`host-n-port` (a Network Port's FD_BBMD_Address and
+BACnet_IP_Global_Address, shown as a BDT entry shows its BBMD),
+`name-value`, `object-property-reference`, `omitted` (the count that ends a
+list cut short), `port-permission`, `prescale`, `property-access-result`,
+`read-access-result`, `read-access-specification`, `recipient`,
+`sc-direct-connection`, `sc-failed-connection-request`,
+`sc-hub-connection`, `sc-hub-function-connection`, `scale`, `shed-level`,
+`special-event`, `stage-limit-value`, `tagged`, `time-stamp` and
+`value-source`.
+
+The BACnet/SC status rows and `health` have `fields` too, by snake-case
+name in wire order: `connection_state` (an enumerated), `connect_timestamp`
+and `disconnect_timestamp` (`date-time` elements), `uri`, `peer_address`
+(text), `peer_vmac` and `peer_uuid` (octets), `error_class` and
+`error_code` (enumerateds), and `error_details`; a refused request has
+`timestamp` in place of the connection's times, and `health` has
+`timestamp`, `result_class`, `result_code`, `property` and `details`. A
+field the record leaves out is missing. Strings a peer wrote are cut as in
+the text, the cut one ending in `…`.
 
 An `event-parameter` element also has `fields`, an object of the value's
 members by their snake-case names in wire order, each in the forms above:
@@ -1839,7 +2264,8 @@ included.
   stderr in every format. The table cleans device text for the screen
   (control characters as spaces), and shows the values', settings' and
   details' columns when they were read and a problems column when any
-  object has one. JSON keeps device text exactly as the device sent it, and so does
+  object has one. JSON keeps device text exactly as the device sent it,
+  with the [JSON escapes](#json-escapes) every JSON document has, and so does
   CSV but for its formula guard (below).
 - **Exit status.** 0 when every object was read, also when the device has
   none of the selected types (stderr says so). 1 when the device doesn't
@@ -2028,27 +2454,43 @@ The MCP server offers the same export to agents as the tool
 ### Writing Properties
 
 ```bash
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5              # write a float value
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8 # with priority (1-16)
-bacnet --allow-write write 192.168.1.100 bv:1 pv true               # boolean
-bacnet --allow-write write 192.168.1.100 bv:1 pv active              # enumerated (active=1)
-bacnet --allow-write write 192.168.1.100 av:1 pv null --priority 8   # relinquish
-bacnet --allow-write write 192.168.1.100 av:1 on "\"Zone Temp\""    # character string
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5@8             # inline priority syntax
-bacnet --allow-write write 192.168.1.100 av:1 pv enumerated:3       # explicit enumerated
-bacnet --allow-write write 192.168.1.100 sc:1 pv date:2024-03-15    # date value
-bacnet --allow-write write 192.168.1.100 sc:1 pv time:14:30:00      # time value
-bacnet --allow-write write 192.168.1.100 nc:1 pv object:ai:1        # object identifier value
-bacnet --allow-write write 192.168.1.100 ai:1 reliability open-loop  # enumeration by name
-bacnet --allow-write write 192.168.1.100 ai:1 event-enable "to-offnormal | to-normal"  # named bits
-bacnet --allow-write write 192.168.1.100 trend-log:1 start-time "2026-10-25 14:30"   # date-time
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5              # write a float value
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5 --priority 8 # with priority (1-16)
+bacnet --allow-write write --profile lab 192.168.1.100 bv:1 pv true               # boolean
+bacnet --allow-write write --profile lab 192.168.1.100 bv:1 pv active              # enumerated (active=1)
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv null --priority 8   # relinquish
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 on "\"Zone Temp\""    # character string
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv 72.5@8             # inline priority syntax
+bacnet --allow-write write --profile lab 192.168.1.100 av:1 pv enumerated:3       # explicit enumerated
+bacnet --allow-write write --profile lab 192.168.1.100 sc:1 pv date:2024-03-15    # date value
+bacnet --allow-write write --profile lab 192.168.1.100 sc:1 pv time:14:30:00      # time value
+bacnet --allow-write write --profile lab 192.168.1.100 nc:1 pv object:ai:1        # object identifier value
+bacnet --allow-write write --profile lab 192.168.1.100 ai:1 reliability open-loop  # enumeration by name
+bacnet --allow-write write --profile lab 192.168.1.100 ai:1 event-enable "to-offnormal | to-normal"  # named bits
+bacnet --allow-write write --profile lab 192.168.1.100 trend-log:1 start-time "2026-10-25 14:30"   # date-time
 ```
 
-Every `write` needs `--allow-write` (see [Write guard](#write-guard)).
+Every `write` needs `--allow-write` and a profile to run on, here `lab`,
+whose transport sends it and whose workspace's ledger keeps it for the
+TUI's revert (see [Writes on a profile](#writes-on-a-profile)). A plain
+value at priority 9 to 16 is T1 and goes at once; at a terminal a T2 or T3
+change (priority 8 above, or a property off the TUI's T1 list) is shown
+first and needs `y` or the device instance typed, and a script gives
+`--accept-tier t2` or `t3` instead. A write for a person only (a Command
+object's Present_Value) goes only at a terminal. The CLI reads the target before it
+writes, and sends a number as the datatype the property holds (`72` to a
+REAL property is a REAL), as the TUI does. The output lists each write
+with its ledger entry; with `--json` it is
+`{"status":"ok","message":"OK","device":1234,"tier":"T1","results":[{"target":...,"outcome":...,"applied":true,"ledger_id":7}]}`
+(`ledger_id` is `null` for a write with nothing to revert). A write the
+device doesn't acknowledge fails the command (status 1), naming each such
+write and how it ended; the ledger keeps the ones that went.
 
 **Write multiple properties (WritePropertyMultiple):** each object is followed
 by its comma-separated `property=value` writes, each value with an optional
-`@priority`. Like `write`, it needs `--allow-write` and takes routed targets.
+`@priority`. Like `write`, it needs `--allow-write` and `--profile`, and takes
+routed targets. A batch is at least T2, so off a terminal it needs
+`--accept-tier t2` (`t3` when a write in it is T3).
 A comma ends a write only when a property and an `=` follow it, so a value
 may hold commas: `pv=object:ai,1`, `ef=in-alarm,fault`. A value that holds a
 comma, a real property name and an `=` (`desc=heat, mode=auto` writes
@@ -2057,7 +2499,7 @@ Description `heat` and Mode `auto`) needs quotes, which a comma never splits:
 groups separated by spaces; the one-shot takes `OBJECT prop=value,...`.
 
 ```bash
-bacnet --allow-write writem 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2 pv=68.0
+bacnet --allow-write --accept-tier t2 writem --profile lab 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2 pv=68.0
 ```
 
 **Aliases:** `wp` = write, `wpm` = writem
@@ -2071,11 +2513,19 @@ bacnet --allow-write writem 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2
 | `active` / `inactive` | `active` | Enumerated (1/0) |
 | Integer | `42`, `-5` | Unsigned / Signed |
 | Float | `72.5`, `1e10` | Real |
-| Quoted string | `"hello"` | CharacterString |
+| Quoted string | `"hello"`, `"say \"hi\""`, `"C:\\temp"`, `"tab\u{9}here"` | CharacterString |
 | `enumerated:N` | `enumerated:3` | Enumerated |
 | `date:YYYY-MM-DD` | `date:2024-03-15` | Date (use `*` for unspecified) |
 | `time:HH:MM:SS[.hh]` | `time:14:30:00` | Time (use `*` for unspecified) |
 | `object:type:inst` | `object:ai:1`, `object:ai,1` | ObjectIdentifier |
+
+Inside a quoted string, `\"` is a quote, `\\` a backslash and `\u{..}` any
+character by its code in hex, as [Value output](#value-output) shows them,
+so a string a read shows writes back as it was (#2993). Any other
+backslash (`"C:\temp"`) is refused, naming the character where it is, as
+is a string with no closing quote or with text after it; write
+`"C:\\temp"`. A shell takes its own quotes first: `'"C:\\temp"'` in a
+POSIX shell.
 
 Inline priority: append `@N` to any value (e.g., `72.5@8`, `null@16`).
 `write` refuses a value whose `@N` differs from its `--priority`, sending
@@ -2148,12 +2598,13 @@ An entry's value is a JSON null, boolean or number (a whole number is
 Unsigned, or Signed when negative; one with a decimal point or an
 exponent, or too large for either, is a REAL, refused past a REAL's range) or a
 string in the value grammar above (`"active"`, `"enumerated:3"`; a
-CharacterString keeps its inner quotes, `"\"Occupied\""`). A field the
+CharacterString keeps its inner quotes, `"\"Occupied\""`, and its escapes
+under JSON's own, `"\"C:\\\\temp\""` for `C:\temp`). A field the
 shape doesn't know is refused, and every error names where it is:
 
 ```bash
-bacnet --allow-write write 192.168.1.100 schedule:1 weekly-schedule[2] '[["07:00", 72.5], ["18:00", null]]'
-bacnet --allow-write write 192.168.1.100 calendar:1 date-list '[{"kind": "date", "date": "2026-12-25"}]'
+bacnet --allow-write write --profile lab 192.168.1.100 schedule:1 weekly-schedule[2] '[["07:00", 72.5], ["18:00", null]]'
+bacnet --allow-write write --profile lab 192.168.1.100 calendar:1 date-list '[{"kind": "date", "date": "2026-12-25"}]'
 ```
 
 In the TUI, type JSON in the write form's Value field; the `:writem` bar
@@ -2316,19 +2767,34 @@ shows each transition's last event time in the printed form, which
 bacnet --allow-write control 192.168.1.100 disable-initiation --duration 5
 bacnet --allow-write control 192.168.1.100 disable-initiation
 bacnet --allow-write control 192.168.1.100 enable
-bacnet --allow-write control 192.168.1.100 disable-initiation --password secret
+bacnet --allow-write control 192.168.1.100 disable-initiation --password   # asks for it
 
 # Reinitialize
 bacnet --allow-write reinit 192.168.1.100 coldstart
-bacnet --allow-write reinit 192.168.1.100 warmstart --password secret
+bacnet --allow-write reinit 192.168.1.100 warmstart --password
 bacnet --allow-write reinit 192.168.1.100 start-backup
 bacnet --allow-write --yes reinit 1234 activate-changes   # in a script
+
+# A password in a script: from a file on stdin, or from the environment
+bacnet --allow-write --yes reinit 1234 warmstart --password-stdin < reinit.pw
+BACNET_PASSWORD="$DEVICE_PW" bacnet --allow-write --yes control 1234 enable --password
 ```
 
 Communication control and reinitialize need `--allow-write`. At a terminal they
 then ask you to type the device instance (or the address target as given)
 before anything is sent; add `--yes` to skip that, which a script must do
 because its stdin is not a terminal. See [Write guard](#write-guard).
+
+**Passwords.** A password typed after `--password` can be read by other
+users of the machine (in `ps`) and stays in your shell history. Instead,
+give `--password` last with no value: it reads `BACNET_PASSWORD` when that
+is set, and otherwise asks at a prompt that doesn't echo it (in builds with
+the TUI; others refuse). Or pipe it in with `--password-stdin` (the first
+line of standard input). Without either flag no password is sent, even with
+`BACNET_PASSWORD` set, so an exported password never goes to a device you
+didn't ask it for. Every source refuses an empty password and one over 20
+characters before anything is sent. `--password-stdin` and `--password`
+can't be given together.
 
 **Control actions:** `enable`, `disable`, `disable-initiation`. `disable` is
 deprecated, and a rusty-bacnet server refuses it under every DCC policy.
@@ -2338,7 +2804,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 | Flag | Description |
 |------|-------------|
 | `--duration <M>` | Duration in minutes |
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, reads `BACNET_PASSWORD` or else asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 **Aliases:** `dcc` = control
 
@@ -2348,7 +2815,8 @@ deprecated, and a rusty-bacnet server refuses it under every DCC policy.
 
 | Flag | Description |
 |------|-------------|
-| `--password <P>` | Password, 1 to 20 characters; leave the flag out to send none |
+| `--password [<P>]` | Password, 1 to 20 characters; with no value, reads `BACNET_PASSWORD` or else asks for it without echo; leave the flag out to send none |
+| `--password-stdin` | Read the password from the first line of standard input |
 
 ```bash
 # Time synchronization
@@ -2739,7 +3207,8 @@ The JSON from a read is the same on every transport:
 }
 ```
 
-A station is addressed as `mstp:N` (or `mstp:0xNN`). A station behind a
+A station is addressed as `mstp:N` (or `mstp:0xN` and `mstp:0xNN`, one or two
+hex digits). A station behind a
 router is still `DNET:0xMAC`, as on any other transport. `mstp-ports` opens no
 port and needs no `--mstp`. It puts the likely choice first. On Linux it lists
 the stable names under `/dev/serial/by-id/`, then USB adapters (`ttyUSB*`,

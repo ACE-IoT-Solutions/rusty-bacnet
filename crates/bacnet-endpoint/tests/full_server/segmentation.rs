@@ -41,22 +41,43 @@ fn database_of(identity: &DeviceIdentity) -> bacnet_objects::database::ObjectDat
     build_database_with_extra(identity, vec![Box::new(input), Box::new(named)]).unwrap()
 }
 
-/// The node: a session on [`NODE`] with `role` and `identity`, and a full
-/// server any peer may write to when it has a server role, started.
+/// The node: a node on [`NODE`] with `identity` and a full server any peer
+/// may write to, started.
 pub(super) async fn node(
     wire: &Wire,
-    role: SessionRole,
     identity: DeviceIdentity,
-) -> (EndpointSession<TestTransport>, SendLog, TestTransportHandle) {
+) -> (Node<TestTransport>, SendLog, TestTransportHandle) {
     let port = wire.port(NODE);
     let (sent, link) = (port.sent(), port.handle());
-    let mut session = EndpointSession::new(port.build(), role, SessionConfig::default())
-        .unwrap()
-        .with_database(database_of(&identity))
-        .device(identity);
-    if role != SessionRole::ClientOnly {
-        session = session.with_server(BACnetServer::generic_builder());
-    }
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .database(database_of(&identity))
+        .device(identity)
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .unwrap();
+    session.start().await.unwrap();
+    (session, sent, link)
+}
+
+/// A silent client on [`NODE`] that takes [`SMALL`] octets, segments both
+/// ways and waits 2000 ms for a segment, as [`identity`]'s Device would,
+/// started. (Before #2617 PR 5b a client-only session took these from its
+/// identity.)
+pub(super) async fn silent_node(
+    wire: &Wire,
+) -> (Node<TestTransport>, SendLog, TestTransportHandle) {
+    let port = wire.port(NODE);
+    let (sent, link) = (port.sent(), port.handle());
+    let requests =
+        bacnet_endpoint::RequestSettings::new().with_segment_timeout(Duration::from_millis(2_000));
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .silent_client()
+        .max_apdu_length(SMALL)
+        .requests(requests)
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     (session, sent, link)
 }
@@ -117,7 +138,7 @@ fn many_reads() -> Vec<ReadAccessSpecification> {
 /// APDU and segmentation.
 async fn learn(asker: &BACnetClient<TestTransport>, instance: u32) {
     asker.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the I-Am", async || {
+    wait_until_for(WAIT, "the I-Am", async || {
         asker
             .discovered_devices()
             .await
@@ -166,13 +187,13 @@ async fn both_roles_receive_and_send_segments_at_once() {
         identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
     )
     .await;
-    let mut other = reader(&wire, OTHER).await;
+    let other = reader(&wire, OTHER).await;
     // The identity's default: segmented both ways.
     let node_identity = DeviceIdentity::new(NODE_DEVICE, 42)
         .unwrap()
         .with_max_apdu(SMALL)
         .unwrap();
-    let (mut session, node_sent, _link) = node(&wire, SessionRole::Both, node_identity).await;
+    let (mut session, node_sent, _link) = node(&wire, node_identity).await;
     let client = session.client().unwrap();
     let (peer_mac, node_mac, other_mac) = (Wire::mac(PEER), Wire::mac(NODE), Wire::mac(OTHER));
 
@@ -247,13 +268,9 @@ async fn both_roles_send_and_receive_segmented_requests_at_once() {
         identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
     )
     .await;
-    let mut other = reader(&wire, OTHER).await;
-    let (mut session, node_sent, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let other = reader(&wire, OTHER).await;
+    let (mut session, node_sent, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let client = session.client().unwrap();
     // Each asker learns the other side's APDU from its I-Am, so it segments.
     learn(&client, PEER_DEVICE).await;
@@ -286,11 +303,12 @@ async fn both_roles_send_and_receive_segmented_requests_at_once() {
     peer.stop().await.unwrap();
 }
 
-/// A client-only session's client and a server-only session's server each
-/// segment both ways on their own.
+/// A silent client's client, and the server of a node whose client asks
+/// nothing, each segment both ways on their own. (Before #2617 PR 5b these
+/// were a client-only session and a server-only one.)
 #[tokio::test(start_paused = true)]
 async fn one_role_sessions_segment_both_ways() {
-    // A client-only node reads from a device.
+    // A silent client reads from a device.
     let wire = Wire::new();
     let mut peer = device(
         &wire,
@@ -298,12 +316,7 @@ async fn one_role_sessions_segment_both_ways() {
         identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
     )
     .await;
-    let (mut session, _sent, _link) = node(
-        &wire,
-        SessionRole::ClientOnly,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, _sent, _link) = silent_node(&wire).await;
     let client = session.client().unwrap();
     learn(&client, PEER_DEVICE).await;
     let peer_mac = Wire::mac(PEER);
@@ -317,15 +330,11 @@ async fn one_role_sessions_segment_both_ways() {
     session.stop().await.unwrap();
     peer.stop().await.unwrap();
 
-    // A reader reads from a server-only node.
+    // A reader reads from a node whose client asks nothing.
     let wire = Wire::new();
-    let mut other = reader(&wire, OTHER).await;
-    let (mut session, _sent, _link) = node(
-        &wire,
-        SessionRole::ServerOnly,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let other = reader(&wire, OTHER).await;
+    let (mut session, _sent, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     learn(&other, NODE_DEVICE).await;
     let node_mac = Wire::mac(NODE);
     let name = other
@@ -387,9 +396,8 @@ async fn the_device_states_what_the_session_does() {
             identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
         )
         .await;
-        let mut other = reader(&wire, OTHER).await;
-        let (mut session, node_sent, _link) =
-            node(&wire, SessionRole::Both, identity(NODE_DEVICE, mode)).await;
+        let other = reader(&wire, OTHER).await;
+        let (mut session, node_sent, _link) = node(&wire, identity(NODE_DEVICE, mode)).await;
         let client = session.client().unwrap();
         let (peer_mac, node_mac) = (Wire::mac(PEER), Wire::mac(NODE));
 
@@ -507,20 +515,16 @@ async fn the_device_states_what_the_session_does() {
 #[tokio::test(start_paused = true)]
 async fn a_conservative_peer_gets_answers_within_its_limits() {
     let wire = Wire::new();
-    let mut careful = reader_with(&wire, OTHER, |builder| {
+    let careful = reader_with(&wire, OTHER, |builder| {
         builder.max_segments(Some(4)).proposed_window_size(1)
     })
     .await;
-    let mut stingy = reader_with(&wire, OTHER + 1, |builder| {
+    let stingy = reader_with(&wire, OTHER + 1, |builder| {
         builder.max_segments(Some(2)).proposed_window_size(1)
     })
     .await;
-    let (mut session, node_sent, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, node_sent, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let node_mac = Wire::mac(NODE);
 
     let name = careful

@@ -3,6 +3,8 @@ use super::dispatch_turn::{Turn, TurnOrder};
 use super::seat::{Inbound, Own};
 use super::*;
 use bacnet_network::layer::ReceivedNetworkControl;
+use futures_util::FutureExt;
+use futures_util::future::{Map, Shared};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc::error::TryRecvError;
@@ -26,19 +28,7 @@ impl ClientConfig {
                 .with_value(u64::from(self.segmentation.to_raw())),
             ));
         }
-        if self.apdu_segment_timeout_ms == Some(0) {
-            return Err(Error::invalid_config(
-                "invalid apdu-segment-timeout 0 ms; expected a positive value, or none for the \
-                 APDU timeout",
-            ));
-        }
-        pacing::validate_interval_ms(self.min_request_interval_ms)
-    }
-
-    /// The segment timeout in milliseconds: the configured one, or the APDU
-    /// timeout.
-    pub(super) fn segment_timeout_ms(&self) -> u64 {
-        self.apdu_segment_timeout_ms.unwrap_or(self.apdu_timeout_ms)
+        self.requests.validate()
     }
 
     /// Whether this client receives segments: SEGMENTED_BOTH (0) or
@@ -79,27 +69,76 @@ impl ClientConfig {
     }
 }
 
-impl<T: TransportPort> BACnetClient<T> {
-    fn abort_owned_tasks(&self) {
-        for task in [
-            &self.dispatch_task,
-            &self.network_number_task,
-            &self.device_purge_task,
+/// A task the client owns: how to abort it, and its join, which any number
+/// of stops can wait on at once through a shared reference (#2637). Nothing
+/// is taken out of it, so a stop that is cancelled leaves the join for the
+/// next, and a stop beside another waits for the same end. A clone is the
+/// same task: the reassembly task's slot hands each stop one.
+#[derive(Clone)]
+pub(super) struct OwnedTask {
+    pub(super) abort: tokio::task::AbortHandle,
+    joined: Shared<Map<JoinHandle<()>, Ended>>,
+}
+
+/// What a join's result is reduced to: the task ended, however it ended.
+type Ended = fn(Result<(), tokio::task::JoinError>);
+
+impl OwnedTask {
+    pub(super) fn new(task: JoinHandle<()>) -> Self {
+        let ended: Ended = |_| ();
+        Self {
+            abort: task.abort_handle(),
+            joined: task.map(ended).shared(),
+        }
+    }
+
+    /// Wait until the task has ended and its future has gone.
+    pub(super) async fn joined(&self) {
+        self.joined.clone().await;
+    }
+}
+
+/// The tasks a client owns (see [`OwnedTask`]).
+pub(super) struct OwnedTasks {
+    pub(super) dispatch: OwnedTask,
+    /// The local Number work, on a link that takes the Number controls.
+    pub(super) number: Option<OwnedTask>,
+    /// Purges devices not heard from; see [`spawn_device_purge`].
+    pub(super) purge: OwnedTask,
+}
+
+impl OwnedTasks {
+    fn each(&self) -> impl Iterator<Item = &OwnedTask> {
+        [
+            Some(&self.dispatch),
+            self.number.as_ref(),
+            Some(&self.purge),
         ]
         .into_iter()
         .flatten()
-        {
-            task.abort();
+    }
+
+    fn abort(&self) {
+        for task in self.each() {
+            task.abort.abort();
         }
     }
 }
 
-async fn join_owned_task(slot: &mut Option<JoinHandle<()>>) {
-    // A canceled stop retains the join and its network Arc until it completes.
-    if let Some(task) = slot.as_mut() {
-        let _ = task.await;
+impl<T: TransportPort> BACnetClient<T> {
+    fn abort_owned_tasks(&self) {
+        if let Some(tasks) = &self.tasks {
+            tasks.abort();
+        }
     }
-    *slot = None;
+
+    /// The tasks this client owns, for tests to watch.
+    #[cfg(test)]
+    pub(super) fn owned_tasks(&self) -> &OwnedTasks {
+        self.tasks
+            .as_deref()
+            .expect("a started client owns its tasks")
+    }
 }
 
 /// The dispatch loop's network controls, read without waiting: see the
@@ -160,7 +199,7 @@ struct DispatchTask<S> {
     /// The routing-table queries waiting for their answers.
     routing_query: Arc<routing_table::RoutingQueries>,
     /// The Number owner's queue, on a link that takes the Number controls.
-    number_tx: Option<mpsc::Sender<bacnet_network::network_number::NumberControl>>,
+    number_tx: Option<mpsc::Sender<network_number::Received>>,
     /// The routed paths' limits, which network rejects teach.
     routed_path_limits: Arc<RoutedPathLimits>,
     /// Transaction state machine.
@@ -179,7 +218,7 @@ struct DispatchTask<S> {
     /// Discovered-device table.
     device_table: Arc<network_number::Discovery>,
     /// COV notifications' subscribers.
-    cov_tx: broadcast::Sender<COVEvent>,
+    cov_tx: broadcast::Sender<CovEvent>,
     cov_registry: Option<Arc<cov_registry::Registry>>,
     reassembly_hold: Option<bacnet_endpoint_core::seat::SeatHold>,
     /// When to acknowledge a confirmed COV notification.
@@ -319,12 +358,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
         let tsm = Arc::new(SyncMutex::new(new_coordinated_tsm(&config, coordinator)));
         let tsm_dispatch = Arc::clone(&tsm);
-        let device_table = Arc::new(network_number::Discovery::new(numbers, S::SEATED));
+        let device_table = Arc::new(network_number::Discovery::new(
+            numbers,
+            S::SEATED,
+            network.local_network_number().clone(),
+        ));
         let device_table_dispatch = Arc::clone(&device_table);
         inbound.bind(&tsm, &device_table);
         let seat = inbound.seat();
         let reassembly_hold = seat.as_ref().and_then(|seat| seat.hold());
-        let (cov_tx, _) = broadcast::channel::<COVEvent>(options.cov_channel_capacity);
+        let (cov_tx, _) = broadcast::channel::<CovEvent>(options.cov_channel_capacity);
         let cov_tx_dispatch = cov_tx.clone();
         let cov_registry = options
             .confirmed_cov_subscription_limit
@@ -339,12 +382,24 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let (device_collision_tx, _) =
             broadcast::channel::<DeviceCollisionEvent>(DEVICE_EVENT_CHANNEL_CAPACITY);
         let device_collision_tx_dispatch = device_collision_tx.clone();
+        // Made ahead of the Number owner, whose router check listens to the
+        // reports (#2826).
+        let (network_report_tx, _) = broadcast::channel(NETWORK_REPORT_CHANNEL_CAPACITY);
+        let network_report_tx_dispatch = network_report_tx.clone();
+        let routed_path_limits = Arc::new(RoutedPathLimits::new(routed_path_quarantine_horizon(
+            &config,
+        )));
         let (number_tx, network_number_task) = if numbers {
             let owner = network_number::Owner {
                 discovery: Arc::clone(&device_table),
                 device_tx: device_tx.clone(),
                 collision_tx: device_collision_tx.clone(),
                 link_returns,
+                waits: bacnet_network::network_number::NumberWaits::for_node(
+                    config.requests.apdu_timeout(),
+                ),
+                reports: network_report_tx.clone(),
+                control_drops: control_drops.clone(),
             };
             let (tx, task) = inbound.spawn_number_owner(owner);
             (Some(tx), Some(task))
@@ -353,8 +408,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
         let (i_have_tx, _) = broadcast::channel::<ReceivedIHave>(I_HAVE_CHANNEL_CAPACITY);
         let i_have_tx_dispatch = i_have_tx.clone();
-        let (network_report_tx, _) = broadcast::channel(NETWORK_REPORT_CHANNEL_CAPACITY);
-        let network_report_tx_dispatch = network_report_tx.clone();
         let (routing_end, routing_ended) = tokio::sync::watch::channel(());
         let routing_query = Arc::new(routing_table::RoutingQueries::new(routing_ended));
         let routing_query_dispatch = Arc::clone(&routing_query);
@@ -367,9 +420,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         #[cfg(test)]
         let segmented_cleanup_dispatch = Arc::clone(&segmented_cleanup);
         let response_limits = ResponseLimits::from_config(&config);
-        let routed_path_limits = Arc::new(RoutedPathLimits::new(routed_path_quarantine_horizon(
-            &config,
-        )));
         let routed_path_limits_dispatch = Arc::clone(&routed_path_limits);
         let group_source_request_drops = Arc::new(AtomicU64::new(0));
         let group_source_drops_dispatch = Arc::clone(&group_source_request_drops);
@@ -387,7 +437,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             Arc::clone(&network),
             network_report_tx.clone(),
             control_drops,
-            Duration::from_millis(config.apdu_timeout_ms),
+            config.requests.apdu_timeout(),
         );
         let device_purge_task = spawn_device_purge(
             Arc::clone(&device_table),
@@ -425,9 +475,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }));
 
         // Shared: each paced request's guard keeps the pacer it reports to.
-        let pacer = Arc::new(pacing::RequestPacer::new(Duration::from_millis(
-            config.min_request_interval_ms,
-        )));
+        let pacer = Arc::new(pacing::RequestPacer::new(
+            config.requests.min_request_interval(),
+        ));
         // On a seat, the node aborts these tasks when it stops, and takes
         // another client as soon as this one, which alone keeps the pacer,
         // is dropped (#2617).
@@ -453,9 +503,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx,
             network_report_tx,
             routing_query,
-            dispatch_task: Some(dispatch_task),
-            network_number_task,
-            device_purge_task: Some(device_purge_task),
+            tasks: Some(Box::new(OwnedTasks {
+                dispatch: OwnedTask::new(dispatch_task),
+                number: network_number_task.map(OwnedTask::new),
+                purge: OwnedTask::new(device_purge_task),
+            })),
             seg_ack_senders,
             cleanup_tx,
             #[cfg(test)]
@@ -512,7 +564,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                             &task.routing_query.outstanding,
                         );
                         if let Some((tx, parsed)) = task.number_tx.as_ref().zip(number) {
-                            if tx.try_send(parsed).is_err() {
+                            if tx.try_send(network_number::Received::now(parsed)).is_err() {
+                                // A window open now may have lost an answer
+                                // (#2826).
+                                task.device_table.asking.turned_away();
                                 debug!(
                                     "client Number control queue full or closed; dropping control"
                                 );
@@ -531,8 +586,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         let Some(cleanup) = cleanup else {
                             break;
                         };
+                        // The request's caller dropped it: its transaction
+                        // ends, and its invoke ID stays leased while a
+                        // frame of it may still go out (#3037).
                         if cleanup.cancel_tsm {
-                            task.tsm.lock().cancel_transaction_for_owner(
+                            task.tsm.lock().end_dropped_transaction(
                                 &cleanup.mac,
                                 cleanup.invoke_id,
                                 &cleanup.owner,
@@ -729,13 +787,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// How long a confirmed request waits for its answer before it is sent
     /// again or fails, as the builder set it.
     pub fn apdu_timeout(&self) -> Duration {
-        Duration::from_millis(self.config.apdu_timeout_ms)
+        self.config.requests.apdu_timeout()
     }
 
     /// How many times a confirmed request is sent again before it fails, as
     /// the builder set it.
     pub fn apdu_retries(&self) -> u8 {
-        self.config.apdu_retries
+        self.config.requests.apdu_retries()
     }
 
     /// Current BACnet max-APDU bucket advertised by this client.
@@ -767,20 +825,65 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// (#2617). A client on a seat ([`Self::start_on_seat`]) stops only
     /// itself: the node that owns the link stops the transport, and this
     /// client's calls fail once it has.
-    /// Canceling this waiter retains task joins for a subsequent stop.
-    pub async fn stop(&mut self) -> Result<(), Error> {
-        self.abort_owned_tasks();
-        join_owned_task(&mut self.network_number_task).await;
-        join_owned_task(&mut self.dispatch_task).await;
-        join_owned_task(&mut self.device_purge_task).await;
-        self.tsm.lock().cancel_all_transactions();
-        // The segmented requests the client was reassembling end with it.
-        let reassembly = self.tsm.lock().request_reassembly.take();
-        if let Some(reassembly) = reassembly {
-            reassembly.end().await;
+    ///
+    /// Through a shared reference (#2637), so a client shared behind an
+    /// `Arc` stops while other holders still have it. A confirmed request
+    /// that reaches registration after the stop starts is refused before
+    /// anything is sent ([`Error::State`] with [`Lifecycle::Closed`]); one
+    /// still waiting for its pacing turn is cut off unsent
+    /// ([`Error::RequestCutOff`], `sent: false`). One already registered
+    /// loses its transaction at once, as nothing would answer it once
+    /// dispatch has gone: it ends cut off (`sent: true`), or with the error
+    /// its send returned (the link's stopped error on a standalone client),
+    /// and its frame may still go out. Stopping again, or beside
+    /// another stop, is safe: each waits for the same tasks to end, the
+    /// reassembly task's included. A stop that is cancelled leaves the task
+    /// joins it had not finished to the next.
+    ///
+    /// The invoke IDs of the requests the stop ended are not free at once
+    /// (#3024), since a frame may still go out with one. On a seat, where
+    /// the node's other roles and its next client lease from the same 256,
+    /// each stays taken for one APDU timeout ([`Self::apdu_timeout`]) from
+    /// the end of its request, whether or not the stop is awaited to its
+    /// end, or until the node's link has stopped if that comes first; a
+    /// role that finds none free meanwhile is refused as it is whenever
+    /// the pool is used up. The stop ends a request's wait at once, so
+    /// its call returns then and that timeout runs from the stop, but for
+    /// a request still inside a send, which keeps its ID until the send
+    /// has returned and for the timeout after: a request future that is
+    /// neither polled nor dropped keeps it until the node stops. A client
+    /// with its own link keeps them until that link has stopped.
+    pub async fn stop(&self) -> Result<(), Error> {
+        let held = self.tsm.lock().stop_client();
+        let seated = self.device_table.asking.seated;
+        // On a seat the hold is timed, and is arranged here, before this
+        // future first waits: a stop dropped part-way has already left
+        // each lease with its request, whose end starts the timer
+        // (`tsm::held`). With a link of its own the client keeps
+        // them until that link has stopped, or failed to, or until this
+        // future is dropped; nobody else leases from its coordinator.
+        let _until_the_link_stops = if seated {
+            held.release_after(self.config.requests.apdu_timeout());
+            None
+        } else {
+            Some(held)
+        };
+        if let Some(tasks) = &self.tasks {
+            tasks.abort();
+            for task in tasks.each() {
+                task.joined().await;
+            }
         }
+        // The segmented requests the client was reassembling end with it.
+        // With dispatch gone no new reassembly starts, and every stop waits
+        // on the same join; the slot is let go of once the task has ended.
+        let reassembly = (self.tsm.lock().request_reassembly.as_ref()).and_then(|r| r.ending());
+        if let Some(task) = reassembly {
+            task.joined().await;
+        }
+        self.tsm.lock().request_reassembly = None;
         // On a seat the node owns the network layer and stops it (#2617).
-        if self.device_table.asking.seated {
+        if seated {
             return Ok(());
         }
         self.network.stop().await
@@ -800,9 +903,26 @@ impl<T: TransportPort> Drop for BACnetClient<T> {
             return;
         }
         self.abort_owned_tasks();
-        if let Some(mut tsm) = self.tsm.try_lock() {
-            tsm.cancel_all_transactions();
+        let held = self.tsm.try_lock().map(|mut tsm| {
+            let held = tsm.cancel_all_transactions();
             tsm.request_reassembly = None;
+            held
+        });
+        // On a seat a frame of a transaction ended here may still be on
+        // its way out through the node's link: one the link has queued, or
+        // one a request the node runs for this client is sending. The
+        // node's other roles lease from the same pool, so the invoke IDs
+        // are held as a stop holds them (#3024). A client with its own link
+        // shares its pool with nobody: there they go back at once. The
+        // TSM's lock is let go of before either.
+        if let Some(held) = held
+            && self.device_table.asking.seated
+        {
+            held.release_after(self.config.requests.apdu_timeout());
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shared_stop_tests.rs"]
+mod shared_stop_tests;

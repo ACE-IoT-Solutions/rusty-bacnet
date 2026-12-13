@@ -22,13 +22,16 @@ Foundations
   bacnet-mstp-core      MS/TP master state machine (no_std; by default no allocator)
   bacnet-bip-codec      B/IP and B/IPv6 BVLL codec (no_std; by default no allocator, no deps)
   bacnet-bip-core       B/IP behaviour: a sans-IO node engine, BBMD tables and forwarding
-                        (no_std; no allocator)
+                        (no_std; no allocator); `alloc` adds a B/IPv6 node's neighbour state
   bacnet-router-core    Router behaviour (Clause 6): a sans-IO routing engine over
                         bacnet-npdu's view, network-layer messages, the routing table and route
                         discovery; B/IP and MS/TP port glue behind features (no_std; no
                         allocator)
+  bacnet-sc-codec       BACnet/SC BVLC message codec
+                        (no_std + alloc; on bacnet-types and bytes)
   bacnet-transport      Data-link transports and framing (B/IP, B/IPv6 BVLL via bacnet-bip-codec;
-                        the B/IP node and BBMD via bacnet-bip-core)
+                        the B/IP node and BBMD via bacnet-bip-core; BACnet/SC messages via
+                        bacnet-sc-codec)
   bacnet-network        Network layer, BACnetRouter, RouterTable
   bacnet-objects        BACnetObject, ObjectDatabase, object implementations
                         (no_std + alloc where atomics allow, #1615)
@@ -51,11 +54,16 @@ Runtime and application roles
   bacnet-endpoint       Public shared owner composing bounded sibling roles
 
 Operations core (UI-free, for the front ends)
-  bacnet-ops            Target and value grammar, value formatting, request
-                        limits, high-level client over bacnet-client, watch hub
+  bacnet-ops-core       Frame decode, value formatting, the object, property
+                        and value grammar, labels: no I/O, no Tokio; builds
+                        for wasm32 (on the codec crates, bacnet-encoding and
+                        bacnet-services)
+  bacnet-ops            Target grammar, request limits, high-level client over
+                        bacnet-client, watch hub; re-exports bacnet-ops-core
+                        at its own paths
   bacnet-tool           The tool's own layer over bacnet-ops: write-safety core
-                        (plan, ledger, audit), command classes, frame decoder,
-                        BBMD survey (#2560)
+                        (plan, ledger, audit), command classes, BBMD survey
+                        (#2560)
   bacnet-mcp            MCP server over the bacnet-ops client; read-only unless
                         a profile offers writes (rmcp SDK; the CLI's `mcp` feature)
 
@@ -63,7 +71,7 @@ Selected direct dependencies
   bacnet-server   -> bacnet-device-core, bacnet-objects, bacnet-network
   bacnet-endpoint -> bacnet-client, bacnet-server, bacnet-endpoint-core,
                      bacnet-network, bacnet-objects
-  bacnet-ops     -> bacnet-client, bacnet-transport
+  bacnet-ops     -> bacnet-ops-core, bacnet-client, bacnet-transport
   bacnet-tool    -> bacnet-ops, bacnet-client, bacnet-npdu
   bacnet-mcp     -> bacnet-ops, bacnet-tool, bacnet-client, rmcp
   bacnet-cli     -> bacnet-ops, bacnet-tool, bacnet-client, bacnet-mcp (with `mcp`)  (CLI application)
@@ -72,11 +80,12 @@ Selected direct dependencies
 ```
 
 `bacnet-client`, `bacnet-server` and `bacnet-endpoint` are all workspace
-`default-members`, along with the foundational crates, endpoint-core, `bacnet-ops`, `bacnet-tool`,
-integration tests, the MS/TP bus simulator and benchmarks. The CLI
-(`bacnet-cli`), the MCP server (`bacnet-mcp`) and PyO3 binding (`rusty-bacnet`)
-are excluded from default builds: the CLI and the MCP server pull in heavier
-application dependencies, and the Python
+`default-members`, along with the foundational crates, endpoint-core, `bacnet-ops-core`, `bacnet-ops`, `bacnet-tool`,
+integration tests and the MS/TP bus simulator. The CLI
+(`bacnet-cli`), the MCP server (`bacnet-mcp`), PyO3 binding (`rusty-bacnet`)
+and benchmarks (`bacnet-benchmarks`) are excluded from default builds: the
+CLI, the MCP server and the benchmarks pull in heavier application
+dependencies, and the Python
 extension needs its native Python build context. They remain workspace
 members and can be selected explicitly. So does the unpublished firmware link
 test, `firmware/link`, which links the MS/TP stack (`bacnet-mstp-codec`,
@@ -180,7 +189,7 @@ pub trait TransportPort: Send + Sync {
 }
 ```
 
-`TransportPort` owns data-link framing and link-specific controls. `NetworkLayer` owns NPDU addressing and APDU delivery forms. The private `bacnet-endpoint-core` runtime can own one network lifecycle and expose bounded ingress and network-service egress to application-role adapters; those role handles cannot start or stop the network or transport. The public `bacnet-endpoint` crate composes sibling client and server roles on that private foundation: a session with a server role runs a full `bacnet-server` server on its seat, read-only unless given a builder (#2617). One `EndpointSession` owns one B/IP, SC or MS/TP transport; this is not a multi-link router. See [endpoint scope](rust-api.md#bacnet-endpoint).
+`TransportPort` owns data-link framing and link-specific controls. `NetworkLayer` owns NPDU addressing and APDU delivery forms. The private `bacnet-endpoint-core` runtime can own one network lifecycle and expose bounded ingress and network-service egress to application-role adapters; those role handles cannot start or stop the network or transport. The public `bacnet-endpoint` crate composes sibling client and server roles on that private foundation: a node with a Device runs a full `bacnet-server` server on its seat, with the policies of the builder it is given (#2617). One `Node` owns one B/IP, B/IPv6, SC or MS/TP transport; this is not a multi-link router. See [endpoint scope](rust-api.md#bacnet-endpoint).
 
 Local nonrouter Number controls take a separate bounded path: one serial state owner per standalone client, full server or shared endpoint consumes eligible parsed controls without blocking independent APDU dispatch. Raw network controls remain available for other consumers, including routed Reject correlation. A client or unregistered owner starts UNKNOWN on an opted-in transport; the standalone client asks once, on first need (before its first Who-Is, or when it first stores a routed row), and again when the link reports coming back while the number is still unknown (#2572). Only an explicitly registered B/IP receiving-port object, in any B/IP mode, supplies configured number authority; an unrelated database declaration cannot supply it. The capability is separate from registration metadata and from multiport/router behavior. See [Number controls and lifecycle](rust-api.md#local-network-number-controls).
 
@@ -216,7 +225,7 @@ UART + GPIO → DE/RE ─────────>│  GpioDirectionPort<S>    �
                               └──────────────────────────┘
 ```
 
-`GpioDirectionPort` wraps a `SerialPort` with transmit-complete `drain()` support and controls a GPIO pin through the Linux character device API (`/dev/gpiochipN`). It asserts DE before writing, waits for drain, then applies any configured transceiver guard interval before returning to RX. Unix `TokioSerialPort` drains through the native serial backend on a blocking worker while retaining exclusive ownership of the stream. Hardware auto-direction and kernel RS-485 add no userspace direction changes; the transport still drains every frame, to learn when it ended.
+`GpioDirectionPort` wraps a `SerialPort` with transmit-complete `drain()` support and controls a GPIO pin through the Linux character device API (`/dev/gpiochipN`). It asserts DE before writing, waits for drain, then applies any configured transceiver guard interval before returning to RX. Where the drain fails, the inner port has none, or a write or drain hangs past its time limit (the frame's wire time plus 104 ms), DE goes off by the frame's wire time or at the limit instead, and a port dropped with a frame pending (a stop, an abort, a panic) turns DE off in its `Drop`, so no exit leaves the driver on. Unix `TokioSerialPort` drains through the native serial backend on a blocking worker while retaining exclusive ownership of the stream. Hardware auto-direction and kernel RS-485 add no userspace direction changes; the transport still drains every frame, to learn when it ended.
 
 ### The MS/TP transport and the portable core
 
@@ -225,7 +234,7 @@ UART + GPIO → DE/RE ─────────>│  GpioDirectionPort<S>    �
 - **Input.** Every octet a serial read returns goes to `on_octet`, stamped with the time of that read, so the core's own stream decoder (the one the simulator and fuzzers exercise) assembles every frame. A host stamp can only be late, which can only defer this station's sends. T_frame_abort is 100 ms, the most Clause 9.5.3 allows, so a frame whose tail a USB adapter holds back still completes. A read that returns no octets is the port's end of file (`SerialPort::read`): three in a row end the task as a read error does, counted in `serial_read_errors`.
 - **Deadlines.** Tokio time is mapped exactly onto the core's nanosecond timeline (`bacnet-time`'s `Instant`) from the moment the transport started. The task sleeps until the earliest of `next_deadline`, the echo hunt's timer and the first expiry in the deferred reply set, and stamps `on_deadline` with the time it woke, so late service shows in the core's lateness histogram (`deadline_lateness`) and, from 5 ms (`HOST_LATE_DEADLINE`: Tokio's timer alone wakes up to 2 ms late), in `late_deadlines`.
 - **Sending.** Octets already waiting are fed to the core right before `on_transmit_started`, which hands over the frame's octets only when it confirms the start; the task writes them straight from the core's frame buffer. It is complete when the port's `drain` returns, and never before its time on the wire at the baud rate (a port without a drain is timed by that alone). Each frame, including this station's own consecutive frames, waits T_turnaround after the last activity.
-- **Echo.** `SerialPort::echo` says whether the port hears its own frames. With `Echo::Full { grace }` (`Echo::full()` gives 40 ms, room for USB receive latency; zero is refused at start) the transport hunts for the frame it sent in what it reads. Octets that could begin the echo are held back and dropped once the whole frame has matched; an octet that does not fit passes on to the core with as few of the held octets as it takes, so a stray octet before the echo (a peer's pad octet) passes on and the echo behind it is still dropped, and a peer's frame that only starts like the echo passes on whole. The frame is reported complete at the first octet that passes on, when the echo has matched, or at the end of the grace, always before the core is fed anything read after it. The hunt then goes on: an echo under way is still matched as it continues, one not begun is looked for during one more grace (ended by a timer), and the hunt stops at the next confirmed start (octets held in the probe pass on before the station tries to start) or, while an echo under way is still being matched, after T_frame_abort of silence. Held octets that waited longer than T_frame_abort are dropped as a stale fragment. Mismatches, missing echoes and dropped fragments are counted.
+- **Echo.** `SerialPort::echo` says whether the port hears its own frames. With `Echo::Full { grace }` (`Echo::full()` gives 40 ms, room for USB receive latency; zero is refused at start) the transport hunts for the frame it sent in what it reads. Octets that could begin the echo are held back and dropped once the whole frame has matched; an octet that does not fit passes on to the core with as few of the held octets as it takes, so a stray octet before the echo (a peer's pad octet) passes on and the echo behind it is still dropped, and a peer's frame that only starts like the echo passes on whole. The frame is reported complete at the first octet that passes on, when the echo has matched, or at the end of the grace, always before the core is fed anything read after it. The hunt then goes on: an echo under way is still matched as it continues, one not begun is looked for during one more grace (ended by a timer), and the hunt stops at the next confirmed start (octets held in the probe pass on before the station tries to start) or, while an echo under way is still being matched, after T_frame_abort of silence. Held octets that waited longer than T_frame_abort are dropped as a stale fragment. Mismatches, missing echoes and dropped fragments are counted. The filter is `bacnet-mstp-core`'s `EchoFilter`, on the task's clock, and the simulator runs the same one (#2933).
 - **Queues.** The core's unicast and broadcast queues (256 NPDUs each) are shared with the send calls behind a short-held mutex, so a full queue or an oversized NPDU is refused at once. NPDUs go out by network priority.
 - **Replies.** A Data Expecting Reply for this station goes up with a one-use reply channel; an answer through it goes to `complete_request`. When the core stops waiting it sends Reply Postponed, and the channel is kept in a deferred set: an answer that comes later is queued as an ordinary NPDU to the requester and goes out with the next token (Clause 9.5.6.9). The set holds eight channels, dropping the oldest past that. Each expires at its request's arrival plus the queue's maximum age, when the task wakes to drop it, and an answer queued before then keeps that expiry in the queue; drops and expiries are counted.
 - **Counters.** The core keeps no totals: after each event the task takes its counters (`take_counters`), the queues' with them, and adds them to `MstpDiagnostics`' `u64` totals, and a send call takes its queue's. Both take while the totals are locked, so the queue depth shown is the newest.
@@ -426,6 +435,7 @@ The stack runs on a Tokio multi-threaded runtime.
 - Objects per database: 10,000
 - Router table entries: 256
 - Segment receivers: 128 (prevents DoS from abandoned segmented transfers)
+- Segmented response senders: 128, at most 8 of them for one peer by default (`max_segmented_responses_per_peer`)
 - COV in-flight: 255 (matches u8 invoke ID range)
 - MS/TP frame buffer: 511 bytes (one standard frame), or 1,516 with extended frames on
 - MS/TP queues: 256 pending unicast and 256 pending broadcast NPDUs
@@ -455,8 +465,8 @@ requested state, the requester's source and provenance, the invoke ID) to the
 handler set with `on_reinitialize`, which carries it out with the object
 database write-locked; an error the handler returns is sent in place of the
 SimpleACK. Without a handler, or for a state Clause 16.4 does not define, the
-request is refused with `SERVICES / SERVICE_REQUEST_DENIED`. Password failures
-and malformed-request errors keep their precedence. Once the handler accepts
+request is refused with `SERVICES / SERVICE_REQUEST_DENIED` before its password
+is compared (#2938). Malformed-request errors keep their precedence. Once the handler accepts
 ACTIVATE_CHANGES or WARMSTART, the server activates the values written to
 Network Port objects under the same lock (a BBMD's BDT and registration
 setting, #1578); a refusal from the transport becomes the reply. The SimpleACK leaves only

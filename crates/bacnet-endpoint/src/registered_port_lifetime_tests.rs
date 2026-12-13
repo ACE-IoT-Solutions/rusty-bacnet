@@ -1,16 +1,19 @@
 //! Controlled real B/IP cleanup proves leases outlive cancelled caller waiters.
 use super::*;
+use crate::{Node, read_only_server};
+use bacnet_test_support::{bounded, spin_until};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     bip::BipTransport,
     test_transport::{SendMode, TestTransport, TestTransportBuilder},
 };
+use std::future::Future;
 use std::{
     net::Ipv4Addr,
     sync::{
         Mutex as SyncMutex, Weak,
         atomic::{AtomicBool, AtomicU8},
     },
-    time::Duration,
 };
 use tokio::sync::{Notify, Semaphore};
 
@@ -123,11 +126,6 @@ fn identity() -> crate::DeviceIdentity {
         .with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)
         .unwrap()
 }
-async fn wait(notify: &Notify) {
-    tokio::time::timeout(Duration::from_secs(3), notify.notified())
-        .await
-        .unwrap();
-}
 async fn assert_protected(db: &Arc<RwLock<ObjectDatabase>>) {
     let mut db = db.write().await;
     assert!(db.remove(&port()).is_err());
@@ -175,14 +173,14 @@ async fn registered_port_server_cancelled_stop_then_drop_retains_cleanup_lease()
     {
         let stop = server.stop();
         tokio::pin!(stop);
-        tokio::select! { result = &mut stop => panic!("cleanup unexpectedly ended: {result:?}"), _ = wait(&control.stop_entered) => {} }
+        tokio::select! { result = &mut stop => panic!("cleanup unexpectedly ended: {result:?}"), _ = bounded(control.stop_entered.notified()) => {} }
     }
     assert_protected(&db).await;
     drop(server);
     assert_protected(&db).await;
     assert!(control.alive());
     control.release.add_permits(1);
-    wait(&control.stop_finished).await;
+    bounded(control.stop_finished.notified()).await;
     assert!(!control.alive());
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
@@ -216,13 +214,13 @@ async fn registered_port_failed_postbind_start_cleanup_survives_caller_cancel() 
         id.build_database().unwrap(),
         controlled(control.clone()),
     ));
-    wait(&control.stop_entered).await;
+    bounded(control.stop_entered.notified()).await;
     assert!(control.alive());
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
     assert!(control.alive());
     control.release.add_permits(1);
-    wait(&control.stop_finished).await;
+    bounded(control.stop_finished.notified()).await;
     assert!(!control.alive());
 }
 
@@ -231,27 +229,26 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
     let control = Control::new();
     control.hold_start.store(true, Ordering::SeqCst);
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     let db = session.database.as_ref().unwrap().clone();
     {
         let start = session.start();
         tokio::pin!(start);
-        tokio::select! { result = &mut start => panic!("held start returned: {result:?}"), _ = wait(&control.started) => {} }
+        tokio::select! { result = &mut start => panic!("held start returned: {result:?}"), _ = bounded(control.started.notified()) => {} }
     }
     assert!(session.bip_local_address().is_none());
     assert_protected(&db).await;
     {
         let stop = session.stop();
         tokio::pin!(stop);
-        tokio::select! { result = &mut stop => panic!("held stop returned: {result:?}"), _ = wait(&control.stop_entered) => {} }
+        tokio::select! { result = &mut stop => panic!("held stop returned: {result:?}"), _ = bounded(control.stop_entered.notified()) => {} }
     }
     assert_protected(&db).await;
     control.release.add_permits(1);
@@ -264,27 +261,20 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
 async fn registered_port_endpoint_cleanup_error_is_reported() {
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     control.stop_outcome.store(1, Ordering::SeqCst);
     control.release.add_permits(1);
     assert!(session.stop().await.is_err());
     assert!(session.bip_local_address().is_none());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while control.alive() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    spin_until("the link's cleanup to end", async || !control.alive()).await;
     assert!(
         session
             .database
@@ -307,18 +297,15 @@ async fn registered_port_server_cleanup_panic_releases_only_with_final_abort() {
     control.release.add_permits(1);
     assert!(server.stop().await.is_err());
     assert!(server.stop().await.is_err());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let Some(hold) = control.lease.lock().unwrap().upgrade() else {
-                break;
-            };
-            assert_protected(&db).await;
-            drop(hold);
-            tokio::task::yield_now().await;
-        }
+    spin_until("the final abort to release the lease", async || {
+        let Some(hold) = control.lease.lock().unwrap().upgrade() else {
+            return true;
+        };
+        assert_protected(&db).await;
+        drop(hold);
+        false
     })
-    .await
-    .unwrap();
+    .await;
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
 
@@ -326,21 +313,20 @@ async fn registered_port_server_cleanup_panic_releases_only_with_final_abort() {
 async fn registered_port_active_endpoint_cancelled_stop_retains_and_then_releases() {
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let db = session.database.as_ref().unwrap().clone();
     {
         let stop = session.stop();
         tokio::pin!(stop);
-        tokio::select! { result=&mut stop => panic!("held stop returned: {result:?}"), _=wait(&control.stop_entered)=>{} }
+        tokio::select! { result=&mut stop => panic!("held stop returned: {result:?}"), _=bounded(control.stop_entered.notified())=>{} }
     }
     assert!(session.bip_local_address().is_none());
     assert_protected(&db).await;
@@ -369,15 +355,14 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
 
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     assert_eq!(
         session
@@ -393,5 +378,95 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
         PropertyValue::Unsigned(1476)
     );
     control.release.add_permits(1);
+    session.stop().await.unwrap();
+}
+
+/// A session over a registered port, its stop not held.
+async fn registered(link: TestTransport) -> Node<TestTransport> {
+    let id = identity();
+    Node::builder(Prebuilt::new(link))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
+}
+
+/// Whether the session's database is marked served.
+async fn served(session: &Node<TestTransport>) -> bool {
+    let db = session.database.as_ref().expect("the session's database");
+    db.read().await.is_served()
+}
+
+/// A task queued on the database's write lock while the start's preflight
+/// holds it (here, as the preflight hands the port's lease over) neither
+/// refuses the start nor wedges it (#2846): the session marked the
+/// database served under the preflight's own guard, so nothing after the
+/// reservation asks for the lock without waiting. The writer gets its turn
+/// as the link starts, and the start goes on.
+#[tokio::test]
+async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
+    let control = Control::new();
+    control.release.add_permits(1);
+    let shared: Arc<SyncMutex<Option<Arc<RwLock<ObjectDatabase>>>>> = Arc::default();
+    let wrote = Arc::new(AtomicBool::new(false));
+    let (hook_db, hook_wrote) = (Arc::clone(&shared), Arc::clone(&wrote));
+    let link = controlled_builder(control)
+        .on_retain_lease(move |_| {
+            let db = hook_db.lock().unwrap().take().expect("one reservation");
+            // Queue the writer now, behind the preflight's guard, and let
+            // a task finish it once the start yields.
+            let mut writer = Box::pin(db.write_owned());
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(
+                writer.as_mut().poll(&mut context).is_pending(),
+                "the preflight holds the guard"
+            );
+            let wrote = Arc::clone(&hook_wrote);
+            tokio::spawn(async move {
+                let guard = writer.await;
+                wrote.store(true, Ordering::SeqCst);
+                drop(guard);
+            });
+        })
+        // The writer's turn, before the session builds its server.
+        .after_start(|| async {
+            tokio::task::yield_now().await;
+            Ok(())
+        })
+        .build();
+    let mut session = registered(link).await;
+    *shared.lock().unwrap() = session.database.clone();
+    bounded(session.start())
+        .await
+        .expect("the start is not refused");
+    assert!(wrote.load(Ordering::SeqCst), "the writer had its turn");
+    assert!(served(&session).await);
+    session.stop().await.unwrap();
+}
+
+/// A start the preflight refuses after it bound the Device and marked the
+/// database served (here the link reports no B/IP port to register)
+/// leaves nothing behind: no mark and no reservation, so the same session
+/// starts once the cause is gone.
+#[tokio::test]
+async fn a_start_refused_late_in_the_preflight_can_be_retried() {
+    let control = Control::new();
+    control.release.add_permits(1);
+    let absent = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&absent);
+    let link = controlled_builder(control)
+        .on_bip_port(move |port| (!flag.load(Ordering::SeqCst)).then_some(port).flatten())
+        .build();
+    let mut session = registered(link).await;
+    let refused = session.start().await.unwrap_err();
+    assert!(refused.database().is_none(), "{refused}");
+    assert!(session.can_start());
+    assert!(!served(&session).await);
+    absent.store(false, Ordering::SeqCst);
+    session.start().await.unwrap();
+    assert!(served(&session).await);
     session.stop().await.unwrap();
 }

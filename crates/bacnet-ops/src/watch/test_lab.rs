@@ -16,7 +16,7 @@ use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra}
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
-use bacnet_services::cov::COVNotificationRequest;
+use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -133,6 +133,10 @@ pub(super) struct Quirks {
     /// server: with this instance's identifier, as by a device that ignores
     /// the instance asked for, or with this error.
     pub(super) own_device: Mutex<Option<Result<u32, ErrorCode>>>,
+    /// Once `Some`, every answer to an RPM, as the link hands it to the
+    /// client: where the client's buffers lie (#2944). Holding them keeps
+    /// their addresses from being reused.
+    pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -230,6 +234,11 @@ pub(super) fn link(
                 Some(named) => renamed(npdu, named),
                 None => npdu,
             };
+            if let Some(acks) = quirks.rpm_acks.lock().unwrap().as_mut()
+                && is_ack_of(&npdu, 3, RPM)
+            {
+                acks.push(npdu.npdu.clone());
+            }
             async move {
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -611,8 +620,9 @@ impl Lab {
         let quirks = Arc::new(Quirks::default());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let config = ClientConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));
@@ -664,7 +674,7 @@ impl Lab {
         values: Vec<(PropertyIdentifier, Vec<u8>)>,
     ) {
         let mut service = BytesMut::new();
-        COVNotificationRequest {
+        CovNotificationRequest {
             subscriber_process_identifier: process,
             initiating_device_identifier: oid(ObjectType::DEVICE, instance),
             monitored_object_identifier: object,
@@ -782,13 +792,23 @@ impl Lab {
         entries
     }
 
+    /// Shut the lab's hub, take the low-level client back and stop it, then
+    /// the device. Nothing else may hold the client by then. A pooled hub
+    /// that ends with its last watch lets go of its own state first and
+    /// leaves its notification receiver, which holds the low-level client,
+    /// to end on its next poll (#3007). Paused time sees it end in
+    /// [`settle`]; a test on real threads first awaits
+    /// [`Client::shutdown_watches`], which joins the tasks of the client's
+    /// hubs, those already ended included, and asserts it true: past its
+    /// wait, a subscription's renewal it aborts lets go of the client only
+    /// a moment later.
     pub(super) async fn stop(self) {
         assert!(self.hub.shutdown(Duration::from_secs(30)).await);
         drop(self.hub);
         let Some(low) = self.client.into_low_level() else {
             panic!("the hub let go of the client");
         };
-        let Ok(mut low) = Arc::try_unwrap(low) else {
+        let Ok(low) = Arc::try_unwrap(low) else {
             panic!("the client holds the only low-level client");
         };
         low.stop().await.unwrap();

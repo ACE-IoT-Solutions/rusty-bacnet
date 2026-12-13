@@ -1,19 +1,33 @@
 # Downstream BACnet runtime support
 
-The published adapter baseline is `ace-rusty-bacnet==0.17.2`, tag `v0.17.2`
-at `aa5c452364663155b77429729b2dd84f46f74b8f`. The current ACE 0.18.0
-candidate combines downstream implementation and qualification through
-`a3989363c` with upstream dev at `4ade57174`. Historical qualification
-wheels described below carried version 0.17.2. Identify each wheel by its
-source commit and SHA-256. The merged candidate builds version 0.18.0.
+The adapter baseline recorded below is `ace-rusty-bacnet==0.17.2` at
+`aa5c452364663155b77429729b2dd84f46f74b8f`. ACE subsequently published
+0.18.0 at `88254e2ac52ff43e4aa318e62449d8d4487b7475`, incorporating upstream
+`4ade57174`. Each historical qualification below identifies its own source and
+artifact. [ACE 0.18.0 release](https://github.com/ACE-IoT-Solutions/rusty-bacnet/releases/tag/v0.18.0).
+
+The 0.19.0 integration adopts upstream `13430c9e33bec30f96d8089945482bdfc4a95da3`.
+Rust callers use `Node` with a `LinkSpec`, `RequestSettings` and the updated
+RPM `Bytes` interface. A transmitted, cancelled request may continue to occupy
+an invoke ID during its hold period. Unsolicited router and network-number
+claims do not establish a trusted next hop. Mixed B/IP and SC router ports
+apply the upstream SC node verification defaults. The Python package retains
+the ACE 3.10 floor, original property octets and strict confirmed-COV leases.
+
+Stop the server and back up both slots for each persistent Trend Log, Trend
+Log Multiple and Event Log before migration. A 0.19 open introduces journaled
+storage. Restoring a stopped pre-upgrade backup is the downgrade procedure.
+The equal-generation slot comparison incorporates the encoded-octet fix
+from upstream `b0c0b5b2b`. Later Audit Log object integration and SC
+certificate activation are outside this release.
 
 The current downstream contract is
 `docs/reviews/bacnet-rusty-0172-parity-2026-11-25.md` at `ddeb861e` on
 the local Edge branch `feature/rusty-bacnet-migration`. It supersedes the
 November 24 review at `b718d9dc`. The Python reference at `39256f1` includes
-local receive readiness and Linux socket reuse. Edge currently allows exactly
-0.17.1 and 0.17.2 for experimental use. Adopting 0.18.0 requires an Edge
-adapter update and validation of the revised UCS-4 value representation.
+local receive readiness and Linux socket reuse. That snapshot allowed
+0.17.1 and 0.17.2 for experimental use. Adoption of a newer SDK belongs to
+the downstream adapter and requires its own value and lifecycle validation.
 
 ## Published 0.17.2
 
@@ -93,7 +107,7 @@ are scoped to those revisions. Historical records include
 
 ### Integration with upstream dev
 
-The release candidate merges upstream `4ade571740ab4cdbe54417cbf171db3b86c4cf7c` into the ACE 0.18.0 preparation at `a3edf6e20bda1cbd99a82c614e396bf023b6428c`. The following decisions apply to the combined source.
+The 0.18.0 integration merged upstream `4ade571740ab4cdbe54417cbf171db3b86c4cf7c` into the ACE 0.18.0 preparation at `a3edf6e20bda1cbd99a82c614e396bf023b6428c`. The following decisions apply to the combined source.
 
 | Boundary | Combined behavior |
 | --- | --- |
@@ -159,8 +173,7 @@ fixtures retain scripted-peer exchanges and SDK observations.
 At `a3989363c`, the completed implementation and handoff passed CI, Native,
 Docs with publication disabled, and the standalone instruction-count comparison
 against `v0.17.2`. The five-platform release rehearsal also passed.
-These jobs used the source revision before the 0.18.0 version bump and the upstream integration. The combined release candidate requires fresh exact-source qualification. The release
-commit and its tagged distribution have their own gates and artifact checks.
+These jobs used the source revision before the 0.18.0 version bump and the upstream integration. The release commit and its tagged distribution have their own gates and artifact checks.
 [CI](https://github.com/ACE-IoT-Solutions/rusty-bacnet/actions/runs/45725869170) ·
 [Native](https://github.com/ACE-IoT-Solutions/rusty-bacnet/actions/runs/45725872673) ·
 [Docs](https://github.com/ACE-IoT-Solutions/rusty-bacnet/actions/runs/45725876265) ·

@@ -9,6 +9,1753 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for the next release are fragment files in [`changelog.d/`](changelog.d/), assembled here when a version is released. Add one per change instead of editing this file: [`changelog.d/README.md`](changelog.d/README.md) has the format, and `python3 scripts/changelog.py preview` shows the section they make.
 
+## [0.19.0] - 2026-12-13
+
+### Migration notes
+
+- **BACnet/SC hub control-message limit (wire, #2034):** the hub now drops a
+  client certificate's network-layer messages beyond a burst of 256 and 32 a
+  second, shared by all its connections. For a client that legitimately sends
+  more, such as a router fronting many networks, raise the limit with
+  `ScHubTlsConfig::with_control_rate_limit` (Python
+  `ScHub(control_rate_limit=(burst, per_second))`), and watch
+  `control_rate_drops` in the hub's status outcomes.
+
+- **Endpoint accessors (Rust API, #2617):** `sc_link()`, `mstp_diagnostics()`, `bvlc_tables()` and
+  `foreign_registration()` move to `link()`'s `sc`, `mstp` and `bip` (`bip.status.snapshot().foreign_registration`);
+  `session_role()` is `server().is_some()`; `validate_only()` is `LinkSpec::validate` or a build;
+  `build_transport()` is the link's `open_now(LinkNode::silent())?.transport`.
+
+- **Endpoint builders (Rust API, #2617):** `BipEndpointBuilder::new(i, p, b)` and `MstpEndpointBuilder::new(s, n)`
+  become `Node::builder(BipLink::new(i, p, b))` and `Node::builder(MstpLink::new(s, n))`, with the link's settings
+  on the link. `role(Both)`, `role(ServerOnly)`, no `role` call, and `role(ClientOnly)` with a device are each
+  `device(id).server(read_only_server())`; `role(ClientOnly)` without a device is `silent_client()`.
+  `build_session()?` is `build().await?`.
+
+- **BACnet/SC endpoint builder (Rust API, #2617):** `ScEndpointBuilder::new(vmac, uuid)...connect_hub_session(hubs)`
+  is `Node::builder(ScHubLink::new(hubs, vmac, uuid))...build().await`, and `build_hub_session(ws)` and
+  `build_loopback_session(ws)` are `Node::builder(ScSocketLink::new(ws, vmac, uuid))`. `heartbeat(ms, ms)` is the
+  link's `heartbeat` with two `Duration`s; `reconnect` moves to the link too.
+
+- **Endpoint server (Rust API, #2617):** a node with a Device given no `server(..)` accepts writes and time
+  synchronization from any peer, as a standalone server does. A session with a server role ran the read-only
+  server: pass `server(read_only_server())` beside `device(id)` to keep that. A client-only session with a
+  device served nothing; as a node it answers reads and Who-Is, read-only with that call.
+
+- **Endpoint session (Rust API, #2617):** `EndpointSession::new(t, role, config)` is
+  `Node::builder(Prebuilt::new(t))`. `with_server`, `with_database`, `with_registered_network_port`,
+  `with_device_storage_path` and `with_source_audit_*`, called after `build_session()`, are the node builder's
+  setters without `with_`, called before `build()`. `build_session_wrapped(f)` and
+  `connect_hub_session_wrapped(hubs, f)` are `map_transport(f)`, before `server(..)`.
+
+- **Endpoint settings (Rust API, #2617):** `client_timers(ms, n)`, `min_request_interval_ms(ms)` and
+  `SessionConfig`'s timers are one `requests(RequestSettings::new()...)` on the node builder, and
+  `SessionConfig::queue_capacity` and `accept_complex_ack_for_simple_services` its setters of those names.
+  `SessionConfig::max_apdu_length` is `max_apdu_length(n)` on a silent client only: a node with a Device takes
+  its identity's (`DeviceIdentity::with_max_apdu`).
+
+- **First contact by instance (Rust, CLI, MCP, #2824):** `device(n)` sends one
+  Who-Is and asks each claim, and may fail as `OpsError::NotConfirmed`,
+  `Ambiguous` or `TableFull`; match `NotConfirmed { answer, placing, .. }`.
+  The desk's `Caller` gains `claim_refusal` and `unsent_text`. MCP refuses as
+  `unconfirmed-device`.
+
+- **Server device bindings (wire, #2825):** Device_Address_Binding lists only
+  configured bindings and devices that answered the server, and a write from
+  a device the server never asked about names its address as the source
+  (Value_Source, an Audit record's source device), not a Device.
+
+- **Server device bindings (wire, #2825):** a first write or notification to
+  a device waits for the end of the server's Who-Is, and nothing binds when
+  two stations answer (`device_binding_conflicts`); notifications that waited
+  are dropped and counted in `device_recipient_unbound`. A device that moved
+  is followed 2 x (retries + 1) x timeout + 60 s after it announces its new
+  address: 84 s at the 3 s default timeout, 108 s at 6 s, with 3 retries.
+
+- **Server device bindings (#2825):** configure a `DeviceBinding`
+  (`add_device_binding` in Python) for a device that only announces itself,
+  or whose alarm notifications must not wait for the server's Who-Is.
+
+- **Network number (wire, #2826):** a standalone client takes a new number
+  when every answer in its question's window (the APDU timeout or 10 s,
+  whichever is longer, plus 2 s) names it and a router check, one APDU
+  timeout, finds no router routing there: about 18 s at the defaults, and
+  #2572's fold waits for it.
+
+- **Renumbered links (#2826):** after a link's number changes, nodes that
+  learned the old one and don't follow the router's new announcement,
+  standalone clients among them, keep answering with it until they
+  restart; until then a client keeps its old number and counts the
+  disagreement. Restart them; a server or endpoint with a configured
+  Network Port number never answers with a stale one.
+
+- **Routed-path summary (Rust API, #2826):** `bacnet_ops::client::RoutedPaths`
+  has a new field, `network_number_disagreements`; add it to any struct
+  expression that builds one, or build it with `..` from another value.
+
+- **Server and endpoint routers (wire, #2831):** a remote network's router is
+  learned only when one router alone answers two of the node's
+  Who-Is-Router-To-Network queries a minute apart: 60 s plus two timeouts
+  after the first routed request. A replaced router is taken 60 s plus five
+  timeouts after the first unanswered one (75 s at 3 s). Requests go by
+  broadcast meanwhile. Answers through another router than the request's
+  time out (`off_path_answer_drops`).
+
+- **Network number (#2839):** a server or endpoint with no configured port
+  number learns it 15 to 18 s after it hears a Network-Number-Is (a server
+  asks only then), and not while no node answers What-Is-Network-Number:
+  configure the port. The router check listens 3 s at least; an unasked
+  announcement no longer raises the quality. `NetworkNumberOwner` is gone: use
+  `bacnet_network::network_number::NumberOwner`.
+
+- **Adapter hook (Rust API, #2846):** `with_object_adapter(..)?` no longer
+  compiles, since `AdapterRefused` may hold the object taken out. Check
+  first in the callback with `database::check_claim(claim, &wrapper)`. On a
+  refusal, unwrap the original and `add` it, or write
+  `.map_err(|refused| db.retire_refused(refused).0)?`. Don't drop the
+  object: it still holds what it commanded.
+
+- **Claimed revision (Rust API, wire, #2846):** a device with Color objects, a
+  lighting trim or a colour link builds its identity
+  `.with_protocol_revision(ProtocolRevision::R24)`; a database built by hand
+  is made with `ObjectDatabase::with_protocol_revision(..)` of the same. At 22
+  Protocol_Object_Types_Supported is 63 bits. `PROTOCOL_REVISION` is
+  `ProtocolRevision::DEFAULT`. **Python API:** pass `protocol_revision=24` to
+  `BACnetServer`.
+
+- **Energy units (Rust and Python API, #2848):** rename `JOULE_PER_HOURS`
+  to `JOULES_PER_HOUR`, `WATT_HOURS_REACTIVE` to `WATT_REACTIVE_HOURS`,
+  `KILOWATT_HOURS_REACTIVE` to `KILOWATT_REACTIVE_HOURS` and
+  `MEGAWATT_HOURS_REACTIVE` to `MEGAWATT_REACTIVE_HOURS`.
+
+- **Kelvin units (Rust and Python API, #2848):** rename `DEGREES_KELVIN`,
+  `DELTA_DEGREES_KELVIN`, `DEGREES_KELVIN_PER_HOUR`,
+  `DEGREES_KELVIN_PER_MINUTE`, `JOULES_PER_DEGREE_KELVIN`,
+  `KILOJOULES_PER_DEGREE_KELVIN` and `MEGAJOULES_PER_DEGREE_KELVIN` to
+  `KELVIN`, `DELTA_KELVIN`, `KELVIN_PER_HOUR`, `KELVIN_PER_MINUTE`,
+  `JOULES_PER_KELVIN`, `KILOJOULES_PER_KELVIN` and `MEGAJOULES_PER_KELVIN`.
+
+- **More kelvin units (Rust and Python API, #2848):** rename
+  `JOULES_PER_KILOGRAM_DEGREE_KELVIN`, `WATTS_PER_SQUARE_METER_DEGREE_KELVIN`,
+  `VOLTS_PER_DEGREE_KELVIN`, `WATTS_PER_METER_PER_DEGREE_KELVIN` and
+  `MINUTES_PER_DEGREE_KELVIN` to `JOULES_PER_KILOGRAM_KELVIN`,
+  `WATTS_PER_SQUARE_METER_KELVIN`, `VOLTS_PER_KELVIN`,
+  `WATTS_PER_METER_PER_KELVIN` and `MINUTES_PER_KELVIN`.
+
+- **MS/TP property names (Rust, Python, CLI, TUI, MCP, #2848):** rename
+  `MAX_MASTER` to `MAX_MANAGER`, `AUTO_SLAVE_DISCOVERY` to
+  `AUTO_SUBORDINATE_DISCOVERY`, `MANUAL_SLAVE_ADDRESS_BINDING` to
+  `MANUAL_SUBORDINATE_ADDRESS_BINDING`, `SLAVE_ADDRESS_BINDING` to
+  `SUBORDINATE_ADDRESS_BINDING` and `SLAVE_PROXY_ENABLE` to
+  `SUBORDINATE_PROXY_ENABLE`. A saved profile whose `[mcp.plan] properties`
+  names an old kebab-case spelling fails to load until it is edited; the
+  error gives the new name.
+
+- **Typed names (Rust API, CLI, TUI, MCP, #2848):** rename
+  `NetworkPortCommand::RESTART_SLAVE_DISCOVERY` to
+  `RESTART_SUBORDINATE_DISCOVERY`. Type and expect the kebab-case forms of
+  the new names, such as `kelvin` for `degrees-kelvin`,
+  `restart-subordinate-discovery` and `watt-reactive-hours`; a config read
+  through the `serde` feature takes only the new names.
+
+- **Reactive volt-ampere units (Rust and Python API, #2848):** rename
+  `VOLT_AMPERE_HOURS_REACTIVE` to `VOLT_AMPERE_REACTIVE_HOURS`,
+  `KILOVOLT_AMPERE_HOURS_REACTIVE` to `KILOVOLT_AMPERE_REACTIVE_HOURS` and
+  `MEGAVOLT_AMPERE_HOURS_REACTIVE` to `MEGAVOLT_AMPERE_REACTIVE_HOURS`.
+
+- **Router core link source (Rust API, #2851):** match
+  `bacnet_router_core::router::Discard::LinkSourceLength { length }` where you
+  matched `SourceTooLong`. It now also comes with `length` 0, for a frame from
+  an empty link source, which the router and node used to admit.
+
+- **SC port policy (Rust API, #2852):** `authorize_sc_port_change` now
+  also decides certificate replacement
+  (`ScPortChangeKind::OperationalCertificate`, `IssuerCertificate`). A
+  policy that allowed every kind to a principal now lets it change the
+  device's identity and trust: match the kinds you mean to allow.
+
+- **BACnet/SC ports (Rust API, #2852):** declare an SC port with
+  `NetworkPortEntry::sc` (or type 64 or SECURE_CONNECT, never VIRTUAL), each
+  with the link's VMAC; build a port object with `NetworkPortObject::new_sc`,
+  not `new_non_bip` with VIRTUAL, which stays VIRTUAL. `LinkNode`'s
+  `with_port_macs` and `port_macs()` are now `with_sc_port_macs` and
+  `sc_port_macs()`, plain MACs, and the link refuses if any differs.
+
+- **BACnet/SC port rows (Rust API, #2852):** `NetworkPortEntry` has an `sc`
+  profile field (`None` on other ports; `NetworkPortEntry::sc` fills it), so
+  struct literals name it. An identity or database with an SC port needs
+  `with_device_uuid` (the SC server builder fills it from `device_uuid`),
+  and a database holding one claims at most 23 for now, on any link.
+
+- **BACnet/SC hub name check (Rust API, #2855):** `ScInspectedCertificate` is
+  now `#[non_exhaustive]`: read its fields, including the new `spki_sha256`,
+  from what inspection returns; only `bacnet-transport` builds one. Nothing
+  else changes: the hub name check stays on by default, and no key pin is set.
+
+- **A node declaration in a running server's PICS (#2855):** the server's
+  own node configuration now carries its hub check, so a `PicsScTls::node`
+  declaration is compared with that too. One taken from
+  `ScTlsAlgorithms::for_policy` carries none and was already refused for
+  its missing signing scheme; the refusal now names the hub check as well.
+  Leave the declaration out, or take it from the node configuration's
+  `algorithms()`.
+
+- **BACnet/SC status (Rust API, #2871):** code that builds `ScHubStatus` or
+  `ScHubOutcomeCounts` with a struct literal, or destructures one without
+  `..`, adds the new key-exchange fields (`..Default::default()` covers the
+  counts). `WebSocketPort` gains a defaulted `link_tls` returning the new
+  `ScLinkTls`; implementations need no change. Make an unlisted group
+  with `ScKeyExchangeGroup::from_code_point`, not `Other(code)`; a `match`
+  arm on `Other(code)` reads the number with `code.code_point()`.
+
+- **BACnet/SC session report (Rust API, #2871):** replace
+  `ScTlsPeerInfo::protocol_version()` and `cipher_suite()` with
+  `session().version()` and `session().cipher_suite()`; their `name()` gives
+  the IANA name (`TLS_AES_256_GCM_SHA384`, where the old string was
+  `TLS13_AES_256_GCM_SHA384`). `Pics` and `PicsConfig` literals add fields;
+  add `?` to `server.generate_pics(..).await`.
+
+- **TUI (#2871, #2890):** the SC screen's "Hub certificates" view is now "Hub
+  connection", its footer tab `connection`, and the credentials view names a
+  key as the transport does (`ECDSA P-256`, not the CLI's earlier wording). A
+  signature algorithm with no name now reads `OID 1.2.3` where the hub view
+  showed the bare dotted identifier. Scripts that match the screen text follow
+  the new strings; keys and layout are unchanged.
+
+- **BACnet/SC reports (#2872):** a struct literal of
+  `bacnet_ops::sc_report::ScTlsReport` or `ScLinkReport` adds
+  `authentication_policy` and `authentication_policy_note`. A parser that
+  rejects unknown keys allows those two in every `tls` object, at the link
+  level of MCP `transport_security` and in Python `ScHub.status()`, plus
+  `connection.authentication_policy` in `sc-check --connect` JSON and
+  `outcomes.authentication_refusals` in `ScHub.status()`.
+
+- **Claim of an object (Rust API, #2882):** in place of
+  `ChannelObject::set_protocol_revision`, add the Channel to a database of
+  the claim you want, or call `ObjectDatabase::set_protocol_revision`. A
+  wrapper forwards `check_claim` and `tell_claim`, passing on the token; an
+  object of your own refuses the same claims in both. An object taken out
+  of a database keeps its claim, so one claiming less may refuse it: lower
+  the first database's claim first, or build the object again.
+
+- **BACnet/SC peer chain limit (Rust and Python API, #2891):**
+  `ScHubOutcomeCounts` is `#[non_exhaustive]`: outside `bacnet-transport`,
+  read its fields or match it with `..`, not a struct literal. A peer chain
+  of more than 4 certificates is now refused; raise the limit with
+  `with_peer_chain_limit` where a site needs a longer one. A refused dial's
+  `ScUntrustedPeerInfo` (Python `sc_untrusted_peer`) keeps at most limit + 1
+  of the certificates; the error still names the true count.
+
+- **TsmConfig (Rust API, #2896):** drop `apdu_timeout_ms` and `apdu_retries`
+  from a `TsmConfig` you build. A client's APDU timeout and retries are its
+  `ClientConfig`'s, and `BACnetClient::apdu_timeout` and `apdu_retries` read
+  them.
+
+- **BACnet/SC hub broadcast sender budget (wire, #2900):** the budget of 1,024
+  then 128 a second now belongs to a client certificate, shared by all its
+  connections. For a heavy broadcaster with several connections per
+  certificate, raise `ScHubBroadcastRatePolicy`'s `sender_burst` and
+  `sender_per_second` (Python `broadcast_sender_burst`,
+  `broadcast_sender_per_second`) and watch `sender_exhausted` in
+  `ScHub::broadcast_drop_counts()` (Python `broadcast_sender_exhausted` in
+  `await ScHub.status()`).
+
+- **BACnet/SC session report (Rust API, #2902, #2904):** `ScTlsReport`
+  stays exhaustive, so a struct literal of it needs `peer_chain_limit` (a
+  count of certificates) and `peer_signature_scheme` (a scheme name, or
+  `bacnet_ops::sc_report::NOT_OBSERVED`). Reports built with
+  `ScTlsReport::of` need no change.
+
+- **BACnet/SC NAK reason (Rust API, #2909):** `ScConnectError::HandshakeNak`'s
+  `error_details` is the hub's text escaped (a quote, apostrophe, backslash or
+  any character outside printable ASCII) and cut at 256 characters; code that
+  compares it with a hub's text should compare with that form.
+
+- **Request admission (Rust API, #2913):** `RequestAdmissionPolicy` and
+  `RequestAdmissionCounters` stay exhaustive, so a struct literal of either
+  needs the new fields; `..RequestAdmissionPolicy::default()` keeps the
+  default share of 8.
+
+- **BACnet/SC hub admission limits (Rust API, #2914):** give
+  `ScHubAdmissionLimits` literals `max_handshakes_per_source` (or
+  `..Default::default()`) and `ScHubAdmissionLimits::new` a third argument;
+  `DEFAULT_MAX_HANDSHAKES_PER_SOURCE` is 8 and applies once half of
+  `max_handshakes` are pending. A direct listener caps 4 per source always
+  (`DirectAcceptConfig::with_max_handshakes_per_source`). Raise either where
+  many nodes behind one NAT address or in one off-link IPv6 /64 reconnect at
+  once.
+
+- **Password throttle (#2915):** a tool or test that sends more than five wrong
+  DCC or ReinitializeDevice passwords from one source now sees the right one
+  refused too; give such a server a roomier `PasswordThrottle` (Python
+  `password_throttle={"per_source": (capacity, refill_interval_ms)}`).
+  Exhaustive `ServerConfig` and `DccOutcomeCounters` literals need the new
+  fields.
+
+- **Enrollment summary (Rust API, #2916):** replace
+  `request.try_encode(&mut buf)` with `request.encode(&mut buf)`, and handle
+  the `Result` where the old `encode` was called.
+
+- **ReadPropertyMultiple values (Rust API, #2918):**
+  `ReadResultElement::property_value` is `Option<Bytes>`: build one with
+  `Bytes::from(vec)` or `Bytes::from_static`, and call `.to_vec()` where a
+  `Vec<u8>` is needed. `ReadPropertyMultipleACK::decode` takes `&Bytes`;
+  wrap borrowed octets with `Bytes::copy_from_slice`.
+
+- **`WebSocketPort` and `decode_sc_message` (Rust API, #2919):** an
+  implementation changes `send(&self, data: &[u8])` to `data: Bytes` and
+  `recv` to return `Bytes` (`Bytes::from(vec)` is free). Pass
+  `decode_sc_message` a `&Bytes`; with borrowed octets,
+  `&Bytes::copy_from_slice(octets)`. The payload now shares the input:
+  copy it before keeping it longer than the input.
+
+- **`ScOption` (Rust API, #2919):** replace `ScOption { option_type,
+  must_understand, data }` with `ScOption::new(option_type,
+  must_understand, data)?`, and read the fields with `option_type()`,
+  `must_understand()`, `data()` or `into_data()`.
+
+- **Event summaries (#2920):** a custom `BACnetObject` needs no change; the
+  default `event_standing` keeps it read on every request. Override it only if
+  the answer follows the object's Event_State and Acked_Transitions after every
+  mutable borrow: a wrong `Quiet` or `Silent` hides its alarms. Clients must not
+  rely on GetAlarmSummary or GetEnrollmentSummary entry order other than by
+  object identifier.
+
+- **Durable log files (#2921):** a Trend Log, Event Log or Trend Log Multiple's files upgrade at this
+  build's first open, and 0.16 then refuses them: back them up first. `<path>.journal` and `<path>.lock`
+  belong to the log. Back up and restore the slots and the journal together, with the server stopped. One
+  process per log; one file descriptor per open log and a second while it writes. Deleting the slots and
+  the journal starts afresh.
+
+- **Durable logs (Rust API, #2921):** replace `FileLogPersistence::new(path)` with
+  `FileLogStorage::new(path, LockPolicy::WarnIfUnsupported)`, `with_persistence` with `with_storage` and
+  `slot_paths()` with `paths()`; handle `set_commit_cadence`'s `Result`. A backend of your own implements
+  `LogStorage` in place of `LogPersistence<R>`, and must keep the contract its documentation sets out for a
+  call that is refused and one that fails.
+
+- **Tool file publish (Rust API, #2921):** drop the first argument of `bacnet_tool::safety::file::publish`,
+  calling `publish(path, text, create)`; the temporary file is now `.NAME.PID.COUNT.tmp` beside `path`.
+
+- **Client TSM (Rust API, #2924):** code that built a `Tsm` itself, or took
+  invoke IDs from one, sends its requests through `BACnetClient`'s own
+  request methods. They lease each invoke ID from the node's coordinator, as
+  they did in 0.15.0, so a running client's behaviour does not change.
+
+- **COV type names (Rust API, #2924):** rename each `COV` prefix to `Cov`,
+  for example `COVNotificationRequest` to `CovNotificationRequest` and
+  `COVReference` to `CovReference`; nothing else about the types changed.
+  The Python names were already `Cov*`.
+
+- **Test hooks (Rust API, #2924):** a test that calls
+  `ReinitializeContext::run_after_reply_for_test` turns on `bacnet-server`'s
+  `test-support` feature in its dev-dependencies.
+
+- **Server handlers (Rust API, #2924):** send these requests to a running
+  `BACnetServer`, which applies its budgets. A test or benchmark that ran a
+  handler on an `ObjectDatabase` turns on `bacnet-server`'s `test-support`
+  and calls the hidden `handle_*_configured` form of the file, ReadRange,
+  GetAlarmSummary or GetEnrollmentSummary handler with a budget. Those are
+  test seams: `test-support` is not a stable API and may change in any
+  release.
+
+- **Hex and MAC text (Rust API, #2926):** for `octets::hex`, `hex_sep` and
+  `hex_upper` use `bacnet_types::hex::encode`, `Hex::lower(b).separated(c)`
+  and `Hex::upper`; for `VmacHex(v)` write `0x` and `Hex::upper(&v)`. For
+  `format_mac` use `MacText::new(link, mac)` with the transport's link, or
+  `MacText::guessed(mac)` to keep the guess by length; for `format_sc_mac`
+  `MacText::new(Some(DataLink::Sc), mac)`, which writes a 3-octet MAC as
+  `0x` and hex where `format_sc_mac` wrote `bip6:0x…`.
+
+- **MAC text in MCP and Python (#2926):** code that reads MCP's `router`
+  (`network-reject`, `router_busy`), Python's `router` and `busy_router`, or
+  `IAmArrival.link_source` as `ip:port`: take an Ethernet MAC as colon hex,
+  and a value starting `0x` as the raw MAC (a wrong length, or a link the
+  transport doesn't name), which no target takes; pass every other form back
+  as a target unchanged.
+
+- **Request settings (Rust API, #2928):** replace `apdu_timeout_ms`,
+  `apdu_retries`, `apdu_segment_timeout_ms` and `min_request_interval_ms` in
+  a `ClientConfig` literal with `requests:
+  RequestSettings::new().with_apdu_timeout(Duration::from_secs(3))` and the
+  other `with_*` setters, which an endpoint node takes through
+  `NodeBuilder::requests` (#2617); `MAX_MIN_REQUEST_INTERVAL_MS` is
+  `RequestSettings::MAX_MIN_REQUEST_INTERVAL`. The client and server
+  builders' setters are unchanged.
+
+- **Timeouts (#2928):** give an APDU timeout of 1 to 4294967295 ms; zero
+  was accepted before and ended a request at once. Code that matched
+  `invalid min-request-interval`, `endpoint session min-request-interval`
+  or `invalid apdu-segment-timeout 0 ms` matches `minimum request interval`
+  or `APDU segment timeout 0 ms` now. A session with a `device` takes its
+  segment timeout from the identity; set the same one in `requests`, or
+  none.
+
+- **Direct BACnet/SC peer limits (#2936):** direct peers that present one
+  certificate now share one per-peer share of the server's request and
+  segmented-response limits, whatever their VMACs. Give each node its own
+  certificate, or raise `max_confirmed_in_flight_per_peer`,
+  `max_unconfirmed_in_flight_per_peer` and `max_segmented_responses_per_peer`
+  to cover the group.
+
+- **Policy before password (wire, #2938):** a wrong or missing DCC password
+  from a host that DenyAll or the source restriction refuses, and any
+  ReinitializeDevice password sent to a server with no `on_reinitialize`
+  handler or for an undefined state, now gets SERVICES/SERVICE_REQUEST_DENIED
+  rather than SECURITY/PASSWORD_FAILURE. An undefined DCC mode is refused as
+  malformed whatever the password. Update tools or tests expecting the old
+  answers.
+
+- **Raw rows (Rust API, #2944):** a `RawRow` value is `Bytes`, not `Vec<u8>`,
+  and so are those of `Snapshot::rows` and `Sample::values`: call `.to_vec()`
+  where a `Vec<u8>` is needed, and build one with `Bytes::from(vec)`. Only a
+  ReadPropertyMultiple value is a slice of the whole answer it came in: copy
+  it out with `Bytes::copy_from_slice` before keeping it long.
+
+- **Direct BACnet/SC (#2954):** act only if a node renews its certificate
+  while a peer still holds its old direct connection (it is refused until the
+  peer drops that connection; keep retrying), or uses different certificates
+  to dial and to accept (use one). See
+  [who can replace a direct connection](docs/rust-api.md#direct-peer-membership-and-limits).
+
+- **Device audit settings (#2960):** Operations on the Device follow its own
+  Auditable_Operations, not the Reporter's. By default that is broader: Device
+  writes, DCC, reinitialize, backup and restore are recorded even where the
+  Reporter left them out. It is narrower for READ, SUBSCRIPTION and
+  NOTIFICATION: to audit reads of the Device, add READ through
+  `DeviceObject::set_audit_policy` or Python's
+  `configure_audit_recipient(auditable_operations=...)`.
+
+- **Elevator Group lift rows (#2961):** Group_Mode, Landing_Calls and
+  Landing_Call_Control are served only while a Lift is among the group's
+  members: add one with `ElevatorGroupObject::add_member`, or in Python with
+  `add_elevator_group(..., members=[...])`. A Schedule's Event_State is gone;
+  read Status_Flags instead.
+
+- **Elevator Group members (Rust API, #2961):**
+  `ElevatorGroupObject::add_member` returns `Result` and refuses an object
+  other than a Lift or Escalator with VALUE_OUT_OF_RANGE; handle or propagate
+  the error. Python's `add_elevator_group` raises `BacnetProtocolError` for
+  such a member and registers nothing.
+
+- **Managed COV names (Rust API, #2965):** rename `ManagedCOVSubscription`,
+  `ManagedCOVSubscriptionOptions` and `ManagedCOVSubscriptionEvent` to
+  `ManagedCovSubscription`, `ManagedCovSubscriptionOptions` and
+  `ManagedCovSubscriptionEvent`; nothing else about them changed, and no
+  old name is kept. `BACnetCOVSubscription`, `SubscribeCOVRequest` and
+  `ReceivedCOVNotification` keep their capitals: they spell the standard's
+  own names.
+
+- **MCP revert (#2968):** `bacnet_revert` now asks the client to confirm
+  (and arms, with `mcp_arm = "elicit"`) as a T1 write does, or runs under a
+  plan grant that covers the write, which it spends; with `mcp_arm =
+  "never"` and no plan it reverts nothing. Revert a T2 or T3 entry from the
+  bacnet TUI, or attach the agent to it.
+
+- **Revert reads first (#2968):** an entry is left, as no longer holding
+  the value written, in two cases with no other writer: a whole-array entry
+  from an older ledger with element writes folded under it, and a device
+  that stores a value otherwise than the tool encodes it (character set,
+  truncation, float resolution). A fresh write of the old value puts it
+  back, at that write's tier, and closes the entry.
+
+- **TUI revert (#2968):** reverting an agent's change, or one of your own
+  above T1, now needs an armed session (`W`) and a confirmation per device:
+  Enter at T1, `y` at T2, the device instance typed at T3. Your own T1
+  changes still revert on the ledger's `y`, armed or not.
+
+- **GPIO direction control (Rust API, #2970):** pass the line's baud rate
+  to `GpioDirectionPort::new` and `GpioDirectionPort::with_post_tx_delay`,
+  after `active_high` (and before `post_tx_delay_us`). It must be the rate
+  the inner serial port was opened at; nothing checks that yet (#2989). See
+  [GPIO direction control](docs/rust-api.md#gpio-direction-control-rs-485-hats).
+
+- **bacnet-tool (Rust API, #2973):** where you build `safety::Planned` or
+  `safety::Preview`, set `why` (`None`, or the reason the change is above T1).
+
+- **Write tiers (TUI and MCP, #2973):** A write off the T1 allow-list takes
+  `y` or the device instance typed at any priority (an Accumulator's
+  Present_Value at 16 takes `y`). Over MCP name such a property in
+  `[mcp.plan]` `properties`, or confirm it in an attached TUI. A plan never
+  covers a write the object type tiers, nor priority-for-writing,
+  references, recipient lists, address bindings or schedule contents, and
+  the strongest group is refused: a
+  person sends those from the bacnet TUI.
+
+- **CLI writes for a person only (#2979):** Off a terminal, a `write` or
+  `writem` holding a Command object's Present_Value, a Program's
+  Program_Change or a Network Port's Command is refused (`person-only`,
+  status 4), whatever `--accept-tier` says: run it at a terminal. An OS user
+  (`USER`, or `USERNAME`) the ledger can't name is refused
+  (`principal-unusable`), and a write the planner refuses now exits with
+  status 4 (`blocked`) rather than 1.
+
+- **CLI writes on a profile (#2979):** Give `write` and `writem`
+  `--profile NAME`, a profile made in `bacnet tui` that allows write sessions
+  and carries its authorization; its transport replaces the transport flags,
+  which are refused beside it. A write is refused while a TUI or MCP server
+  is connected on that profile, and in builds without the `tui` feature.
+  Priority 6 needs a `dangerous` profile.
+
+- **CLI write tiers and output (#2979):** Off a terminal a T2 or T3 write
+  needs `--accept-tier t2` or `t3`; `--yes` never covers it, and every
+  `writem` is at least T2. A number is sent as the datatype the property
+  holds, as in the TUI. JSON output is `{status, message, device, tier,
+  results}`, each result with its outcome and ledger entry; refusals have
+  new reasons and `tier` and `audit` fields.
+
+- **Ledger checked on load (#2985):** an older ledger is refused only if
+  it holds what no write records, such as over 10,000 entries; an old
+  value a device sent that doesn't decode loads as unknown (that change
+  can't be reverted). To recover, fix or delete the entry the reason names
+  in `ledger.json`; the rest keep their reverts. Values show from their
+  bytes, cut to 200 characters; a state read back from the file shows as
+  its number. In Rust, match on `OpenError`.
+
+- **Ledger format 2 (#2988):** a `ledger.json` written by 0.16 or earlier
+  loads only when empty: revert its entries with that release first, or by
+  hand from the file. A file naming a writer no release writes is refused
+  too. In Rust, pass the writer's `Origin` (`Origin::tui()` or
+  `Origin::mcp(principal)`) to `Ledger::begin`, `covered` and
+  `desk::prepare`; `McpServer::new` refuses a principal no entry may name.
+
+- **Quoted strings (#2993):** a shown string (CLI JSON `value`, `datum`,
+  `items` and `values`; Python `Value.text`; bacnet-ops `format`) escapes
+  `"`, `\` and hidden characters; read the exact text from `decoded`,
+  Python's `Value.data` or `quoted::unquote`. A typed double-quoted string
+  takes only `\"`, `\\` and `\u{..}`, and nothing after its closing quote:
+  write `"C:\temp"` as `"C:\\temp"`, or single-quoted in the TUI bar.
+
+- **Command priority errors (Rust API, #2995):** `Priority::new`, its
+  `FromStr` and `TryFrom<u8>`, and `write::one_priority` return
+  `bacnet_ops::error::ParseError` (`what`, `input`, `reason`), not `OpsError`.
+  `?` into `OpsError` and the shown text are unchanged. `?` into your own
+  error with only `From<OpsError>`, or a `Result<Priority, OpsError>`
+  annotation, no longer compiles: add `.map_err(OpsError::from)` or a
+  `From<ParseError>`. A match on `OpsError::Parse` reads `ParseError`'s
+  fields.
+
+- **BACnet/SC test seam (Rust API, #2995):** `bacnet_transport::sc_frame::admission`,
+  the hidden module behind `test-support`, is gone. The checks are
+  `bacnet_sc_codec::admission` now, also hidden and not a stable API; a
+  harness that used them depends on `bacnet-sc-codec`.
+
+- **Dropped requests (#3037):** a dropped request's invoke ID is held in
+  the client's one pool for every device (256, or a seated client's
+  share), so dropping more than about that many per APDU timeout (30 to 40
+  a second at the default 6 s, as with a 1 s caller timeout around 37 or
+  more requests at once) gets an immediate "invoke IDs exhausted" refusal.
+  Set the APDU timeout to what the devices need instead; per-device holds
+  are #3051.
+
+- **One front end per profile (#3038):** `bacnet mcp serve` and a TUI
+  session no longer share a profile, in either order: a server started
+  beside a connected TUI exits 1 before reading stdin, a TUI beside a server
+  gets a retryable connect error, and a second `bacnet tui` doesn't connect.
+  Give the TUI its own profile or attach the agent (`bacnet mcp connect`);
+  passive watching needs B/IP with `share_port` on both. Holders are named
+  with their pid, not on Windows; a 0.16.0 binary takes no marker.
+
+- **Enumerated text (#3046):** where no known enumeration covers an
+  enumerated value (Tags, a Schedule's or Channel's value, a proprietary
+  property), the shown text (CLI JSON `value`, Python `Value.text`, the TUI
+  and MCP) is `enumerated:N`, not `N`, and a life safety, Binary Lighting
+  Output, Access Door or Load Control state is its name; read the number from
+  `decoded` or Python's `Value.data` instead of parsing the text. A `match` on
+  `ResolvedEnum` with no wildcard needs the three new variants.
+
+- **Preview (Rust API, #3050):** a `bacnet_tool::safety::Preview` built by
+  hand sets `reverts: false`; only `plan::undo_preview` makes a revert's
+  preview, whose writes the desk's revert sends one WriteProperty each,
+  newest first.
+
+- Stop the 0.18 server and back up both slots for each persistent Trend Log, Trend Log Multiple and Event Log before upgrading. Opening an existing log migrates it to journaled storage. To return to 0.18, restore the pre-upgrade backup with the server stopped.
+
+- **ACE 0.19.0:** Rust callers can construct a shared endpoint with `Node::builder(link)` and configure requests through `RequestSettings`. RPM decoders now borrow `Bytes`. The Python distribution remains `ace-rusty-bacnet` and retains exact ACK and COV value octets.
+
+### Security
+
+- A device named by its instance is reached only where it answered the
+  client's own question, after one Who-Is unless a row registered by hand
+  claims it; MCP sends none and asks only claims its policy allows. A
+  station answering for a device absent, or slower than the wait, still is
+  (#2824).
+
+- **Breaking (wire):** an I-Am the server did not ask for no longer binds or
+  moves a device. Only an answer to its own Who-Is binds, and a move needs
+  two failed reads of the old address a minute apart, the new address alone
+  answering the second check's broadcast (#2825).
+
+- A station that alone answers the server's Who-Is or identity read for an
+  absent, silent or slow device is still bound or kept, and a forged I-Am
+  naming a bound address calls off a legitimate move (#2825).
+
+- The server's device bindings still take some sources as a frame states
+  them: a forwarded B/IP frame's origin, a B/IPv6 virtual address, an
+  answer relayed by a routed binding's router, and an address relayed with
+  this network's own number (#2825, #2837).
+
+- **Breaking (wire):** A Network-Number-Is the client didn't ask for no
+  longer sets its network's number, which let one station make routed
+  devices local; the client asks, and takes a number only when every
+  answer names it and no router on its link routes there (#2826).
+
+- **Breaking (wire):** a request the server or an endpoint sends through a
+  router completes only from it, and routers are learned or replaced only
+  through the node's own router queries. Not covered: broadcast attempts,
+  #2825, a lone answerer of two queries, #2837 (#2831).
+
+- B/IPv6 binds a peer's VMAC to the address it was heard at: a unicast frame under it from elsewhere is dropped and the address on file asked, and the binding moves only if that goes unanswered. A binding known only from a forwarded frame moves at once; a forwarded frame moves none (#2837).
+
+- **Breaking (wire):** A Network-Number-Is that a server or an endpoint
+  didn't ask for no longer sets its network's number, which let one station
+  turn routed devices and recipients into local ones. They ask, and learn
+  by the standalone client's rule (#2826), through one owner (#2839).
+
+- Turning the BACnet/SC hub name check off was reviewed for rustls 0.23.47
+  and rustls-webpki 0.103.17: rustls checks the name after the chain and
+  maps only webpki's name error to its name-mismatch verdicts, so
+  accepting those skips no other check. Later releases were not reviewed
+  (#2855).
+
+- A BACnet/SC node can turn its hub name check off (it stays on by
+  default) and pin the hub's key: off accepts a hub certificate from a
+  trusted CA whatever host it names and warns on each connection, and pins
+  are checked on top of every other check (#2855).
+
+- On x86-64 CPUs with AVX2 but no BMI2 (some virtual machines), a BACnet/SC
+  hub, listener or node died with an illegal instruction when a peer chose the
+  X25519MLKEM768 key exchange, before any certificate check. aws-lc-rs 1.19
+  fixes it, FIPS builds aside: run `cargo update` (#2871).
+
+- BACnet/SC sessions use a hybrid post-quantum key exchange by default, which
+  protects recorded traffic against later decryption. Certificates and
+  signatures are classical by default; ML-DSA signatures are opt-in (#2872). A
+  policy is never lowered automatically (#2871).
+
+- **Breaking (wire):** BACnet/SC hubs, nodes and direct listeners refuse a peer
+  whose TLS chain holds more than 4 certificates, before checking any of them;
+  `with_peer_chain_limit` on either TLS configuration sets 1 to 16, and a hub
+  counts each refusal (#2891).
+
+- **Breaking (Rust API):** BACnet/SC errors hold nothing raw or unbounded
+  from a peer: TLS refusals, a hub's NAK reason and close reasons are escaped
+  and cut, and a name refusal lists 3 of the certificate's names in place of
+  all of them; the CLI prints errors escaped (#2909).
+
+- The server caps the segmented responses under way to one peer (8 by
+  default), so a peer that never acknowledges a segment can't hold every
+  segmented sender and have others' replies aborted (#2913). As with the
+  other per-peer quotas, spoofed identities can still fill the total of 128.
+
+- A BACnet/SC hub and the direct-connection listener cap the connections from
+  one source address still connecting (TLS, upgrade, Connect-Request), so one
+  host without a certificate can no longer hold every slot: a hub 8 once half
+  its handshake slots are held, direct accept 4 always (#2914).
+
+- The server compares DeviceCommunicationControl and ReinitializeDevice
+  passwords with the `subtle` crate, over fixed-size buffers, so a
+  requester can no longer time the configured password's length (#2915).
+
+- **Wire:** wrong DeviceCommunicationControl and ReinitializeDevice passwords
+  are throttled per source and server-wide: a source out of guesses gets the
+  wrong-password error even for the right one until a guess returns. Default:
+  5 per source, then one a minute; 50 per server, then one per 6 s (#2915).
+
+- The server's per-peer request and segmented-response limits count a direct
+  BACnet/SC peer by its verified certificate, not its VMAC: taking over or
+  changing a VMAC no longer moves or renews a share. A peer that names
+  routed sources is still counted by those claims (#2936).
+
+- **Breaking (wire):** a DeviceCommunicationControl request that DenyAll or
+  the source restriction refuses, and a ReinitializeDevice request with no
+  handler or for an undefined state, is denied before its password is
+  compared: nothing about the password leaks and no throttle token is spent
+  (#2938).
+
+- **Wire:** A direct BACnet/SC listener asks a peer it has written to and
+  not heard from since, at half the idle bound or at the first write after
+  that: it sends a Heartbeat-Request and a WebSocket Ping, and a peer that
+  answers either stays connected (#2954).
+
+- **Breaking (wire):** Only the certificate that holds a direct BACnet/SC
+  connection replaces it; another claiming its device UUID gets a
+  duplicate-VMAC refusal. A listener drops a peer silent for the idle
+  bound even while writing to it. Password throttling counts direct
+  peers by certificate (#2954).
+
+- **MCP:** a revert is a write: `bacnet_revert` takes the tier of the write
+  that puts the old value back, is covered by a plan grant only where the
+  plan covers that write (and counts against it), has the client confirm
+  only T1 reverts, and skips the rest for a person (#2968).
+
+- **TUI:** revert-all (`R`) and the exit guard's `r` take the tier of what
+  they send: an agent's change, or one above T1, needs an armed session and
+  each device's confirmation at its strongest change's tier; a person's own
+  T1 changes keep the ledger's `y` (#2968).
+
+- A B/IPv6 start counts a VMAC collision only from a source on the link (a filter, not proof against a forged source), and probes a configured Device instance's VMAC once more before refusing to start, so one answer from a routed host no longer keeps a node down (#2971).
+
+- The B/IPv6 neighbour table holds 16 peers per on-link address and 1,024 per off-link /64 (a newcomer past its source's share is dropped), never replaces a peer heard directly in the last 5 minutes, and answers a Virtual-Address-Resolution without learning its sender (#2971).
+
+- **Breaking (tool safety):** A write is T1 only on a short allow-list, at
+  any priority; the rest T2, commanding and safety properties T3.
+  Over MCP plans never cover a write the object type tiers, nor priority,
+  address, target, recipient or schedule properties; person-only writes
+  are refused (#2973).
+
+- **CLI:** A one-shot `write` for a person only (a Command object's
+  Present_Value, a Program's Program_Change, a Network Port's Command) goes
+  only at a terminal, once the device instance is typed; `--accept-tier`
+  doesn't cover it (#2979).
+
+- **CLI, TUI, MCP:** While a TUI session or `bacnet mcp serve` is connected
+  on a profile, idle or not, a one-shot `write` or `writem` on it is refused
+  (`workspace-locked`) before building the same transport. A write keeps the
+  profile until its transport stops; a TUI meanwhile can't connect (#2979).
+
+- **CLI:** A one-shot `write` or `writem` takes its profile's workspace, and
+  checks the OS user it records, before its transport is built, so a write
+  refused for either sends nothing (#2979).
+
+- **Breaking (CLI):** One-shot `write` and `writem` run on a profile
+  (`--profile NAME`) through the TUI's planner, tiers, ledger and audit log:
+  the TUI on that profile lists and reverts them, and a T2 or T3 change needs
+  a typed confirmation or `--accept-tier` (#2979).
+
+- The TUI and MCP server read the write ledger file as untrusted input: a
+  file this release couldn't have written is refused whole, left in place
+  and never reverted from, with a reason that quotes none of it; values
+  show as their bytes decode, not as the file's text (#2985).
+
+- The write ledger keeps each writer's changes apart: a revert puts back
+  only what its writer changed and waits, naming the other writer, while
+  their later change stands; a write after theirs, or at another address,
+  is a new entry, so reverts unwind newest first (#2988).
+
+- `bacnet_types::text::HIDDEN` holds every default-ignorable code point,
+  U+2065 and the unassigned ones from U+E0080 to U+E0FFF included, so the
+  screens, MCP envelopes and shown strings no longer pass them through
+  unseen (#2993).
+
+- **Breaking (Rust and Python API):** a character string, a tag's name and
+  a host name show quoted, with `\"`, `\\` and `\u{..}` for quotes,
+  backslashes and control or hidden characters, so device text can't fake
+  a confirmation's two values or reach a terminal raw; the grammar reads
+  it back (#2993).
+
+- The CLI's JSON output and `Inventory::to_json` write DEL, the C1
+  controls and the bidirectional and other invisible characters as
+  `\uXXXX` escapes in every string, names and decoded text included, so a
+  device can't reach a terminal through them; a JSON reader gets the same
+  string (#3003).
+
+- The MCP server (`bacnet-mcp` and the CLI's `mcp` feature) moves to `rmcp` 3.12.1 without its chrono feature, so the unmaintained chrono crate (RUSTSEC-2026-0543) is no longer a dependency.
+
+- The locked `serde_json` moves to 1.0.157, past three advisories (RUSTSEC-2026-0649, -0650, -0659). The one that matters here is a stack overflow when parsing deeply nested JSON from an untrusted source, as the MCP server does.
+
+### Added
+
+- **Python API:** `ScHub(control_rate_limit=(burst, per_second))` sets the
+  hub relay's per-certificate limit on network-layer messages, and `ScHub.status()`
+  outcomes gain `control_rate_drops` (#2034).
+
+- **Python API:** `BacnetPagingError`, a `BacnetError` naming the `service`,
+  for a device that breaks the rules of a paged read, so that reading on
+  would repeat itself or never end; no call raises it yet (#2561).
+
+- **Rust API:** `bacnet_endpoint::Node::builder(link)` builds a node over any link spec: `device(identity)` serves a
+  Device and can ask, `silent_client()` only asks. `Node` is the endpoint session's new name (#2617).
+
+- **Rust API:** `BACnetClient::device_table_full` says whether the discovery
+  table is full (4,096 addresses), when it drops an I-Am from an address it
+  holds no row for (#2824).
+
+- **Python API:** `BacnetLookupError.answer` and `answer_instance` say what the
+  address asked did (silent, another device, no such Device object, a
+  refusal), and MCP refusals list the claimed addresses as `claims`, each
+  marked unconfirmed (#2824).
+
+- **Python API:** `BACnetServer::device_binding_conflicts()`, and
+  `BACnetServer.device_binding_conflicts()` in Python, count the server's
+  Who-Is for a device that two or more stations answered, so none was bound
+  or moved to (#2825).
+
+- **Rust API, Python API:** `network_number_disagreements` counts the
+  network-number answer windows that decided nothing because the answers
+  disagreed or may have, on `BACnetClient`, ops `RoutedPaths`, the CLI
+  summary, MCP `bacnet://session` and Python (#2826).
+
+- `OutboundTransactionCoordinator::route_through` records where a routed
+  lease's attempt went, so only an answer from that station completes it, and
+  `off_path_answers` counts the rest (#2831).
+
+- `bacnet-network` gains `router_checks`, the rule the client changes a
+  device's router by, and `router_learning`, the server's and endpoint's
+  router store and checks driven by the same rule (#2831).
+
+- `ObjectDatabase::is_served` says whether a server or an endpoint serves
+  the database, which is when its claimed Protocol_Revision is fixed; and
+  `ChannelObject::set_protocol_revision` tells a Channel inside an
+  application's own wrapper type the claim (#2846).
+
+- **Rust API:** `TransportPort::attached_data_links` names the data links of
+  a router's ports on its application port, so a device hosted on a router
+  with a BACnet/SC port is held to that link's Protocol_Revision limit; a
+  transport wrapper forwards it (#2846).
+
+- **Python API:** `BACnetServer` and the three endpoints take a keyword-only
+  `protocol_revision` (22, the default, 23 or 24) and have a
+  `protocol_revision` property; an `add_*` call for something newer than the
+  claim raises `ValueError` naming the revision to claim (#2847).
+
+- **Rust API, Python API:** the enum tables name the values published
+  through revision 30, so values such as unit 47828 that printed as numbers
+  now print by name in CLI, TUI, MCP and Python output. Addendum cp's new
+  enumeration types are not named yet (#2860) (#2848).
+
+- Each enum member that a revision after 135-2020 added is marked with that revision, which `introduced_in()` reports and the claimed-revision checks now read (#2848).
+
+- Test-only: fuzz targets for the NPDU decoder, the router core's
+  network-message payloads and its engine, BACnet/SC messages with their
+  receive-admission checks, and Ethernet LLC frames, each checked against
+  its own reading of the wire layout (#2851).
+
+- Test-only: a fuzz target for the frame decode in `bacnet-ops-core`, which
+  checks that the summary and field tree of any frame agree and that every
+  field's octets lie inside the frame and its parent field (#2851).
+
+- BACnet/SC links and link specs take a disconnect wait, 1 to 300 seconds
+  (default 1), for the Disconnect-ACK at stop (within its 2 s budget),
+  failover, primary restore and an outbound direct link's retirement;
+  accepted links and a send's dial keep the 1 s close grace (#2852).
+
+- BACnet/SC port certificates: `ScNodeTlsConfig::with_port_certificates`
+  checks certificates with the TLS library and yields a
+  configuration only through the verdict; `FileScPortPersistence` stores an
+  activated set, refusing a save it cannot make durable (any on Windows).
+  Not yet called (#2852).
+
+- BACnet/SC port certificate Files take writes through the port's change
+  token (`ScPortChangeKind::OperationalCertificate`, `IssuerCertificate`);
+  `ScPortChanges::certificates` and `ScNodeTlsConfig::check_port_changes`
+  validate them. No link takes changes yet (#2852).
+
+- `ServerPolicy::authorize_sc_port_change` (deny by default) decides writes
+  to a BACnet/SC port's direct-connect enables and Command, and the
+  activation of what waits; a ReinitializeDevice password alone activates
+  none of it. Reachable once revision 24 opens for SC ports (#2852).
+
+- `ScPortStatus::{can_change, check, activate}`, `ScPortChanges` and
+  `ScPortRefusal` are what a BACnet/SC link implements to take written
+  settings; `bacnet-objects` adds the `ScPortChange` token a change must
+  carry. No link implements them yet (#2852).
+
+- A BACnet/SC hub records its clients' connections and, like a direct
+  listener, the last connection requests it refused. `ScHub::port_status`
+  lends them to the device's Network Port (`ScHubFunction`) for the hub
+  function rows of Addendum cc, reachable once revision 24 opens (#2852).
+
+- **Python API:** `BACnetServer.add_sc_network_port` registers an SC
+  server's BACnet/SC Network Port; it and `ScEndpoint` take the three
+  certificate File instance keywords, and an SC server's Device reports its
+  Device_UUID (#2852).
+
+- **Python API:** a BACnet/SC port's status rows and health read as typed
+  values, and `add_sc_network_port(hub=...)` lends a running `ScHub` so
+  the port serves the hub's connections, read-only (#2852).
+
+- A BACnet/SC Network Port reads its MAC_Address from the VMAC its link
+  connected with, and from protocol revision 24 carries Addendum cc's SC rows
+  (hub URIs, timers, hub connector state, direct-connect rows, certificate
+  Files), read from the link; claim 24 on such a port stays refused (#2852).
+
+- `bacnet read`, its JSON, MCP property reads and frame decode show a
+  BACnet/SC Network Port's connection status rows, failed requests and
+  health decoded, with what a peer wrote quoted and cut, and long status
+  lists counted rather than written out (#2852).
+
+- A BACnet/SC link records each hub and direct connection (state, times,
+  error), dated by the Device's clock. Its Network Port has the hub and
+  direct connection status rows of Addendum cc for them, reachable once
+  protocol revision 24 opens for SC ports, which is still refused (#2852).
+
+- The TUI's SC screen has a Port rows view: this node's record of its
+  connection to each hub, as its Network Port serves it (#2852).
+
+- **Wire:** A Schedule in a device claiming protocol revision 24 serves the
+  writable Write_Every_Scheduled_Action (FALSE unless set); TRUE writes the
+  references at every scheduled action, clock changes included. Python's
+  `add_schedule` takes it as `write_every_scheduled_action` (#2853).
+
+- **Rust API:** `ScNodeTlsConfig::with_hub_name_check` and
+  `with_hub_key_pins` (`ScHubNameCheck`, `ScHubKeyPins`, `ScKeyPin`), the
+  `KeyNotPinned` refusal, `ScTlsSession::peer_name()` and `key_pin()`, and
+  the PICS rows for both; `bacnet-ops` re-exports the types (#2855).
+
+- **CLI:** `--sc-hub-name-check required|off`, a repeatable
+  `--sc-hub-key-pin` and the profile keys `hub_name_check` and
+  `hub_key_pins`, refused off BACnet/SC as `--sc-key-exchange` is;
+  `sc-check` prints each certificate's `spki_sha256` (#2855).
+
+- **Python API:** `sc_hub_name_check` (`"required"` or `"off"`) and
+  `sc_hub_key_pins` on `BACnetClient`, `BACnetServer` and `ScEndpoint`,
+  refused off BACnet/SC; the TLS report carries `peer_name` and `key_pin`;
+  `ScInspectedCertificate.spki_sha256` gives a certificate's key pin (#2855).
+
+- **TUI and MCP:** the preview asks to confirm a hub name check turned off,
+  the doctor explains a name or pin miss and where to take a pin from, and
+  an MCP server takes both settings from its profile, a change to either
+  authorized again (#2855).
+
+- **PICS:** a BACnet/SC device declares, for its node and hub roles, the TLS
+  suites, signature schemes and key exchanges it supports beyond the required
+  profile, read back from its own TLS configuration
+  (`ScNodeTlsConfig::algorithms()`, `PicsConfig::sc_tls`), with each policy (#2871).
+
+- **Rust API:** `ScKeyExchangePolicy` (`PreferHybrid` by default,
+  `ClassicalOnly`, `HybridRequired`) with `with_key_exchange_policy` on
+  `ScNodeTlsConfig` and `ScHubTlsConfig`. Link and hub status report the
+  policy and group, and a refusal is `ScTlsFailure::KeyExchange` (#2871).
+
+- **Rust API:** `ScTlsSession::key_exchange_fips_fallback()` says a session's `ClassicalOnly` came from a configured `PreferHybrid` that the FIPS guard lowered; `ScTlsReport` carries it as `key_exchange_fips_fallback` beside a note naming the configured policy, on every surface (#2871).
+
+- **Rust API:** each BACnet/SC TLS connection reports what it negotiated as
+  an `ScTlsSession`: group, version, suite and the peer leaf's algorithms
+  (not the path above it). A node reads `ScTransport::tls_session()`; a hub
+  lists `ScHub::sessions()` and counts hybrid and classical clients (#2871).
+
+- **CLI:** `--sc-key-exchange <prefer-hybrid|classical-only|hybrid-required>` sets the BACnet/SC key-exchange policy, refused off BACnet/SC; `-v` logs what the hub connection negotiated, and a refusal prints a hint. `sc-check` names each algorithm beside its OID, one with no name as `OID x` (#2871).
+
+- **MCP:** on a BACnet/SC profile `bacnet://session` gains `transport_security`: the hub in use, the key-exchange policy and what the TLS handshake negotiated, under the same names as the CLI and Python. Read-only (#2871).
+
+- **Rust API:** `bacnet_ops::sc_report` is the one decoded presentation of a
+  BACnet/SC TLS session (`ScTlsReport`, `ScLinkReport`, `key_exchange_hint`),
+  each with `authentication_policy` and a note, as
+  `ScTlsAlgorithms::authentication_policy()` has; `Client::sc_link()` reads
+  the link (#2871, #2872).
+
+- **Python API:** `sc_key_exchange=` on `BACnetClient` and `BACnetServer` (SC only; `None` is `prefer-hybrid`) and on `ScEndpoint`, `key_exchange=` on `ScHub`; a refused dial raises with `sc_key_exchange_failure`, and a refused reconnect's `ScEvent.key_exchange_failure` holds the same cause (#2871).
+
+- **Python API:** `ScPeerInfo.tls`, the negotiated TLS session with `key_exchange_fips_fallback`, and key-exchange getters; `ScHub.sessions()`; and in `ScHub.status()` the policy, hybrid and classical session counts and `outcomes.key_exchange_refusals` (#2871).
+
+- **TUI:** an SC profile takes `key_exchange` in its `[sc]` table; the SC screen leads its hub view with the negotiated TLS version, suite, group, handshake, policy and leaf algorithms, the connection view shows the policy, and the doctor explains a key-exchange refusal (#2871).
+
+- **Rust API:** `ScNodeTlsConfig::own_chain_acceptance` asks the TLS
+  library's client and server certificate verifiers, under an authentication
+  policy, whether they take the configuration's own chain against its own
+  trusted CAs (`ScChainAcceptance`, `ScChainRefusal`) (#2872).
+
+- **Rust API:** `ScAuthenticationPolicy` (`AnySupported` by default, opt-in
+  `MlDsaRequired`) with `with_authentication_policy` on `ScNodeTlsConfig` and
+  `ScHubTlsConfig`: ML-DSA-65 and ML-DSA-87 certificates only, with
+  `HybridRequired`. A refusal is `ScTlsFailure::Authentication` (#2872).
+
+- **CLI:** `--sc-authentication any-supported|ml-dsa-required`, refused where
+  it does nothing, or the profile key `authentication` sets the SC
+  authentication policy (`connection.authentication_policy` in `sc-check
+  --connect` JSON); `ml-dsa-required` needs `--sc-key-exchange
+  hybrid-required` (#2872).
+
+- **MCP:** a profile's `authentication` policy is part of the transport an
+  MCP consent covers, `bacnet mcp` refuses `--sc-authentication`, and
+  `transport_security` reports `authentication_policy` with its note
+  (#2872).
+
+- **PICS:** the BACnet/SC TLS section has an "Authentication policy" row
+  and, under `ml-dsa-required`, says the device signs with and verifies
+  ML-DSA alone; under the default it says ML-DSA is verified beside the
+  classical schemes (#2872).
+
+- **Python API:** `sc_authentication=` on `BACnetClient`, `BACnetServer` and
+  `ScEndpoint` and `authentication=` on `ScHub`; a bad name or a pairing
+  without `"hybrid-required"` raises `ValueError`. Peer info, the `tls` dict
+  and hub status report the policy and `authentication_refusals` (#2872).
+
+- **CLI:** `bacnet sc-check --sc-authentication ml-dsa-required` checks the
+  CA file, the chain and the key against the policy, and `docs/sc-check.md`
+  has an OpenSSL recipe for an ML-DSA site. The connection doctor has hints
+  for an authentication refusal and an oversized hub chain (#2872).
+
+- **CLI:** with `--sc-authentication`, `bacnet sc-check` has the TLS library
+  verify the chain against the CA file under the policy:
+  `authentication.accepted` or `authentication.not_accepted`, with its
+  reason. After a verdict, the JSON `unassessed` list leaves out
+  `certificate_path` (#2872).
+
+- **TUI:** the BACnet/SC profile editor has an "Auth policy" field, checked
+  as the flag is, and the profile preview and the Hub connection view show
+  the authentication policy a connection runs under (#2872).
+
+- **CLI:** `bacnet sc-check` warns (`algorithm.beyond_required_profile`) on an
+  identity leaf or CA off P-256 and SHA-256, which a peer with only the
+  BACnet/SC required profile cannot verify; before a dial it is a notice. The
+  lab recipe in `docs/sc-check.md` adds P-384 and RSA-3072 sites (#2873).
+
+- The README explains BACnet/SC's cryptography in plain language, and a new
+  website page and a dated implementation note cover its post-quantum key
+  exchange: what it protects, what it does not, and how to see what a
+  connection negotiated (#2883).
+
+- `DirectListener::sessions()` lists what each peer a BACnet/SC direct
+  listener accepted negotiated, ordered by VMAC and bounded by its
+  accepted-peer limit, as `ScHub::sessions()` does for a hub's clients
+  (#2887).
+
+- A BACnet/SC hub counts the WebSocket upgrades it refuses, a request without
+  its subprotocol or one that is not a valid upgrade, in
+  `ScHubOutcomeCounts::websocket_upgrade_refusals`, apart from timeouts
+  (#2888).
+
+- **Python API:** `ScHub.status()` outcomes gain
+  `websocket_upgrade_refusals`, the WebSocket upgrades the hub refused
+  (#2888).
+
+- **CLI:** `bacnet sc-check --connect` dials the hub once after an inventory without errors and reports what TLS negotiated, or the failed phase with the TUI doctor's hint, in text or in the JSON document's new `connection` object (null without it); a failed dial or setup exits 5 (#2889).
+
+- **CLI:** `--sc-peer-chain-limit <1-16>` and a TUI profile's `peer_chain_limit` set how many certificates the hub may present (default 4), refused off BACnet/SC as `--sc-key-exchange` is; the TUI's connection view shows it and the doctor names both (#2889).
+
+- **MCP:** an MCP server dials with its BACnet/SC profile's `peer_chain_limit`, a change to which is authorized again; `bacnet mcp` refuses `--sc-peer-chain-limit`, naming the key. `bacnet-ops` re-exports `ScPeerChainLimit` beside the key-exchange types (#2889).
+
+- **Python API:** a BACnet/SC dial refused for the peer's chain length raises
+  `BacnetTransportError` with `sc_peer_chain_refusal`, a dict of `presented`
+  and `limit`; a refused reconnect has it as `ScEvent.peer_chain_refusal`
+  (#2889).
+
+- **Python API:** `BACnetServer.sc_peer_info()` and `ScEndpoint.sc_peer_info()`
+  read the BACnet/SC hub connection the server or endpoint dialled, as
+  `BACnetClient.sc_peer_info()` does: an `ScPeerInfo`, or `None` while the
+  link is down (#2889).
+
+- **CLI:** `bacnet sc-check` and the pre-dial check warn
+  (`chain.over_default_limit`) on a certificate file of more than 4
+  certificates. The TUI's doctor names the count and limit of a hub chain
+  over this node's limit, and says a hub's `BadCertificate` refusal may mean
+  a chain too long (#2891).
+
+- **Python API:** `peer_chain_limit=` on `ScHub` and `sc_peer_chain_limit=` on
+  `ScEndpoint`, `BACnetClient` and `BACnetServer` (SC only; `None` is 4) set
+  the peer chain limit, and `ScHub.status()` outcomes gain
+  `peer_chain_refusals` (#2891).
+
+- **Rust API:** `ScTlsSession::peer_chain_limit()` reports the peer chain
+  limit a BACnet/SC connection was made under, kept with the connection, so
+  a configuration changed later does not change it (#2902).
+
+- **CLI:** the TUI's Hub connection view and `sc-check --connect` show the
+  peer chain limit the connection was made under and the scheme the hub
+  signed its handshake with; `sc-check --connect` names the configured
+  limit in its heading only when the dial fails (#2902, #2904).
+
+- **MCP:** `transport_security.tls` carries `peer_chain_limit`, the limit the
+  hub connection was made under, and `peer_signature_scheme`, the scheme the
+  hub signed its handshake with (#2902, #2904).
+
+- **Python API:** the BACnet/SC TLS report, from `sc_peer_info()` and a hub's
+  `sessions()`, carries `peer_chain_limit` and `peer_signature_scheme` (#2902,
+  #2904).
+
+- The TUI's BACnet/SC profile editor sets the hub name check and the hub key
+  pins, with Ctrl-F to add the pin of a hub certificate file and name its
+  subject, and its field
+  list scrolls to keep the focused field in view at 80x24 (#2903).
+
+- **TUI:** the BACnet/SC profile editor has "Key exchange" and "Chain
+  limit" fields, checked as `--sc-key-exchange` and `--sc-peer-chain-limit`
+  are; a change is authorized again for MCP. The editor shows one help line
+  for the focused field, so its error still fits 80x24 (#2903).
+
+- **Rust API:** `ScTlsSession::peer_signature_scheme()` reports the scheme
+  the peer signed its BACnet/SC TLS handshake with, noted on both sides
+  once the TLS library has verified that signature; `None` on a resumed
+  session (#2904).
+
+- For a hub certificate for another host, `bacnet sc-check --connect` and the
+  TUI's connection doctor list the DNS names and IP addresses it carries
+  beside their hint, bounded and escaped (#2909).
+
+- **Python API:** `BACnetServer(max_segmented_responses_per_peer=8)` sets
+  each peer's share of segmented responses, and `request_admission_counters()`
+  gains `segmented_global_overloaded_total` and
+  `segmented_peer_overloaded_total` (#2913).
+
+- **Breaking (Rust API):** `RequestAdmissionPolicy` gains
+  `max_segmented_responses_per_peer`, and `RequestAdmissionCounters` gains
+  `segmented_global_overloaded_total` and `segmented_peer_overloaded_total`,
+  the segmented responses refused at the server's cap and at a peer's share
+  (#2913).
+
+- **Python API:** `ScHub` takes `max_handshakes_per_source` (default 8,
+  applied once half of `max_handshakes` are pending), and `status()` reports
+  it and counts refusals in `outcomes["source_handshake_accept_drops"]`
+  (#2914).
+
+- **Breaking (Rust API):** `ScHubAdmissionLimits` gains
+  `max_handshakes_per_source` and `new` takes it third; the direct listener
+  sets its own with `DirectAcceptConfig::with_max_handshakes_per_source`, and
+  hub refusals count in `source_handshake_accept_drops` (#2914).
+
+- `bacnet control` and `bacnet reinit` take the device password from
+  `--password-stdin`, or for `--password` with no value from
+  `BACNET_PASSWORD` and else a prompt that doesn't echo, so it needn't sit in
+  `ps` or shell history; with no flag none is sent (#2915).
+
+- `ReadResultElement::encode_reference` and `encode_error` write a
+  ReadPropertyMultiple result's property reference and its error, for a
+  responder that encodes each value in place (#2918).
+
+- **Rust API:** `BACnetObject::event_standing` (`EventStanding`) says whether an
+  object can be in an event summary; `ObjectDatabase::event_walk` and
+  `event_objects` give the objects a summary request reads, and `count_by_type`
+  counts a type's objects (#2920).
+
+- `snapshot::audit_log::recover` reads an Audit Log's image slots and journal without a file, and the image decoder reads version 5 (`VERSION_JOURNALED`), the image of a log with a journal. Nothing writes version 5 to a device's storage yet (#2921).
+
+- **Rust API:** `bacnet_types::durable` replaces a file whole through a synced temporary file and syncs its
+  directory. Object state, the BDT and multicast files, profiles, the ledger and MCP's files all save through
+  it, with one temporary name and one rule for a directory that can't be synced (#2921).
+
+- **Rust API:** `bacnet_objects::log_persistence::LogStorage`, the storage of a log kept as two images and a
+  journal, with `FileLogStorage` and `MemoryLogStorage`, and `snapshot::log::recover`, which reads what a
+  start would serve (#2921).
+
+- **Rust API:** `LogStorage::close` gives up a log storage's lock for good and empties the slot of an image in
+  progress. A log calls it when it lets go of its storage, and when a start fails after the open, so the
+  files can be opened again through a new storage at once (#2921).
+
+- **Rust API:** `DurableWrites::release_storage` and `StorageRelease`: the server's `stop()` has each log
+  let go of its storage once its saves have run, so a stopped server's log files can be opened again at
+  once, by the same process too (#2921).
+
+- `bacnet_transport::link`: one spec per data link (`BipLink`, `Bip6Link`,
+  `ScHubLink`, `ScSocketLink`, `MstpLink`, `Prebuilt`) that checks the
+  link's settings without I/O and opens the transport with its handles,
+  behind the sealed `LinkSpec` trait (#2928).
+
+- `RequestSettings` (`bacnet_types::request_settings`, also exported by
+  `bacnet_client::client` and `bacnet_endpoint`): the APDU timeout, retries,
+  segment timeout and pacing interval as one value of `Duration`s with one
+  `validate` (#2928).
+
+- **Rust API:** `bacnet-mstp-core` has `EchoFilter`, the MS/TP echo filter,
+  with no allocator: the Tokio MS/TP transport and the simulator now run
+  this one filter, so a port that hears its own frames is filtered by the
+  same code in both (#2933).
+
+- **Rust API:** `bacnet_tool::safety::ledger::Fault::Writer` refuses a
+  ledger file naming a writer no release writes, and
+  `Origin::broken_rule` names the rule an origin breaks; `McpServer::new`
+  and `Listener::bind` refuse such a principal before starting (#2988).
+
+- **`bacnet-ops-core` (Rust API):** the frame decode, value formatter, value
+  grammar, labels and quoting of `bacnet-ops` are a crate of their own with
+  no client or Tokio underneath, which builds for WebAssembly; `bacnet-ops`
+  re-exports them, so their public paths stay (#2995).
+
+- **`bacnet-sc-codec` (Rust API):** the BACnet/SC BVLC message codec is a
+  crate of its own, `no_std` with an allocator, moved out of
+  `bacnet-transport`; `bacnet_transport::sc_frame` re-exports the message
+  API, so its public paths stay (#2995).
+
+- **CI:** the portable crates, and the `std` builds of the codec, object and
+  device-core crates, are checked on `wasm32-unknown-unknown`
+  (`scripts/ci/check-wasm.sh`); `docs/design/sans-io-cores.md` gives the
+  rules new I/O-free cores follow (#2995).
+
+- `bacnet_ops::format::json` writes JSON with the characters
+  `format::is_unsafe_on_screen` names escaped, the set the CLI's tables and
+  the TUI clean from device text (#3003).
+
+- **Python API:** An endpoint's `status()` has
+  `server_seat_unclaimed_cov_notifications`, the confirmed COV
+  notifications its server acknowledged while no client was attached
+  (#3029).
+
+- **Breaking (Rust API):** `ResolvedEnum` gains `BinaryLightingPV`,
+  `DoorValue` and `ShedState`, which a caller that knows the object type
+  builds, and `ResolvedEnum::value_name` names another value of a resolved
+  value's enumeration (#3046).
+
+### Changed
+
+- **Breaking (wire):** A BACnet/SC hub limits the network-layer messages each
+  client certificate may have relayed, with the transports' limit and default
+  (256 then 32 a second), so traffic it used to relay can be dropped; drops are
+  silent and counted in `control_rate_drops` (#2034).
+
+- **Rust API:** a node's build with two faults reports the node's settings (queue, requests) first, then source
+  Audit bindings, then the link's own checks, and a BACnet/SC link's refusal reads "BACnet/SC link: …" where the
+  SC endpoint builder's read "SC endpoint builder: …" (#2617).
+
+- **Breaking (Rust API):** a node's build refuses what a session's start refused before: a server builder on a
+  silent client, or one bringing a transport, database or registered port; a non-IP link's registered port; SC at
+  revision 24. Audit bindings with no Reporter are refused, not ignored (#2617).
+
+- The counting harness adds node rows: the same requests from the seated client of one endpoint session to the seated server of another, beside the unchanged standalone rows. Ask for `node-rp`, `node-wp` and `node-rpm`, or all three as `node`; `all` leaves them out (#2617).
+
+- **Breaking (Rust API):** a node's build refuses `max_apdu_length()` beside `device()`, whose identity sets the
+  largest APDU, and a silent client's below 50, which its start refused before (#2617).
+
+- `BACnetClient::stop` takes `&self`, so a shared client stops while
+  others hold it. A request made after the stop starts is refused as
+  closed; one under way ends cut off or with the link's stopped error.
+  The TUI and `bacnet mcp serve` always stop it; a Python stop ignores
+  stray references (#2637).
+
+- **Breaking (Rust API):** placing a device by instance sends a Who-Is and
+  asks each claim (about half a second, 3 s routed; a silent claim about 24
+  s), may fail as `NotConfirmed` or `TableFull`, and never moves the handles
+  already following the device (#2824).
+
+- **Breaking (Rust API):** `ObjectDatabase::with_object_adapter` returns
+  `AdapterRefused` on a refusal. An object the callback left that is newer
+  than the claimed Protocol_Revision is taken out quietly, commanding no
+  output, and handed back in it, so it is never served (#2846).
+
+- **Breaking (wire):** a Channel of a device claiming Protocol_Revision 22
+  or 23 refuses a write of an xy colour or a colour command to its
+  Present_Value; a device claiming 24 takes them as before, and can't
+  lower its claim while a Channel holds one (#2846).
+
+- **Breaking (Rust API, wire):** the claimed Protocol_Revision is a setting
+  on the Device identity (22, the default, 23 or 24). The Device, the PICS
+  and both "supported" bit strings follow it, and an object or standard
+  property newer than the claim is refused when added, by its identifier
+  (#2846).
+
+- Every firmware image names the Protocol_Revision its Device claims: the
+  objects, points, reporting and enrollment images take
+  `objects::CLAIMED_REVISION`, as the device image takes its own (#2847).
+
+- **Breaking (Rust API, Python API):** properties 64 and 169 to 172 take
+  the MS/TP role names of Addendum 135-2020ce (`MAX_MANAGER`, `SUBORDINATE`
+  for `SLAVE`). A property, unit or Network Port command typed by an old
+  name is refused with the new one in the error (#2848).
+
+- **Breaking (Rust API):** nineteen engineering units take the names of
+  Addendum 135-2020cn (kelvin without "degrees", reactive energy in
+  reactive hours, joules per hour) and Network Port command 3 takes the
+  MS/TP role name of Addendum ce; the old names no longer parse (#2848).
+
+- **Breaking (Python API):** the same nineteen unit constants are renamed
+  on `EngineeringUnits`, and `.name` returns the new names. The CLI, TUI
+  and MCP server print the new kebab-case unit and Network Port command
+  names and no longer accept the old ones (#2848).
+
+- **Breaking (Rust API):** the router core's `Discard::SourceTooLong` is now
+  `Discard::LinkSourceLength`, as it also covers an empty link source (#2851).
+
+- **Breaking (Rust API):** A database holding a BACnet/SC port refuses
+  protocol revision 24 on any link, a device with one needs a Device_UUID
+  equal to its link's, and server and endpoint starts hold the Network Port
+  objects of a database the application supplies to the SC rules (#2852).
+
+- **Breaking (Rust API):** On a BACnet/SC link, server and endpoint starts
+  and the SC builders refuse an identity unless every SC port it declares
+  carries the link's VMAC, and refuse a port declared VIRTUAL with a
+  six-octet MAC, naming it; the link now refuses if any port differs (#2852).
+
+- **Breaking (wire):** A BACnet/SC port's Network_Type reads 64, our
+  proprietary value, below protocol revision 24 and SECURE_CONNECT from 24,
+  where it read VIRTUAL (Annex AB.1.8 as Addendum cc amends it). VIRTUAL is
+  left to the stack's loopback ports (#2852).
+
+- **Breaking (Rust API):** `ScInspectedCertificate` gains `spki_sha256`, the
+  key pin of each certificate, and is now `#[non_exhaustive]` (#2855).
+
+- **Dependencies:** BACnet/SC needs aws-lc-rs 1.19 and tokio-rustls 0.26.6;
+  rustls moves to 0.23.47 and the other dependencies to their newest
+  compatible releases (#2871).
+
+- **Wire:** BACnet/SC nodes and hubs now offer the hybrid key exchanges
+  X25519MLKEM768 and SecP256r1MLKEM768 ahead of the classical groups, so the
+  first TLS message grows to about 1.5 kB. Peers without a hybrid connect as
+  before; a hub picks the hybrid whenever a client names one (#2871).
+
+- **Breaking (Rust API):** `ScHubStatus` gains `key_exchange_policy` and
+  `key_exchange_fips_fallback`, and `ScHubOutcomeCounts` gains
+  `key_exchange_refusals`. Library builds no longer compile TLS 1.2 into
+  tokio-rustls; BACnet/SC was already TLS 1.3 only (#2871).
+
+- **Breaking (Rust API):** `ScTlsPeerInfo` loses the `protocol_version()` and
+  `cipher_suite()` strings for a typed `session()`; `ScHubStatus`, `Pics` and
+  `PicsConfig` gain fields; `BACnetServer::generate_pics` returns a `Result`
+  (#2871).
+
+- **Wire:** The BACnet/SC hub and direct listener move to tokio-tungstenite
+  0.30 and refuse a WebSocket upgrade whose Sec-WebSocket-Key is not 16
+  octets in base64, so a non-conforming node that 0.29 accepted is now
+  refused and logged (#2871).
+
+- **Breaking (Rust API):** `ScHubStatus` gains `authentication_policy` and is
+  now `#[non_exhaustive]`: read its fields, and match it with `..`. A TLS
+  handshake message over the library's size limit is the new
+  `ScTlsFailure::HandshakeMessageTooLarge` (#2872).
+
+- **Breaking (Rust API):** `bacnet_ops::sc_report::ScTlsReport` and
+  `ScLinkReport` gain `authentication_policy` and
+  `authentication_policy_note`, which the JSON of `sc-check --connect`, MCP
+  and Python gains too. `ScTlsAlgorithms` reports its
+  `authentication_policy()` (#2872).
+
+- **Breaking (Rust API):** `BACnetObject::tell_claim` takes a `ClaimToken`
+  only the database makes, so a caller holding an object can't tell it a
+  claim; `check_claim` asks an object, as `check_addable` now does.
+  Wrappers forward both. `ChannelObject::set_protocol_revision` is removed
+  (#2882).
+
+- **Wire:** under `prefer-hybrid`, a BACnet/SC direct listener ends on a
+  hybrid key exchange whenever the dialling node offers one, wherever it lists
+  it, as a hub already did; a node that lists a classical group first takes
+  one more round trip (#2887).
+
+- **Breaking (Rust API):** `ScHubOutcomeCounts` gains `peer_chain_refusals`
+  and becomes `#[non_exhaustive]`, so the hub's next counters are not
+  breaking changes; `ScCertificateRejection` gains `TooManyCertificates`,
+  which names the count and the limit (#2891).
+
+- A confirmed request reads its APDU timeout, retries and segment timeout from
+  the client's configuration rather than under the transaction state
+  machine's lock, which it no longer takes for that on every request (#2896).
+
+- **Breaking (wire):** A BACnet/SC hub keys each sender's broadcast budget by
+  the client's verified certificate, not by the connection, so reconnects,
+  parallel connections and clients sharing a certificate spend one budget and
+  broadcasts it used to relay can be dropped (#2900).
+
+- **Breaking (Rust API):** `bacnet_ops::sc_report::ScTlsReport` gains
+  `peer_chain_limit` and `peer_signature_scheme`, the latter by IANA name,
+  its code point when unnamed, or `not-observed` on a resumed session
+  (#2902, #2904).
+
+- A BACnet/SC hub's `handshake_count` (Rust `ScHubStatus`, Python `status()`)
+  counts each connection from accept until it registers or ends, as the
+  admission check does, and no longer counts a replaced registration while
+  its connection closes (#2914).
+
+- **Breaking (Rust API):** the `Debug` output of
+  `DeviceCommunicationControlRequest` and `ReinitializeDeviceRequest` shows
+  whether a password is present, never its text, so a debug log of a
+  decoded request no longer prints it (#2915).
+
+- **Breaking (Rust API):** `ServerConfig` has a new `password_throttle` field
+  and `DccOutcomeCounters` a new `throttled_total`; the server builders take
+  `password_throttle`, `BACnetServer::reinit_outcome_counters` counts
+  ReinitializeDevice password refusals, and Python has both (#2915).
+
+- The tag, value and APDU codecs in `bacnet-encoding` and the service
+  codecs in `bacnet-services` refuse unchecked indexing, `unwrap`, `expect`
+  and `panic!` at lint time, as the wire codecs do; every decoder keeps its
+  answers and errors (#2916).
+
+- **Breaking (Rust API):** `GetEnrollmentSummaryRequest::encode` returns a
+  `Result` and no longer panics on an out-of-range filter or an enrollment
+  filter MAC longer than `MAX_MAC_LEN`; `try_encode` is removed (#2916).
+
+- The frame decode in `bacnet-ops-core`, which the CLI, TUI, MCP server and
+  Python read captures through, refuses unchecked indexing, `unwrap`,
+  `expect`, `panic!` and overflowing arithmetic at lint time; every frame
+  decodes as before (#2916).
+
+- The NPDU, B/IP and MS/TP codecs, the router core and the BACnet/SC and
+  Ethernet frame decoders refuse unchecked indexing, `unwrap`, `expect`
+  and `panic!` at lint time; the B/IP codec and the two transport decoders
+  also refuse arithmetic that can overflow (#2916).
+
+- A server encodes ReadPropertyMultiple results straight into its reply
+  (no four buffers per row), looks each object up once and checks each value
+  once, and decodes the request before the database read guard, so a
+  malformed one isn't kept waiting by a writer. Clients don't copy the
+  values (#2918).
+
+- **Breaking (Rust API):** A ReadPropertyMultiple result's value is `Bytes`, a
+  slice of the ACK it was decoded from, and `ReadPropertyMultipleACK::decode`
+  takes `&Bytes` (#2918).
+
+- **BACnet/SC hub:** a unicast relay finds its destination with one lookup
+  instead of scanning every client, and a broadcast shares one buffer among
+  its recipients instead of copying it for each (#2919). A new benchmark
+  suite, `sc_hub_relay`, measures the relay with 100 and 500 clients.
+
+- **Breaking (Rust API):** `WebSocketPort::send` takes `Bytes`, `recv`
+  returns `Bytes`, and `decode_sc_message` takes `&Bytes` and slices the
+  payload out of it (#2919). The stack no longer copies a message per send,
+  per hub recipient or at decode; the WebSocket driver still copies once
+  per send.
+
+- **Breaking (Rust API):** `ScOption` is built with `ScOption::new`, which
+  refuses a type outside 1 to 31 and data over 65,535 octets; its fields
+  are private. `encode_sc_message` wrote a malformed message for such an
+  option before (#2919).
+
+- GetEventInformation reads each Notification Class once per request, not once per object it summarizes: on a 4,000-object device with 20 classes a request takes about 0.8 milliseconds instead of 2.0. GetAlarmSummary and GetEnrollmentSummary are unchanged (#2920).
+
+- GetEventInformation, GetAlarmSummary and GetEnrollmentSummary read only the objects
+  that can be in their answer, through an index the object database keeps, not
+  every object: far less work on a large device with few alarms (#2920).
+
+- `max_objects` in the GetEventInformation, GetAlarmSummary and
+  GetEnrollmentSummary budgets (4,096) now limits the objects one request reads,
+  not the size of the database. GetEventInformation counts every Notification
+  Class too (#2920).
+
+- **Breaking (wire):** an object in NORMAL with nothing to acknowledge no longer
+  fails GetEventInformation by naming a missing Notification Class, nor a
+  GetEnrollmentSummary whose acknowledgment, event-state, event-type or
+  notification-class filter leaves it out (#2920).
+
+- **Wire:** GetAlarmSummary and GetEnrollmentSummary list their entries in
+  object-identifier order; the order used to change from run to run (#2920).
+
+- **Breaking (Rust API):** `snapshot::journal` no longer reports a Replace of a record pushed out of the buffer as damage: the family's applier decides. A version 5 Audit Log image may hold records whose numbers skip; versions 1 to 4 are unchanged (#2921).
+
+- **Breaking (Rust API):** `set_commit_cadence` on the three logs returns `Result` and refuses a log without
+  storage, where it did nothing. The cadence, still 100 records or 60 seconds, now says when the journal is
+  synchronized (#2921).
+
+- **Breaking (Rust API):** a durable Trend Log, Event Log or Trend Log Multiple appends each record to a
+  journal instead of writing the whole log at every commit. `LogPersistence` and `FileLogPersistence` are
+  removed; `with_persistence` is `with_storage`, taking a `LogStorage` (#2921).
+
+- **Breaking (files):** the three logs' files are upgraded at the first open and 0.16 then refuses them. A
+  log also keeps `<path>.journal` and `<path>.lock`, opens in one process at a time, and keeps a journal
+  damaged in the middle as `<path>.journal.damaged.<n>` (#2921).
+
+- **Python API:** a log added with `storage_path` appends each record to `<storage_path>.journal` and
+  synchronizes it every 100 records or once a minute, where it wrote the whole log. A second server on the
+  same files raises `BacnetError`. Files 0.16 wrote are upgraded at the first start (#2921).
+
+- **Breaking (behaviour):** `BACnetServer::stop()` returns `Error::Persistence` (Python: raises `BacnetError`)
+  naming each log whose storage failed and may hold less than the log served. Everything is stopped and the
+  files are free by then; a second `stop()` returns (#2921).
+
+- **Rust API:** `BACnetObject::holds_storage_lock` (feature `durable-writes`) says whether an object holds
+  storage through a lock.
+  `stop()` waits up to 5 s for a database the application holds only when one of its objects does: a log
+  kept in memory alone no longer brings that wait (#2921).
+
+- **Breaking (behaviour):** a Trend Log, Event Log or Trend Log Multiple stores nothing more once its server
+  has stopped: it serves on, warns once when it takes a record, and refuses `set_commit_cadence`. Build new
+  log objects on the files for a new server (#2921).
+
+- **Breaking (Rust API):** `bacnet_tool::safety::file::publish` takes no temporary path: it names its
+  temporary file itself, as `bacnet_types::durable` does (#2921).
+
+- **Breaking (Rust API):** the `bacnet_client::tsm` module is private to
+  the crate, and `Tsm`, `TsmConfig`, `TsmResponse` and `CompletionOutcome`
+  with it; no public client API handed them out. `Tsm`'s own
+  per-destination invoke-ID path is gone (#2924).
+
+- **Breaking (Rust API):** the COV types take the `Cov` case the other 20
+  do: `CovNotificationRequest`, `CovNotificationDelivery`, `CovReference`,
+  `CovSubscriptionSpecification`, `CovNotificationValue`,
+  `CovNotificationItem`, `CovNotificationMultipleRequest` and
+  `CovNotificationDecodeError` (#2924).
+
+- The frame decoder's field tree rounds the Real and Double values it reads
+  tag by tag to six significant digits, as its named values already were, in
+  the TUI's capture screen, Python's frame tree and the MCP decode tool
+  (#2924).
+
+- **Breaking (Rust API):** `ReinitializeContext::run_after_reply_for_test`,
+  a hidden test hook, is built only with `bacnet-server`'s `test-support`
+  feature (#2924).
+
+- **Breaking (Rust API):** `bacnet_server::handlers` no longer exports the
+  unconfigured CreateObject, DeleteObject, file, SubscribeCOV, ReadRange,
+  event-summary, AuditLogQuery and list-element handlers, which skipped the
+  server's budgets. A running server answers these services (#2924).
+
+- **Breaking (Rust API):** `bacnet_types::hex` (hex encoding and decoding
+  without allocation) and `bacnet_types::mac_text` (a MAC as its link writes
+  it) replace `bacnet_ops::octets`, `bacnet_ops::target::{format_mac,
+  format_sc_mac}` and `bacnet_types::bip6_vmac::VmacHex` (#2926).
+
+- MACs in messages are written one way per link, as targets are typed
+  (#2926): the client's router refusals and the server's binding logs say
+  `mstp:5`, `bip6:0x0004D2`, `10.0.0.1:47808` or colon hex, and a MAC of
+  the wrong length, or on a link the transport doesn't name, `0x` and hex.
+
+- The CLI's and TUI's address columns write an Ethernet MAC in colon hex,
+  not `ip:port`, and a MAC of the wrong length as `0x` and hex, which no
+  target takes: before, such a MAC was colon hex, and a short one read back
+  as another target (#2926).
+
+- **MCP:** the `router` of a `network-reject` error and of a timeout's
+  `router_busy` writes an Ethernet router in colon hex, not `ip:port`, and
+  one of the wrong length, or on a link the transport doesn't name, as `0x`
+  and hex rather than colon hex or `ip:port` (#2926).
+
+- **Python API:** `BacnetNetworkRejectError.router` and `busy_router` write a
+  router of the wrong length, or behind `transport="router"`, which names no
+  link, as `0x` and hex, not colon hex or `ip:port`; `IAmArrival.link_source`
+  writes a 3-octet MAC on SC as `0x` and hex (#2926).
+
+- **TUI and MCP profiles:** a saved profile refused when it is loaded (a
+  `timeout_ms` or `min_interval_ms` out of range, or any other setting) is
+  reported as `invalid profile NAME: ...`, as one that does not parse
+  already was (#2928).
+
+- **Breaking (Rust API):** `ClientConfig` carries `requests: RequestSettings` in place of its millisecond timer
+  fields, and `MAX_MIN_REQUEST_INTERVAL_MS` is removed. No default changes (#2928).
+
+- **Breaking:** an APDU timeout or segment timeout of zero, or of more than
+  4294967295 ms, is refused by a client, an endpoint session, `--timeout`, a
+  TUI profile and Python's `apdu_timeout_ms` (ValueError). The pacing
+  refusal has new text (#2928).
+
+- A server no longer makes a malformed ReadProperty request wait behind a
+  writer: when a writer holds the database or waits for it, the request is
+  decoded before the server waits for the read guard, and one that doesn't
+  decode is rejected at once (#2943).
+
+- **Breaking (Rust API):** `bacnet_ops::format::RawRow` holds its value as
+  `Bytes`, so a ReadPropertyMultiple value reaches ops, the `bacnet` tool and
+  the MCP server as a slice of the received answer, without the copy each
+  value took before; the watch hub keeps copies of its own (#2944).
+
+- **Breaking (wire):** A Schedule no longer serves Event_State, which only an
+  object with intrinsic reporting has, and an Elevator Group serves Group_Mode,
+  Landing_Calls and Landing_Call_Control only while a Lift is among its
+  members. Python's `add_elevator_group` takes the `members` (#2961).
+
+- **Breaking (Rust API):** An Elevator Group takes only Lifts and Escalators as
+  members: `ElevatorGroupObject::add_member` refuses any other object type, and
+  so does Python's `add_elevator_group(members=...)` (#2961).
+
+- **Breaking (Rust API):** bacnet-client's `ManagedCOVSubscription`,
+  `ManagedCOVSubscriptionOptions` and `ManagedCOVSubscriptionEvent` are now
+  `ManagedCovSubscription`, `ManagedCovSubscriptionOptions` and
+  `ManagedCovSubscriptionEvent`, like the other `Cov` names (#2965).
+
+- **MCP:** `bacnet_revert` leaves an entry an older release wrote for the
+  person-only group in the ledger, lists it under `skipped` (counted in
+  `left_for_a_person`, beside `reverted`), audits it, and is no longer an
+  error for it (#2973).
+
+- **Breaking (Rust API):** `bacnet_tool::safety::Planned` and `Preview` carry
+  `why`, the reason a change is above T1; the new `safety::tiers` module
+  gives a write's reach (`reach`), whether its object type decides it
+  (`by_type`) and whether it redirects writes (`redirects`) (#2973).
+
+- **Breaking (Rust API):** bacnet-tool's `Ledger::open` returns a typed
+  `OpenError` (the file and why it was refused or unreadable), and a desk
+  whose ledger is refused says so through `Desk::ledger_error` (#2985).
+
+- **Breaking (Rust API):** `Ledger::begin`, `covered` and `desk::prepare`
+  take the writer's `Origin`, and `Ledger::written_by` is removed; new are
+  `Origin::tui`, `is_tui`, `known`, `who`, `mark`, `WHO_CHARS`, `Entry::by`,
+  `Ledger::later` and `newer`, `desk::OVERTAKEN` and `NEWER_FIRST` (#2988).
+
+- `bacnet-bip-core` gains a `bip6` module behind a new `alloc` feature: the
+  B/IPv6 neighbour state (`Neighbours`, `ResolutionId`, `Action`, `Counters`,
+  `OnLink`, `random_vmac`), which the B/IPv6 transport runs on, and a
+  `test-support` feature for a host's tests. Not breaking for applications
+  (#2995).
+
+- **Breaking (Rust API):** `bacnet_ops::Priority::new`, its `FromStr` and
+  `TryFrom<u8>`, and `write::one_priority` fail with the new
+  `error::ParseError` instead of `OpsError`. The text is the same, and
+  `OpsError` takes one with `?` as its `Parse` (#2995).
+
+- A TUI revert dialog, the exit guard's included, lists every change it will
+  undo, the light `y` newest first with each target, value written and value
+  sent; a long list pages (`PgDn`, `PgUp`), keys in view, and sends only
+  once every page was shown whole (#3021).
+
+- **Breaking (CLI):** One front end has a profile at a time: a TUI session,
+  `bacnet mcp serve` or one-shot write started while another has it is
+  refused, naming the holder and its pid (not on Windows). A passive TUI
+  session may still run beside them, on B/IP with the port shared (#3038).
+
+- **Breaking (shown text: CLI, TUI, MCP, Python `Value.text`):** an enumerated
+  value with no known enumeration shows as `enumerated:3`, not `3`: Tags,
+  Schedule and Channel values, Command actions, ANY-typed Event_Parameters and
+  notification fields, proprietary properties. JSON is unchanged (#3046).
+
+- **Breaking (shown text and JSON `name`):** a life safety, Binary Lighting
+  Output, Access Door or Load Control state shows by name (`alarm`, `on`,
+  `pulse-unlock`, `shed-compliant`), not as a number, and a write takes those
+  names (#3046).
+
+- **Breaking (Rust API):** bacnet-tool's `safety::Preview` has a `reverts`
+  field, set by `plan::undo_preview`, and `Preview::requests` says what a
+  preview sends; a revert's preview lists its writes newest first (#3050).
+
+- An attached agent's revert lists its changes newest first, as they are
+  sent, a WriteProperty each, and MCP's revert and write confirmations say
+  the same; a write confirmation now reads "BACnet write, one WriteProperty
+  to device …" (#3050).
+
+- A TUI write confirmation, an attached agent's batch included, pages a
+  preview longer than the screen (`PgDn`, `PgUp`) in send order, keeps what
+  the write is and the keys in view, and sends only once every page was
+  shown whole (#3050).
+
+### Removed
+
+- **Breaking (Rust API):** `BipEndpointBuilder`, `ScEndpointBuilder`, `MstpEndpointBuilder`, `EndpointSession`,
+  `SessionRole`, `SessionConfig` and the session's `with_*` setters are removed: `Node::builder(link)` is the one
+  way to make a node (#2617).
+
+- **Breaking (Rust API):** `TsmConfig` loses `apdu_timeout_ms` and
+  `apdu_retries`, which the transaction state machine never used: a request
+  reads both from the client's configuration (#2896).
+
+- **Breaking (Rust API):** `bacnet_server::handlers::handle_reinitialize_device`
+  is no longer public: it checked the password without the server's password
+  throttle. The server's own dispatch is the way in (#2915).
+
+### Fixed
+
+- A second `start` on a running BACnet/SC transport is refused before it
+  replaces the connection and admission state, so later sends and
+  receives keep working (#2637).
+
+- **Python API:** `BACnetRouter.counters()` reads every count as of one
+  moment, so a policy denial under `"control"` no longer shows without its
+  `denied`; in Rust, `BACnetRouter::counters_and_decisions()` reads the two
+  together the same way (#2843).
+
+- The decode tree no longer shows a field running past its parent when the
+  tag walk stops inside an element nested in a value its decoder reads
+  whole: every field the walk stopped in now ends where the value's
+  closing tag starts, not only the outermost one (#2851).
+
+- The router core and the network layer drop a frame whose link-layer
+  source is empty, as they drop one over 18 octets, instead of answering
+  it with a unicast to no node (#2851).
+
+- **Wire:** the Ethernet transport's answer to an LLC TEST command echoes
+  only the information field its length field covers, not the frame's
+  padding, and a frame shorter than its length field is not answered: the
+  public `ethernet::check_llc_control` now returns `None` for it (#2851).
+
+- `Router::originate` refuses a DADR longer than 18 octets with
+  `OriginateError::Unwritable` before it reads the routing table. Onto a
+  directly attached network such a request was accepted and sent as a
+  unicast to no node (#2851).
+
+- A BACnet/SC send dials each URI of an Address-Resolution-ACK once,
+  however often the ACK names it. A dial it gives up backs its URI off
+  before the goodbye and counts the delay again once the goodbye ends, so
+  a sender that waits for each reply goes by the hub, not a new dial
+  (#2852).
+
+- A send through a router's application port while the router stops fails
+  as stopped (`BacnetStateError` in Python), not as a full queue to retry.
+  **Rust API:** a caller matching `OriginateFailure::QueueFull` for a closing
+  queue now gets `OriginateFailure::Stopped` (#2865).
+
+- A server that no request reaches no longer grows by about 184 bytes with
+  every local write (`set_present_value_local`, `write_local` and the other
+  `*_local` calls), which kept each write's finished task until a datagram
+  arrived (#2867).
+
+- `ObjectDatabase::retire_refused` ends an object through the code `remove`
+  uses, so an Event Enrollment whose evaluator reset fails is recorded for a
+  reset as a removed one is; the docs now say where a bare `?` on
+  `AdapterRefused` still compiles and when `is_served` starts (#2882).
+
+- The terminal UI's BACnet/SC Hub connection view no longer says TLS verified
+  the hub's whole chain: it verified the leaf, and the certificates after it
+  are listed as the hub sent them, labelled `sent` instead of `issuer` (#2883).
+
+- The TUI's BACnet/SC screen footer names its tabs as the screen titles them,
+  `Tab connection/doctor/credentials`, instead of the old certificates tab
+  (#2890).
+
+- Saving an object's file, the persisted BDT or the multicast group no longer writes through a file or link
+  already at its temporary name: the temporary file is always created new (#2921).
+
+- A log whose two image slots hold one generation no longer fails to start when a record holds a NaN: the
+  start compares the two images' octets, as the Audit Log's older read did, so -0.0 and +0.0 now differ there
+  (#2921).
+
+- Hex text no longer takes a sign: an MCP cursor or sealed write token, the
+  MCP decode tool's octets, a MAC target such as `+f:00:00:00:00:00` and a
+  write-ledger entry each read `+f` as the octet `0x0F`, and now refuse it
+  (#2926).
+
+- An MS/TP target's hex form takes one or two digits, as `mstp:0x5` and
+  `mstp:0x05`: `mstp:0x005` and longer runs of leading zeros were read as a
+  station and are now refused (#2926).
+
+- **Wire:** ReadPropertyMultiple REQUIRED and the PICS count a conditional
+  row as required while its object meets the condition: the Value types'
+  command rows, fault limits and Event Enrollment fault rows, the Device
+  clock, COV and backup rows, and the Audit Reporter delay rows (#2959).
+
+- **Breaking (wire):** With target auditing the Device serves Audit_Level and
+  Auditable_Operations beside its recipient, writable, and they govern
+  operations on the Device. Set them with `DeviceObject::set_audit_policy` or,
+  in Python, the new `configure_audit_recipient` keywords (#2960).
+
+- A revert from the TUI or MCP reads its target first and leaves an entry
+  whose slot or property no longer holds the value written, rather than
+  overwriting what it holds now (#2968).
+
+- `GpioDirectionPort` over an inner serial port without a drain times each
+  frame by its wire time and returns `Ok`, instead of failing every write
+  (#2970).
+
+- `TokioSerialPort::enable_kernel_rs485` reads the port's RS-485 settings
+  first and writes them back when setting them fails or reads back
+  different, so a failed setup no longer leaves the port half changed
+  (#2970).
+
+- **Breaking (Rust API):** `GpioDirectionPort` turns the RS-485 driver off
+  when dropped with a frame pending, after a failed drain once the frame
+  can have left, and when a write or drain hangs past its time limit; its
+  constructors take the line's baud rate for that (#2970).
+
+- A write batch (the TUI's `writem`, or `bacnet_write` with `batch`) that
+  writes an array element and the whole of that array is refused before
+  anything is sent: its ledger entry could leave one write untracked or
+  its revert stuck (#2988).
+
+- The TUI no longer quits after a later revert-all once the exit guard's
+  own revert has ended with its session or its wait was closed, and an
+  empty `USER` no longer gives MCP writes an empty principal (#2988).
+
+- The TUI's revert-all audits every entry of a revert declined at any
+  device, and lists each entry it leaves with why, including one that
+  changed after it was confirmed (#2988).
+
+- `bacnet-types` with `std` compiles for 32-bit hosted targets such as
+  `i686-pc-windows-msvc` and `wasm32-unknown-unknown`: its error type's
+  32-bit size check now covers only builds without `std`, which firmware
+  uses (#2995).
+
+- The TUI's connection profiles dialog and Who-Is form count their rows as
+  their lines wrap, so a long path or message no longer pushes the last
+  line off the dialog (#2996).
+
+- `Client::shutdown_watches` now also waits for the notification receiver
+  and schedulers of a watch hub that ended with its last watch, so those no
+  longer hold the low-level client after it returns (#3007).
+
+- A TUI write or revert confirmation still open when the TUI ends, by a quit,
+  a signal or its input ending, now leaves a `declined` audit record, and
+  one whose session ends under it gives the reason `session-ended` (#3022).
+
+- A client stopped or dropped on a running node keeps the invoke IDs of
+  the requests it ended for one APDU timeout past each request's end, or
+  until the node stops, so the node's next client or its server can't
+  reuse one, for the same device, while the old frame may still go out
+  (#3024).
+
+- A BACnet/SC transport whose first hub connect fails, or whose `start` is
+  dropped mid-connect, keeps nothing of it: its status reads as never
+  connected, and a later `start`, a send or a direct listener's registration
+  is refused as closed, since the failed start used the hub socket (#3027).
+
+- **Wire:** A node whose Device lists the COV notification services acknowledges a confirmed one of either form while no client is attached, where it rejected it as unrecognized; the server's seat counts these in `unclaimed_cov_notifications` (#3029).
+
+- A confirmed request dropped by its caller, even before its frame went
+  out, keeps its invoke ID for one APDU timeout or until its node's link
+  stops, so no later request to the same device reuses it while the old
+  frame may still be queued (#3037).
+
 ## [0.18.0] - 2026-11-26
 
 ### Migration notes

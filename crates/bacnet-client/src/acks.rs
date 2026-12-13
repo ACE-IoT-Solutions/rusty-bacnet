@@ -16,8 +16,16 @@ fn decode<T>(
     service: &'static str,
     parser: impl FnOnce(&[u8]) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    parser(bytes).map_err(|err| match err {
-        Error::BufferTooShort { need, have } if have == bytes.len() && need > have => {
+    normalize(bytes.len(), service, parser(bytes))
+}
+
+fn normalize<T>(
+    length: usize,
+    service: &'static str,
+    result: Result<T, Error>,
+) -> Result<T, Error> {
+    result.map_err(|err| match err {
+        Error::BufferTooShort { need, have } if have == length && need > have => {
             Error::Decoding(err.to_decode_error(have).within(service))
         }
         other => other,
@@ -25,11 +33,13 @@ fn decode<T>(
 }
 
 /// Decode the complete ReadPropertyMultiple ACK before accessing individual rows.
-pub(crate) fn read_property_multiple(bytes: &[u8]) -> Result<ReadPropertyMultipleACK, Error> {
-    decode(
-        bytes,
+pub(crate) fn read_property_multiple(
+    bytes: &bytes::Bytes,
+) -> Result<ReadPropertyMultipleACK, Error> {
+    normalize(
+        bytes.len(),
         "ReadPropertyMultiple ACK",
-        ReadPropertyMultipleACK::decode,
+        ReadPropertyMultipleACK::decode(bytes),
     )
 }
 

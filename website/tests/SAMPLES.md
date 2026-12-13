@@ -17,25 +17,26 @@ update the sample.
 | bash | not checked (class F) | 1 |
 | bash | run against a loopback server | 1 |
 | json | CLI arguments parsed by the CLI (--help) | 3 |
+| json | not checked (class G) | 1 |
 | powershell | not checked (class F) | 6 |
-| python | checked against the installed rusty_bacnet API | 3 |
+| python | checked against the installed rusty_bacnet API | 4 |
 | python | run against a loopback server | 2 |
 | python | run or compiled by another CI test | 5 |
 | python | run: builds configuration objects only | 3 |
 | rust | compiled: a Cargo example's exact text | 2 |
 | rust | run or compiled by another CI test | 6 |
-| sh | CLI arguments parsed by the CLI (--help) | 29 |
+| sh | CLI arguments parsed by the CLI (--help) | 31 |
 | sh | host example run with cargo | 1 |
 | sh | not checked (class C) | 1 |
 | sh | not checked (class F) | 19 |
-| sh | run against a loopback server | 13 |
+| sh | run against a loopback server | 14 |
 | sh | run or compiled by another CI test | 8 |
 | sh | script options parsed by the script's own parser | 1 |
 | text | not checked (class G) | 2 |
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 126 |
+| all | | 131 |
 
 ## Blocks
 
@@ -49,8 +50,12 @@ update the sample.
 | connect/bacnet-ip.md:26 | sh | `bacnet --port 47810 read 192.168.1.100:47809 ai:1 pv` | run against a loopback server |  |
 | connect/bacnet-sc.md:31 | sh | `cargo install --path crates/bacnet-cli --locked --feature...` | not checked (class F) | installs or builds software |
 | connect/bacnet-sc.md:37 | sh | `bacnet --sc \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/ipv6.mdx:37 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
-| connect/ipv6.mdx:50 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:136 | sh | `bacnet sc-check --sc-cert hub-cert.pem --json` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:173 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:190 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
+| connect/bacnet-sc.md:229 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/ipv6.mdx:46 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
+| connect/ipv6.mdx:59 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |
 | connect/mstp-realtime.mdx:71 | sh | `bacnet --mstp /dev/ttyUSB0 --mstp-mac 3 --mstp-rt-priorit...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/mstp-realtime.mdx:101 | sh | `bacnet tui --mstp-monitor /dev/ttyUSB1 --mstp-baud 38400` | CLI arguments parsed by the CLI (--help) |  |
@@ -70,7 +75,7 @@ update the sample.
 | guides/ai-agents.md:33 | sh | `bacnet mcp authorize --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | guides/ai-agents.md:45 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | guides/ai-agents.md:58 | sh | `bacnet mcp serve --stdio --profile plant-a --passive` | CLI arguments parsed by the CLI (--help) |  |
-| guides/ai-agents.md:91 | toml | `# A plan grant: writes approved in advance` | run or compiled by another CI test |  |
+| guides/ai-agents.md:92 | toml | `# A plan grant: writes approved in advance` | run or compiled by another CI test |  |
 | guides/discovery.mdx:14 | sh | `bacnet discover --target 192.168.1.100 --wait 3` | run against a loopback server |  |
 | guides/discovery.mdx:22 | sh | `bacnet discover 1000-2000 --wait 3` | CLI arguments parsed by the CLI (--help) |  |
 | guides/discovery.mdx:36 | sh | `bacnet --foreign-bbmd 192.168.1.1 --ttl 300 discover --wa...` | CLI arguments parsed by the CLI (--help) |  |
@@ -83,7 +88,7 @@ update the sample.
 | guides/safe-writes.md:16 | sh | `bacnet readm 192.168.1.100 av:1 object-name,units,pv` | run against a loopback server |  |
 | guides/safe-writes.md:28 | sh | `bacnet write 192.168.1.100 av:1 pv 72.5 --priority 8` | run against a loopback server |  |
 | guides/safe-writes.md:39 | sh | `bacnet write 192.168.1.100 av:1 pv null --priority 8` | run against a loopback server |  |
-| guides/safe-writes.md:52 | sh | `bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --p...` | run against a loopback server |  |
+| guides/safe-writes.md:54 | sh | `bacnet --allow-write --accept-tier t2 write 192.168.1.100...` | run against a loopback server |  |
 | integrate/pics.mdx:32 | toml | `<Code code={picsManifest} lang="toml" title="Cargo.toml" />` | run or compiled by another CI test |  |
 | integrate/pics.mdx:34 | rust | `<Code code={picsSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:42 | sh | `bacnet whois-router` | CLI arguments parsed by the CLI (--help) |  |
@@ -91,10 +96,10 @@ update the sample.
 | integrate/router.mdx:100 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:109 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
 | integrate/router.mdx:116 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
-| integrate/security.mdx:118 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
-| integrate/security.mdx:120 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
-| integrate/security.mdx:126 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |
-| integrate/security.mdx:132 | text | `DCC without a certificate: denied` | run or compiled by another CI test |  |
+| integrate/security.mdx:120 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
+| integrate/security.mdx:122 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
+| integrate/security.mdx:128 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |
+| integrate/security.mdx:134 | text | `DCC without a certificate: denied` | run or compiled by another CI test |  |
 | integrate/server.mdx:49 | toml | `<Code code={serverManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
 | integrate/server.mdx:51 | rust | `<Code code={serverSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/server.mdx:55 | sh | `cargo run` | run or compiled by another CI test |  |
@@ -110,6 +115,7 @@ update the sample.
 | project/performance.mdx:78 | sh | `cargo bench -p bacnet-benchmarks --bench bip_latency` | not checked (class F) | benchmarks; run sequentially by hand |
 | project/upgrading/v0-14.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.14.0` | not checked (class F) | installs or builds software |
 | project/upgrading/v0-15.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.15.0` | not checked (class F) | installs or builds software |
+| project/upgrading/v0-16.md:20 | sh | `python -m pip install --upgrade rusty-bacnet==0.16.0` | not checked (class F) | installs or builds software |
 | start/embedded.md:72 | sh | `cargo run -p bacnet-mstp-core --example node` | host example run with cargo |  |
 | start/first-read.md:14 | sh | `bacnet --version` | run against a loopback server |  |
 | start/first-read.md:25 | sh | `bacnet discover --target 192.168.1.100 --wait 3` | run against a loopback server |  |
@@ -124,7 +130,7 @@ update the sample.
 | start/installation.mdx:113 | sh | `<Code lang="sh" code={`cargo install bacnet-cli --version...` | not checked (class F) | installs or builds software |
 | start/installation.mdx:117 | sh | `cargo install --path crates/bacnet-cli --locked --feature...` | not checked (class F) | installs or builds software |
 | start/installation.mdx:155 | sh | `<Code lang="sh" code={`python3 --version` | not checked (class F) | installs or builds software |
-| start/installation.mdx:161 | sh | `.venv/bin/python -c "from rusty_bacnet import BACnetClien...` | not checked (class F) | upstream distribution name differs from the ACE wheel |
+| start/installation.mdx:161 | sh | `.venv/bin/python -c "from rusty_bacnet import BACnetClien...` | run against a loopback server |  |
 | start/installation.mdx:172 | powershell | `<Code lang="powershell" code={String.raw`py -3.13 -m venv...` | not checked (class F) | PowerShell; the job that runs this test is Linux only |
 | start/installation.mdx:175 | powershell | `.\.venv\Scripts\python.exe -c "from rusty_bacnet import B...` | not checked (class F) | PowerShell; the job that runs this test is Linux only |
 | start/installation.mdx:207 | toml | `<Code lang="toml" code={`[dependencies]` | run or compiled by another CI test |  |
@@ -148,14 +154,14 @@ update the sample.
 | tui/overview.mdx:19 | sh | `<Code lang="sh" code={`cargo install bacnet-cli --version...` | not checked (class F) | installs or builds software |
 | tui/overview.mdx:27 | sh | `bacnet` | CLI arguments parsed by the CLI (--help) |  |
 | tui/profiles.mdx:68 | sh | `bacnet tui --profile plant-a --passive` | CLI arguments parsed by the CLI (--help) |  |
-| tui/profiles.mdx:107 | sh | `BACNET_CONFIG_DIR=/srv/bacnet/site-a bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
-| tui/profiles.mdx:115 | toml | `version = 1` | run or compiled by another CI test |  |
+| tui/profiles.mdx:110 | sh | `BACNET_CONFIG_DIR=/srv/bacnet/site-a bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
+| tui/profiles.mdx:118 | toml | `version = 1` | run or compiled by another CI test |  |
 | tui/troubleshooting.mdx:33 | sh | `NO_COLOR=1 bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
 | tui/troubleshooting.mdx:43 | sh | `ssh -t engineer@site-gateway bacnet tui --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | tui/watch.mdx:18 | text | `:watch 1001 ai:2` | run or compiled by another CI test |  |
-| tui/writes.mdx:86 | text | `:writem 1001 av:1 present-value 72@12 av:2 present-value ...` | run or compiled by another CI test |  |
-| tui/writes.mdx:94 | text | `:writem 1001 av:1 description "Zone 2 supply"@12` | run or compiled by another CI test |  |
-| tui/writes.mdx:111 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
+| tui/writes.mdx:90 | text | `:writem 1001 av:1 present-value 72@12 av:2 present-value ...` | run or compiled by another CI test |  |
+| tui/writes.mdx:98 | text | `:writem 1001 av:1 description "Zone 2 supply"@12` | run or compiled by another CI test |  |
+| tui/writes.mdx:117 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
 | README.md:46 | python | `# local_server.py: one simulated temperature sensor on 12...` | run or compiled by another CI test |  |
 | README.md:81 | python | `# read_value.py: read Analog Input 1's present value` | run against a loopback server |  |
 | README.md:102 | rust | `use bacnet_client::client::BACnetClient;` | compiled: a Cargo example's exact text |  |
@@ -166,4 +172,4 @@ update the sample.
 | README.md:250 | sh | `bacnet mcp authorize --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:257 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | README.md:286 | toml | `[dependencies]` | dependency table checked against the workspace |  |
-| README.md:357 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |
+| README.md:467 | bash | `git clone https://github.com/jscott3201/rusty-bacnet.git` | not checked (class F) | installs or builds software |

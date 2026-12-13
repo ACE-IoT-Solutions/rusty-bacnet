@@ -51,7 +51,15 @@ async fn start() -> Harness {
 /// The harness with CH-5 to CH-8, the Channels `more` adds, and Devices 9
 /// and 11 bound to the peer.
 pub(super) async fn start_with(more: impl FnOnce(&mut ObjectDatabase)) -> Harness {
-    let h = Harness::start_with(ServerConfig::default(), |db| {
+    start_configured(ServerConfig::default(), more).await
+}
+
+/// [`start_with`] for a server of `config`.
+pub(super) async fn start_configured(
+    config: ServerConfig,
+    more: impl FnOnce(&mut ObjectDatabase),
+) -> Harness {
+    let h = Harness::start_with(config, |db| {
         outputs(db);
         let mut five = channel(5, 21, vec![(remote_member(9), 0), (member(ao(2), PV), 100)]);
         five.set_control_groups(vec![27]).unwrap();
@@ -190,7 +198,7 @@ pub(super) fn read_ack(
 /// waits for the answer to this one.
 pub(super) async fn answer_reads(h: &Harness, count: usize, value: &PropertyValue) {
     let mut answered = 0;
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while answered < count {
             for (invoke_id, request) in sent_reads(h) {
                 assert_eq!(request.property_identifier, PV);

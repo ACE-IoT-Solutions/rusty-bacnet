@@ -7,11 +7,13 @@ use alloc::sync::Arc;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 use crate::clock::{ClockFrame, ClockReader};
 use crate::event_enrollment::EventEnrollmentMonitoredSource;
 use crate::traits::{BACnetObject, Clocks, DeadlineWaker, MonotonicClock, Retirement};
 
+mod adapter;
 mod averaging_sampling;
 mod event_algorithm_inhibit;
 mod event_log;
@@ -20,10 +22,21 @@ mod local_device;
 mod membership;
 mod network_port;
 mod object_list;
+mod revision;
+mod sc_port;
+mod sc_port_changes;
+mod store;
+#[doc(hidden)]
+pub use revision::ServingInternal;
+#[doc(hidden)]
+pub use sc_port::ScCertificatePems;
 mod trend_poll;
+pub use adapter::{AdapterRefused, check_claim};
 pub use local_device::LocalDevice;
 #[doc(hidden)]
 pub use membership::{MembershipWaker, MembershipWork};
+pub use store::EventWalk;
+use store::ObjectStore;
 use trend_poll::TrendPollSchedule;
 
 /// A collection of BACnet objects, keyed by ObjectIdentifier.
@@ -35,8 +48,13 @@ pub struct ObjectDatabase {
     /// The Device a running server or endpoint speaks for, set from its
     /// frozen identity (#2227). `None` falls back to the lowest Device.
     bound_device: Option<ObjectIdentifier>,
+    /// Shared with each [`ServingInternal`] a server or endpoint holds
+    /// while it serves this database (#2846).
+    serving: Arc<()>,
     network_port: Option<network_port::NetworkPortRegistration>,
-    objects: HashMap<ObjectIdentifier, Box<dyn BACnetObject>>,
+    /// The objects, with the event summary services' index of them
+    /// (#2920). Every mutable borrow of an object goes through it.
+    objects: ObjectStore,
     trend_poll: TrendPollSchedule,
     /// The clocks every object is bound to: the shared Device clock reader
     /// (`None` is an explicit clockless database), the monotonic source and
@@ -61,6 +79,9 @@ pub struct ObjectDatabase {
     enrollment_eval_sources: HashMap<ObjectIdentifier, EventEnrollmentMonitoredSource>,
     /// What adding and removing objects left for the server (#1341, #1440).
     membership: membership::MembershipQueue,
+    /// The Protocol_Revision the device claims (#2846): no object newer
+    /// than it gets in.
+    protocol_revision: ProtocolRevision,
 }
 
 /// A non-consuming reservation of the database-local event sequence source.
@@ -90,15 +111,26 @@ impl Default for ObjectDatabase {
 }
 
 impl ObjectDatabase {
-    /// Create an empty database.
+    /// Create an empty database, which claims the default
+    /// Protocol_Revision, 22
+    /// ([`with_protocol_revision`](Self::with_protocol_revision) for another).
     pub fn new() -> Self {
+        Self::with_protocol_revision(ProtocolRevision::DEFAULT)
+    }
+
+    /// Create an empty database that claims `revision` (#2846), which
+    /// decides what [`add`](Self::add) takes: the claim of the identity its
+    /// Device is built from, when it is to hold one.
+    pub fn with_protocol_revision(revision: ProtocolRevision) -> Self {
         Self {
-            objects: HashMap::new(),
+            protocol_revision: revision,
+            objects: ObjectStore::default(),
             trend_poll: TrendPollSchedule::default(),
             clocks: Clocks::default(),
             event_sequence: Arc::default(),
             audit_owner: None,
             bound_device: None,
+            serving: Arc::new(()),
             network_port: None,
             name_index: HashMap::new(),
             type_index: HashMap::new(),
@@ -114,6 +146,19 @@ impl ObjectDatabase {
     ///
     /// Returns [`Error::Range`] if the object's instance number is the
     /// reserved 4194303 (Clause 12.1.1), which no object may hold.
+    ///
+    /// Returns [`Error::Revision`] for an object newer than the
+    /// Protocol_Revision the database [claims](Self::protocol_revision)
+    /// (#2846): one of a type, or holding a property, that a later revision
+    /// introduced, such as a Color object or a Lighting Output with a trim
+    /// under a claim below 24. The error names the revision to claim. A
+    /// [`DeviceObject`](crate::device::DeviceObject) must have been built
+    /// for the database's claim, and is refused otherwise. The object is
+    /// judged as it stands, and asked whether it takes the claim
+    /// ([`BACnetObject::check_claim`]), then told it
+    /// ([`BACnetObject::tell_claim`]). Only an object that goes back on its
+    /// answer refuses there, past [`check_addable`](Self::check_addable),
+    /// and is dropped like any object `add` refuses.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -142,8 +187,13 @@ impl ObjectDatabase {
     /// Object_List and moves Database_Revision
     /// ([`object_list`](Self::object_list), #2669); a replaced one keeps its
     /// place and leaves the revision alone.
+    ///
+    /// No object moves the claim, in any order of adding;
+    /// [`protocol_revision`](Self::protocol_revision) says where it is set.
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
+        // Nothing newer than the claimed revision comes in (#2846).
         self.check_addable(object.as_ref())?;
+        self.tell_claim(object.as_mut())?;
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }
@@ -186,6 +236,7 @@ impl ObjectDatabase {
             self.list_renamed(&oid);
         }
         self.membership_changed(oid, true);
+        self.sc_port_membership_changed(oid);
         Ok(())
     }
 
@@ -193,19 +244,35 @@ impl ObjectDatabase {
     /// gives, given without taking the object, which `add` makes first
     /// itself. A caller holding objects it can't rebuild checks here before
     /// it hands one over (#2752).
-    pub fn check_addable(&self, object: &dyn BACnetObject) -> Result<(), Error> {
+    pub fn check_addable(&self, object: &(dyn BACnetObject + 'static)) -> Result<(), Error> {
+        self.check_addable_over(object, false)
+    }
+
+    /// [`check_addable`](Self::check_addable), for `object` going in where
+    /// a certificate File is taken out first when `over_certificate_file`,
+    /// as a publication of BACnet/SC ports does: that File's hold while the
+    /// database is served doesn't stand in its way.
+    fn check_addable_over(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+        over_certificate_file: bool,
+    ) -> Result<(), Error> {
         let identifier = object.object_identifier();
         ObjectIdentifier::new_addressable(identifier.object_type(), identifier.instance_number())?;
         self.check_network_port_membership(&identifier)?;
+        if !over_certificate_file {
+            self.check_certificate_file_membership(&identifier)?;
+        }
         self.check_audit_membership(&identifier, true)?;
         // A name in use by a *different* object.
-        self.check_name_available(&identifier, object.object_name())
+        self.check_name_available(&identifier, object.object_name())?;
+        self.check_claim(object)
     }
 
     /// Look up an object by its name. O(1) via the name index.
     pub fn find_by_name(&self, name: &str) -> Option<&dyn BACnetObject> {
         let oid = self.name_index.get(name)?;
-        self.objects.get(oid).map(|o| o.as_ref())
+        self.objects.get(oid).map(|object| object as _)
     }
 
     /// Check whether `new_name` is available for object `oid`.
@@ -260,7 +327,7 @@ impl ObjectDatabase {
 
     /// Get a shared reference to an object by identifier.
     pub fn get(&self, oid: &ObjectIdentifier) -> Option<&dyn BACnetObject> {
-        self.objects.get(oid).map(|o| o.as_ref())
+        self.objects.get(oid).map(|object| object as _)
     }
 
     /// The datatype and shape of `property` on the object `oid` names: the
@@ -281,6 +348,7 @@ impl ObjectDatabase {
     }
 
     /// Get a mutable reference to an object by identifier.
+    #[inline]
     pub fn get_mut(&mut self, oid: &ObjectIdentifier) -> Option<&mut (dyn BACnetObject + '_)> {
         if let Some(object) = self.objects.get_mut(oid) {
             Some(object.as_mut())
@@ -296,7 +364,7 @@ impl ObjectDatabase {
     /// box would match the blanket `StoredObject` impl on `Box` and miss
     /// every time.
     pub(crate) fn stored_as<T: 'static>(&self, oid: &ObjectIdentifier) -> Option<&T> {
-        let object: &(dyn BACnetObject + 'static) = self.objects.get(oid)?.as_ref();
+        let object = self.objects.get(oid)?;
         object
             .as_stored_any(crate::traits::ObjectStorageAccess(()))
             .downcast_ref()
@@ -318,46 +386,6 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
     ) -> Option<&mut (dyn BACnetObject + 'static)> {
         Some(self.objects.get_mut(oid)?.as_mut())
-    }
-
-    /// Install an identity-preserving adapter through scoped structural access.
-    ///
-    /// The callback must preserve the object's identifier, name and type. It is
-    /// responsible for allocating/validating before changing the slot. This hook
-    /// neither rebinds clocks nor updates indexes, and does not provide rollback.
-    /// Poll ownership is retired before invocation, even if the callback returns
-    /// an error or unwinds after modifying the slot. Slot borrows cannot escape.
-    /// An installed Audit runtime can reject protected members before the callback.
-    ///
-    /// Some answers come from the built-in object only, never through an
-    /// adapter: whether a COV Trend Log is collecting (Enable and its window),
-    /// whether an Event Log takes received notifications, and a Pulse
-    /// Converter's Input_Reference judging and counting. A wrapped Trend Log
-    /// logging by COV keeps no Enable or window gate and no baseline restart,
-    /// a wrapped Event Log takes no received notifications, and a wrapped
-    /// Pulse Converter counts nothing and its Reliability no longer follows
-    /// its Input_Reference. A wrapped Binary Output gives no
-    /// [`physical_output`](Self::physical_output).
-    ///
-    /// ```compile_fail
-    /// use bacnet_objects::{database::ObjectDatabase, traits::BACnetObject};
-    /// use bacnet_types::primitives::ObjectIdentifier;
-    /// fn escape<'a>(db: &'a mut ObjectDatabase, oid: &ObjectIdentifier)
-    ///     -> Result<Option<&'a mut Box<dyn BACnetObject>>, bacnet_types::error::Error> {
-    ///     db.with_object_adapter(oid, |slot| slot)
-    /// }
-    /// ```
-    pub fn with_object_adapter<R, F>(
-        &mut self,
-        oid: &ObjectIdentifier,
-        adapt: F,
-    ) -> Result<Option<R>, Error>
-    where
-        F: for<'slot> FnOnce(&'slot mut Box<dyn BACnetObject>) -> R,
-    {
-        self.check_removable(oid)?;
-        self.trend_poll.retire(oid);
-        Ok(self.objects.get_mut(oid).map(adapt))
     }
 
     /// Whether an Event Enrollment object's private evaluator state requires a
@@ -411,10 +439,10 @@ impl ObjectDatabase {
                     .enrollment_eval()
                     .and_then(|eval| eval.eval_source())
                     .flatten()
-                    .or_else(|| self.enrollment_eval_sources.get(oid).copied());
+                    .or_else(|| self.enrollment_eval_sources.get(&oid).copied());
                 source
                     .is_some_and(|source| source.0 == *monitored_oid)
-                    .then_some(*oid)
+                    .then_some(oid)
             })
             .collect::<Vec<_>>();
         self.invalid_enrollment_eval_state.extend(affected);
@@ -440,48 +468,65 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
     ) -> Result<Option<Box<dyn BACnetObject>>, Error> {
         self.check_removable(oid)?;
+        Ok(self.take_out(oid))
+    }
+
+    /// [`remove`](Self::remove) past its checks.
+    fn take_out(&mut self, oid: &ObjectIdentifier) -> Option<Box<dyn BACnetObject>> {
         self.trend_poll.retire(oid);
-        if self.objects.contains_key(oid) {
-            self.invalidate_enrollments_monitoring(oid);
+        let mut obj = self.objects.remove(oid)?;
+        self.name_index.remove(obj.object_name());
+        if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
+            type_set.retain(|o| o != oid);
         }
-        match self.objects.remove(oid) {
-            Some(mut obj) => {
-                if let Some(reporter) = obj.audit_reporter() {
-                    reporter.status_internal().configuration_changed();
-                }
-                self.enrollment_eval_sources.remove(oid);
-                if let Some(eval) = obj.enrollment_eval_mut() {
-                    if eval.set_eval_state(Default::default()).is_err() {
-                        self.invalid_enrollment_eval_state.insert(*oid);
-                    } else {
-                        self.invalid_enrollment_eval_state.remove(oid);
-                    }
-                    let _ = eval.set_eval_source(None);
-                } else {
-                    self.invalid_enrollment_eval_state.remove(oid);
-                }
-                self.name_index.remove(obj.object_name());
-                if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
-                    type_set.retain(|o| o != oid);
-                }
-                self.list_removed(oid);
-                self.audit_membership_changed(*oid, false);
-                retire(obj.as_mut(), Retirement::Removed);
-                self.commander_removed(*oid, obj.as_mut());
-                self.membership_changed(*oid, false);
-                Ok(Some(obj))
-            }
-            _ => Ok(None),
+        self.list_removed(oid);
+        self.audit_membership_changed(*oid, false);
+        self.end_removed(*oid, obj.as_mut());
+        self.membership_changed(*oid, false);
+        self.sc_port_membership_changed(*oid);
+        Some(obj)
+    }
+
+    /// End `object`, out of the database from under `oid`, as an object
+    /// leaving it for good: what [`remove`](Self::remove) and
+    /// [`retire_refused`](Self::retire_refused) both do (#2882). An Audit
+    /// Reporter's status is told; an Event Enrollment's evaluator state is
+    /// reset and its source cleared; a timed object retires as
+    /// [`Retirement::Removed`]; a Schedule or Staging object's NULLs for the
+    /// slots it holds are queued. The records kept under `oid` move only
+    /// while nothing else has been added there since: the enrollments
+    /// that monitored the object are marked for a reset, its database-held
+    /// evaluator source goes, and a reset of its own that failed
+    /// (Event_Detection_Enable FALSE) is recorded, so that the object added
+    /// back under `oid` is reset before it evaluates.
+    fn end_removed(&mut self, oid: ObjectIdentifier, object: &mut dyn BACnetObject) {
+        if let Some(reporter) = object.audit_reporter() {
+            reporter.status_internal().configuration_changed();
         }
+        let reset = object.enrollment_eval_mut().map(|eval| {
+            let reset = eval.set_eval_state(Default::default()).is_ok();
+            let _ = eval.set_eval_source(None);
+            reset
+        });
+        if !self.objects.contains_key(&oid) {
+            self.invalidate_enrollments_monitoring(&oid);
+            self.enrollment_eval_sources.remove(&oid);
+            self.set_enrollment_eval_state_invalidated(oid, reset == Some(false));
+        }
+        retire(object, Retirement::Removed);
+        self.commander_removed(oid, object);
     }
 
     /// Whether [`remove`](Self::remove) would take the object at `oid` out:
     /// OBJECT / OBJECT_DELETION_NOT_PERMITTED while a running runtime holds
-    /// it (the Network Port a server or endpoint registered, or the Device
-    /// and Audit Reporters an installed Audit runtime protects). The bundled
-    /// server's DeleteObject refuses with this answer too.
+    /// it (the Network Port a server or endpoint registered, the
+    /// certificate Files of a BACnet/SC port while the database is served,
+    /// or the Device and Audit Reporters an installed Audit runtime
+    /// protects). The bundled server's DeleteObject refuses with this
+    /// answer too.
     pub fn check_removable(&self, oid: &ObjectIdentifier) -> Result<(), Error> {
         self.check_network_port_membership(oid)?;
+        self.check_certificate_file_membership(oid)?;
         self.check_audit_membership(oid, false)
     }
 
@@ -509,7 +554,7 @@ impl ObjectDatabase {
     ///
     /// Avoids the double-lookup pattern of `list_objects()` followed by `get()`.
     pub fn iter_objects(&self) -> impl Iterator<Item = (ObjectIdentifier, &dyn BACnetObject)> {
-        self.objects.iter().map(|(&oid, obj)| (oid, obj.as_ref()))
+        self.objects.iter().map(|(oid, object)| (oid, object as _))
     }
 
     /// Bind one clock reader to the database and every object it contains.
@@ -518,6 +563,7 @@ impl ObjectDatabase {
     pub fn set_clock_reader(&mut self, clock: Option<Arc<dyn ClockReader>>) {
         self.clocks.clock = clock;
         self.rebind_clocks();
+        self.lend_sc_clock_internal();
     }
 
     /// Bind one process-local monotonic source to the database and every
@@ -549,11 +595,11 @@ impl ObjectDatabase {
     ///
     /// [`Timed::start_output`]: crate::traits::Timed::start_output
     pub fn start_outputs(&mut self) {
-        for object in self.objects.values_mut() {
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
                 timed.start_output();
             }
-        }
+        });
     }
 
     /// The device isn't starting after all: call [`Timed::release_output`]
@@ -565,11 +611,11 @@ impl ObjectDatabase {
     ///
     /// [`Timed::release_output`]: crate::traits::Timed::release_output
     pub fn release_outputs(&mut self) {
-        for object in self.objects.values_mut() {
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
                 timed.release_output();
             }
-        }
+        });
     }
 
     /// Undo what a refused start began, before the database goes back to
@@ -588,16 +634,19 @@ impl ObjectDatabase {
     /// Hand the database's clocks to every timed object again, after one of
     /// them changed.
     fn rebind_clocks(&mut self) {
-        for object in self.objects.values_mut() {
+        let clocks = &self.clocks;
+        self.objects.for_each_mut(|_, object| {
             if let Some(timed) = object.timed() {
-                timed.bind_clocks(&self.clocks);
+                timed.bind_clocks(clocks);
             }
-        }
+        });
     }
 
     /// How many blink-warn notifications the Lighting Output or Binary
     /// Lighting Output at `oid` has asked for. A conformance-test channel,
-    /// not a BACnet property or host callback; `None` for any other object.
+    /// not a BACnet property or host callback, so built only for tests and
+    /// with the `test-support` feature; `None` for any other object.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn lighting_blink_count_internal(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
         use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
@@ -677,9 +726,42 @@ impl ObjectDatabase {
     where
         F: FnMut(ObjectIdentifier, &mut dyn BACnetObject),
     {
-        for (&oid, obj) in self.objects.iter_mut() {
-            f(oid, obj.as_mut());
-        }
+        self.objects
+            .for_each_mut(|oid, object| f(oid, object.as_mut()));
+    }
+
+    /// The objects one GetEventInformation, GetAlarmSummary or
+    /// GetEnrollmentSummary request has to read, in identifier order
+    /// (#2920): every object but those whose
+    /// [`event_standing`](BACnetObject::event_standing) rules them out.
+    ///
+    /// Those are the objects that answered
+    /// [`Active`](crate::traits::EventStanding::Active) or
+    /// [`Unknown`](crate::traits::EventStanding::Unknown) after their last
+    /// mutable borrow ended, and the object last borrowed mutably, which
+    /// hasn't been asked since. `with_quiet` adds the
+    /// [`Quiet`](crate::traits::EventStanding::Quiet) ones, for a
+    /// GetEnrollmentSummary whose filters admit an object in NORMAL with
+    /// every transition acknowledged. An object given here need not be in
+    /// an answer: the request checks what each one reads. Its length is
+    /// what a request's object budget counts.
+    pub fn event_walk(&self, with_quiet: bool) -> EventWalk<'_> {
+        self.objects.event_walk(with_quiet)
+    }
+
+    /// The objects [`event_walk`](Self::event_walk) names, each with its
+    /// identifier, in identifier order: what a request that reads them all
+    /// iterates, without a lookup for each.
+    pub fn event_objects(
+        &self,
+        with_quiet: bool,
+    ) -> Vec<(ObjectIdentifier, &(dyn BACnetObject + 'static))> {
+        self.objects.event_objects(with_quiet)
+    }
+
+    /// How many objects of `object_type` the database holds.
+    pub fn count_by_type(&self, object_type: ObjectType) -> usize {
+        self.type_index.get(&object_type).map_or(0, Vec::len)
     }
 
     /// Number of objects in the database.
@@ -702,6 +784,9 @@ fn retire(object: &mut dyn BACnetObject, retirement: Retirement) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod test_wrapper;
 
 #[cfg(test)]
 mod network_port_tests;

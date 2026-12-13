@@ -44,6 +44,7 @@ impl Peer {
                 read,
                 write: Arc::new(Mutex::new(write)),
                 verified_leaf,
+                tls: None,
             },
             super::context::HubConnectionContext {
                 hub: ([0x10; 6], [0x10; 16]),
@@ -67,9 +68,9 @@ impl Peer {
         }
     }
 
-    async fn binary(&mut self) -> Vec<u8> {
+    async fn binary(&mut self) -> Bytes {
         match poll_io(self.ws.next()).await.unwrap().unwrap() {
-            Message::Binary(data) => data.to_vec(),
+            Message::Binary(data) => data,
             other => panic!("expected BVLC binary, got {other:?}"),
         }
     }
@@ -269,6 +270,7 @@ async fn same_uuid_replacement_wins_over_capacity_without_deny_count() {
         ScHubAdmissionLimits {
             max_clients: 1,
             max_handshakes: 64,
+            max_handshakes_per_source: 64,
         },
         None,
     ));
@@ -364,6 +366,7 @@ async fn capacity_and_deny_share_wire_signal_with_separate_accounting() {
         ScHubAdmissionLimits {
             max_clients: 1,
             max_handshakes: 64,
+            max_handshakes_per_source: 64,
         },
         Some(Arc::new(|input: &ScHubAdmissionInput| {
             if input.claimed_vmac == DENIED {

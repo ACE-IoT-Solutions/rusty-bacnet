@@ -9,7 +9,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
-use crate::cov::COVNotificationRequest;
+use crate::cov::CovNotificationRequest;
 use crate::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
 use crate::read_property::ReadPropertyACK;
 use crate::rpm::{ReadAccessResult, ReadPropertyMultipleACK, ReadResultElement};
@@ -136,7 +136,7 @@ fn result_element(value: &BACnetPropertyValue) -> ReadResultElement {
     ReadResultElement {
         property_identifier: value.property_identifier,
         property_array_index: value.property_array_index,
-        property_value: Some(value.value.clone()),
+        property_value: Some(bytes::Bytes::from(value.value.clone())),
         error: None,
     }
 }
@@ -161,7 +161,10 @@ fn read_property_multiple_ack() {
     for last in TAKEN {
         let mut buf = BytesMut::new();
         ack(last).encode(&mut buf).unwrap();
-        assert_eq!(ReadPropertyMultipleACK::decode(&buf).unwrap(), ack(last));
+        assert_eq!(
+            ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(&buf)).unwrap(),
+            ack(last)
+        );
     }
     // A refused value in the last result leaves out the results before it
     // too.
@@ -228,7 +231,7 @@ fn create_object() {
 
 #[test]
 fn cov_notification() {
-    let notification = |values| COVNotificationRequest {
+    let notification = |values| CovNotificationRequest {
         subscriber_process_identifier: 1,
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap(),
         monitored_object_identifier: enrollment(1),
@@ -238,7 +241,7 @@ fn cov_notification() {
     let mut buf = BytesMut::new();
     notification(listed()).encode(&mut buf).unwrap();
     assert_eq!(
-        COVNotificationRequest::decode(&buf).unwrap(),
+        CovNotificationRequest::decode(&buf).unwrap(),
         notification(listed())
     );
     for value in refused(0x2f) {

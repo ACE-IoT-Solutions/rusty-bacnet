@@ -1,5 +1,11 @@
 //! GetEventInformation (Clauses 13.2.4, 13.12): the event-initiating
 //! objects in an active event state, from a cursor, one page at a time.
+//!
+//! A request reads the objects the database's event index gives it
+//! ([`ObjectDatabase::event_walk`], #2920), not every object. An object
+//! that reads NORMAL with every transition acknowledged is in no answer,
+//! so nothing more of it is read or checked: its timestamps and its
+//! Notification Class are judged only once it is in an active event state.
 
 use alloc::vec::Vec;
 use bacnet_encoding::primitives::decode_timestamp_choice;
@@ -11,15 +17,18 @@ use bacnet_services::alarm_event::{
     EventSummary, GetEventInformationAck, GetEventInformationRequest,
 };
 use bacnet_types::bitstring::EventTransitionBits;
-use bacnet_types::enums::{
-    ErrorClass, ErrorCode, EventState, NotifyType, ObjectType, PropertyIdentifier,
-};
+use bacnet_types::enums::{ErrorClass, ErrorCode, EventState, NotifyType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 
+#[path = "event_information_classes.rs"]
+mod classes;
 #[path = "event_information_page.rs"]
 mod page;
+use classes::NotificationClasses;
+#[cfg(any(test, feature = "test-support"))]
+pub use page::handle_get_event_information_configured_reading_every_object;
 pub use page::{
     EventInformationFailure, GetEventInformationBudget, handle_get_event_information_configured,
 };
@@ -105,10 +114,11 @@ enum EventSummaryProjectionResult {
 /// Read a complete, strictly validated event summary for one event-initiating object.
 ///
 /// `Notification_Class` is not part of the summary: it only selects the
-/// Notification Class object whose `Priority` fills `event_priorities`.
+/// Notification Class object whose `Priority` fills `event_priorities`,
+/// from the request's `classes`.
 fn project_event_summary(
     object: &dyn BACnetObject,
-    db: &ObjectDatabase,
+    classes: &mut NotificationClasses<'_>,
 ) -> Result<EventSummaryProjectionResult, EventSummaryProblem> {
     let advertised = object.property_metadata();
     if !EVENT_SUMMARY_SIGNATURE
@@ -146,6 +156,14 @@ fn project_event_summary(
         object_identifier,
         PropertyIdentifier::ACKED_TRANSITIONS,
     )?;
+    // Not in an active event state (Clause 13.12), so not in the answer:
+    // the rest of it isn't read. The index leaves such an object out of
+    // the walk when it can, and one it can't leave out gets the same
+    // treatment here, so an answer never depends on which objects the
+    // walk happened to include.
+    if event_state == EventState::NORMAL && acknowledged_transitions == EventTransitionBits::all() {
+        return Ok(EventSummaryProjectionResult::Excluded);
+    }
     let event_timestamps = read_event_timestamps(object, object_identifier)?;
     let notify_type = NotifyType::from_raw(read_enumerated(
         object,
@@ -159,8 +177,7 @@ fn project_event_summary(
         object_identifier,
         PropertyIdentifier::NOTIFICATION_CLASS,
     )?;
-    let event_priorities =
-        read_notification_class_priorities(db, object_identifier, notification_class)?;
+    let event_priorities = classes.priorities(object_identifier, notification_class)?;
 
     Ok(EventSummaryProjectionResult::Projected(EventSummary {
         object_identifier,
@@ -173,11 +190,28 @@ fn project_event_summary(
     }))
 }
 
-/// Whether the summary describes an active event state (Clause 13.12): an event
-/// state other than NORMAL, or at least one unacknowledged transition.
-fn is_active_event_state(summary: &EventSummary) -> bool {
-    summary.event_state != EventState::NORMAL
-        || summary.acknowledged_transitions != EventTransitionBits::all()
+/// The objects a request reads, in identifier order.
+#[derive(Clone, Copy)]
+enum Walk {
+    /// The ones the database's event index gives.
+    Index,
+    /// Every object: the reference the index is tested against.
+    #[cfg(any(test, feature = "test-support"))]
+    Every,
+}
+
+impl Walk {
+    fn objects(self, db: &ObjectDatabase) -> Vec<ObjectIdentifier> {
+        match self {
+            Self::Index => db.event_walk(false).collect(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Every => {
+                let mut every = db.list_objects();
+                every.sort_unstable_by_key(ObjectIdentifier::encode);
+                every
+            }
+        }
+    }
 }
 
 /// Handle a GetEventInformation request without service-level byte pagination.
@@ -223,24 +257,20 @@ fn within_byte_budget(
     let cursor = request
         .last_received_object_identifier
         .map(|identifier| identifier.encode());
-    let mut object_identifiers = db.list_objects();
-    object_identifiers.sort_unstable_by_key(ObjectIdentifier::encode);
 
+    let mut classes = NotificationClasses::new(db);
     let mut summaries = Vec::new();
-    for oid in object_identifiers {
+    for oid in db.event_walk(false) {
         if cursor.is_some_and(|cursor| oid.encode() <= cursor) {
             continue;
         }
         let Some(object) = db.get(&oid) else {
             continue;
         };
-        let summary = match project_event_summary(object, db)? {
+        match project_event_summary(object, &mut classes)? {
             EventSummaryProjectionResult::NotEventInitiating
-            | EventSummaryProjectionResult::Excluded => continue,
-            EventSummaryProjectionResult::Projected(summary) => summary,
-        };
-        if is_active_event_state(&summary) {
-            summaries.push(summary);
+            | EventSummaryProjectionResult::Excluded => {}
+            EventSummaryProjectionResult::Projected(summary) => summaries.push(summary),
         }
     }
 
@@ -400,90 +430,6 @@ fn read_event_timestamps(
         decode(fault, EventTransition::ToFault)?,
         decode(normal, EventTransition::ToNormal)?,
     ])
-}
-
-fn read_notification_class_priorities(
-    db: &ObjectDatabase,
-    event_object_identifier: ObjectIdentifier,
-    notification_class: u32,
-) -> Result<[u32; 3], EventSummaryProblem> {
-    let mut matching = None;
-    for class_oid in db.find_by_type(ObjectType::NOTIFICATION_CLASS) {
-        let Some(class_object) = db.get(&class_oid) else {
-            continue;
-        };
-        let Some(class_number) = read_notification_class_number(class_object) else {
-            continue;
-        };
-        if class_number == notification_class && matching.replace(class_object).is_some() {
-            return Err(operational_problem(
-                event_object_identifier,
-                EventSummaryFault::DuplicateClass(notification_class),
-            ));
-        }
-    }
-    let class_object = matching.ok_or_else(|| {
-        operational_problem(
-            event_object_identifier,
-            EventSummaryFault::MissingClass(notification_class),
-        )
-    })?;
-
-    let PropertyValue::List(priorities) = read_required(
-        class_object,
-        event_object_identifier,
-        PropertyIdentifier::PRIORITY,
-    )?
-    else {
-        return Err(operational_problem(
-            event_object_identifier,
-            EventSummaryFault::PriorityNotList,
-        ));
-    };
-    let [offnormal, fault, normal] = priorities.as_slice() else {
-        return Err(operational_problem(
-            event_object_identifier,
-            EventSummaryFault::PriorityNotThree,
-        ));
-    };
-
-    Ok([
-        read_priority_coordinate(
-            event_object_identifier,
-            offnormal,
-            EventTransition::ToOffnormal,
-        )?,
-        read_priority_coordinate(event_object_identifier, fault, EventTransition::ToFault)?,
-        read_priority_coordinate(event_object_identifier, normal, EventTransition::ToNormal)?,
-    ])
-}
-
-fn read_notification_class_number(object: &dyn BACnetObject) -> Option<u32> {
-    match object
-        .read_property(PropertyIdentifier::NOTIFICATION_CLASS, None)
-        .ok()?
-    {
-        PropertyValue::Unsigned(value) => u32::try_from(value).ok(),
-        _ => None,
-    }
-}
-
-fn read_priority_coordinate(
-    object_identifier: ObjectIdentifier,
-    value: &PropertyValue,
-    transition: EventTransition,
-) -> Result<u32, EventSummaryProblem> {
-    match value {
-        PropertyValue::Unsigned(priority) if *priority <= 255 => Ok(*priority as u32),
-        PropertyValue::Unsigned(_) => Err(operational_problem(
-            object_identifier,
-            EventSummaryFault::PriorityOver255(transition),
-        )),
-        _ => Err(operational_problem(
-            object_identifier,
-            EventSummaryFault::PriorityNotUnsigned(transition),
-        )),
-    }
 }
 
 fn operational_problem(

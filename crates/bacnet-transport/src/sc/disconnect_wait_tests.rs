@@ -1,8 +1,9 @@
 //! A node that sends a Disconnect-Request waits for its answer before it
-//! closes, as the requester does in Annex AB.6.2.2, for at most the close
-//! grace (#2520): `stop`, a primary restore leaving the failover hub, and a
-//! retired outbound direct link. Tokio's paused clock and sockets that
-//! record each close.
+//! closes, as the requester does in Annex AB.6.2.2 (#2520): `stop`, a
+//! primary restore leaving the failover hub, and a retired outbound direct
+//! link, each here with the default disconnect wait, the 1 s close grace
+//! (`port_status_tests.rs` has longer ones, #2852). Tokio's paused clock
+//! and sockets that record each close.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,12 +11,13 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use crate::port::TransportPort;
-use crate::sc::close_test_support::{Probe, eventually, recorder};
+use crate::sc::close_test_support::{Probe, recorder};
 use crate::sc::data_attribute_tests::hub_accept;
 use crate::sc::{
     CLOSE_GRACE, ScDisconnectCause, ScEvent, ScReconnectConfig, ScTransport, WebSocketPort,
 };
 use crate::sc_frame::{ScFunction, ScMessage, decode_sc_message, encode_sc_message};
+use bacnet_test_support::wait_until;
 
 const NODE_VMAC: [u8; 6] = [0x01; 6];
 
@@ -48,7 +50,7 @@ async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &ack);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// The cause of the one `Disconnected` event.
@@ -165,7 +167,10 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
         tokio::time::sleep(ANSWER_AFTER).await;
         assert_eq!(failover_probe.closes(), [], "closed before the ACK");
         send_ack(&failover_probe.hub, request.message_id).await;
-        eventually("the failover close", || !failover_probe.closes().is_empty()).await;
+        wait_until("the failover close", async || {
+            !failover_probe.closes().is_empty()
+        })
+        .await;
         assert!(asked.elapsed() < CLOSE_GRACE, "{:?}", asked.elapsed());
         assert_eq!(failover_probe.closes(), [Some(1000)]);
         transport.stop().await.unwrap();
@@ -175,13 +180,19 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
 /// A retired outbound direct link waits for its Disconnect-ACK too.
 #[tokio::test(start_paused = true)]
 async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
-    use crate::sc::direct_membership::{DirectMembership, DirectRole};
+    use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
     use crate::sc::direct_pool::PooledDirect;
     use crate::sc::direct_socket::DirectSocket;
     let (socket, probe) = recorder();
     let owner = Arc::new(DirectMembership::default());
     let member = owner
-        .reserve([2; 16], [2; 6], [1; 16], [1; 6], DirectRole::Outbound, 16)
+        .reserve(
+            Claim::unverified([2; 16], [2; 6]),
+            [1; 16],
+            [1; 6],
+            DirectRole::Outbound,
+            16,
+        )
         .unwrap()
         .commit();
     let permits = Arc::new(tokio::sync::Semaphore::new(1));
@@ -193,6 +204,7 @@ async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
         None,
         (1476, 1476),
         (30_000, 60_000),
+        CLOSE_GRACE,
     );
     pooled.member.retire();
     let request = disconnect_request(&probe.hub).await;
@@ -270,7 +282,7 @@ async fn a_stop_held_up_by_a_silent_direct_peer_never_redials_the_hub() {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &ack);
-        probe.hub.send(&buf).await.unwrap();
+        probe.hub.send(buf.freeze()).await.unwrap();
     });
     sent.unwrap();
     assert_eq!(peers.lock().unwrap().len(), 1, "the direct link is up");
@@ -299,7 +311,7 @@ async fn send(hub: &crate::sc::LoopbackWebSocket, function: ScFunction, id: u16,
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &message);
-    hub.send(&buf).await.unwrap();
+    hub.send(buf.freeze()).await.unwrap();
 }
 
 /// While `stop` waits for its Disconnect-ACK, no Heartbeat-Request goes

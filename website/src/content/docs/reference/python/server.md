@@ -4,7 +4,7 @@ description: "BACnetServer, its policies and counters, and ScHub, generated from
 ---
 
 :::note[On `dev` after the release]
-This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.15.0 that the released wheel doesn't have. The [v0.15.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.15.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the type stub on the `dev` branch and tracks the next release, so it can list classes, methods and keywords merged after v0.16.0 that the released wheel doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 The server, its policies and counters, and the BACnet/SC hub. The [Python reference](/rusty-bacnet/reference/python/) lists every group. Each page opens with its main classes, then the other classes, the dictionaries (`TypedDict`) and the type aliases, in stub order.
@@ -75,6 +75,10 @@ name (the adapter friendly name on Windows), resolved once, at
 construction, to one usable IPv4 address; `broadcast_address` is not
 derived from it. See "Selecting an interface" in docs/python-api.md.
 
+Properties:
+
+- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
+
 ### BACnetServer.__init__
 
 ```python
@@ -118,6 +122,7 @@ def __init__(
     max_unconfirmed_in_flight_per_peer: int = 8,
     confirmed_recovery_reserve: int = 4,
     max_recovery_in_flight_per_peer: int = 1,
+    max_segmented_responses_per_peer: int = 8,
     rpm_max_result_elements: int = 256,
     rpm_max_service_ack_bytes: int = 16384,
     alarm_summary_max_objects: int = 4096,
@@ -139,6 +144,7 @@ def __init__(
     registered_network_port: Optional[int] = None,
     cov_policy: CovPolicy | None = None,
     time_sync_policy: TimeSyncPolicy | None = None,
+    password_throttle: PasswordThrottle | None = None,
     utc_offset_minutes: int = 0,
     daylight_savings: bool = False,
     clock_zone_writable: bool = False,
@@ -155,12 +161,35 @@ def __init__(
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
     router: Optional[BACnetRouter] = None,
+    protocol_revision: int = 22,
+    sc_key_exchange: ScKeyExchangePolicy | None = None,
+    sc_peer_chain_limit: int | None = None,
+    sc_hub_name_check: ScHubNameCheck | None = None,
+    sc_hub_key_pins: Sequence[str] | None = None,
+    sc_authentication: ScAuthenticationPolicy | None = None,
 ) -> None
 ```
+
+`sc_key_exchange` (#2871, SC only, else ValueError): the TLS
+key-exchange policy of every hub dial, an `ScKeyExchangePolicy`
+name; any other value raises ValueError. None, the default, is
+`"prefer-hybrid"`.
+
+`sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
+`sc_hub_key_pins` (#2855), and `sc_authentication` (#2872),
+each SC only, else ValueError: as on `BACnetClient`.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
 ValueError here. None configures no password.
+
+`password_throttle` (keyword-only, default None: the defaults): a
+`PasswordThrottle` dict for the throttle on wrong `dcc_password`
+and `reinit_password` guesses (#2915), which is always on. A
+source out of guesses gets PASSWORD\_FAILURE for the right password
+too until a token comes back. A key it doesn't have, or a value of
+the wrong type, raises TypeError; a negative or oversized integer
+OverflowError; a value out of range ValueError.
 
 `transport="router"` with `router` (a `BACnetRouter` built
 with `application="client_and_server"`): host the device on the
@@ -183,6 +212,17 @@ router's networks, isolated ports included (#2601); a recipient
 that names one network's number reaches that network alone.
 `apdu_segment_timeout_ms` must be under 60000. `router` without
 `transport="router"`, or the reverse, raises ValueError.
+
+`protocol_revision` (keyword-only, default 22): the
+Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
+Device's Protocol\_Revision reads it, and
+Protocol\_Object\_Types\_Supported has the length that revision gives
+it: 63 bits at 22 and 23, 65 at 24. An `add_*` call for something
+a later revision added raises ValueError naming the revision to
+claim: `add_color` and `add_color_temperature`, and a lighting
+output's trim and colour keywords, need `protocol_revision=24`.
+Any other integer raises ValueError naming the three, and so does 24
+with `transport="sc"` for now (#2852): claim 23 there.
 
 `on_reinitialize` (default None): carry out ReinitializeDevice
 (#1566). It is called with a `ReinitializeRequest` once a request
@@ -669,6 +709,7 @@ def add_schedule(
     weekly_schedule: Optional[list[list[TimeValue]]] = None,
     exception_schedule: Optional[list[SpecialEvent]] = None,
     effective_period: Optional[tuple[BACnetDate, BACnetDate]] = None,
+    write_every_scheduled_action: bool = False,
 ) -> None
 ```
 
@@ -683,6 +724,20 @@ specific or wholly unspecified (the default covers every date). What
 the Schedule refuses, such as a time given twice in a day, a value
 that isn't primitive or a priority outside 1 to 16, raises
 BacnetProtocolError and nothing is registered.
+
+`write_every_scheduled_action` sets Write\_Every\_Scheduled\_Action,
+which protocol revision 24 added: with it True the Schedule writes
+its references each time another time-value or Schedule\_Default
+comes into effect, a clock change included, even when the value is
+the one already written (a NULL entry is an action too: one that
+hands control to Schedule\_Default writes it again, and an
+exception's NULL that hands control back to a weekly entry already
+in effect writes that entry's value again, so an exception made only
+of NULLs rewrites the weekly value at each of its entries); False
+writes only a change of value. A
+server claiming 24 serves the property (False unless set, and
+writable); below 24 it has none, and True raises ValueError naming
+24.
 
 ### BACnetServer.add_date_value
 
@@ -917,11 +972,17 @@ the record. Read the records with `read_range`.
 `total_record_count` seeds Total\_Record\_Count as on
 `add_trend_log`.
 
-`storage_path` keeps the log in `<storage_path>.slot0` and
-`.slot1`. It is a `str`; a `pathlib.Path` raises TypeError. The
-log commits a snapshot every 100 records or, while it changes, once a
-minute, and once more at `stop()`, so a power loss costs at most
-about a minute of records; a failed commit is retried. A log reopened
+`storage_path` keeps the log in `<storage_path>.slot0`,
+`.slot1`, `.journal` and `.lock`. It is a `str`; a
+`pathlib.Path` raises TypeError. Each record is appended to the
+journal as the log takes it, and the journal is synchronized every
+100 records or, while the log changes, once a minute, and once more
+at `stop()`: a power loss costs at most about a minute of records,
+and a process that dies loses only the few records not yet written.
+Storage that fails is retried with the whole log. One process opens
+a log at a time; back the four files up and restore them together,
+with the server stopped. Files that 0.16 wrote are upgraded at the
+first open, and 0.16 then refuses them. A log reopened
 from those files serves its saved records, Total\_Record\_Count,
 BUFFER\_READY counts and Notification\_Threshold, Enable,
 Stop\_When\_Full and every setting a peer can write, Notification\_Class,
@@ -934,10 +995,15 @@ and stopped); the saved state wins over the keyword arguments.
 `buffer_size` wins over the saved Buffer\_Size: a smaller one keeps
 the newest records. A durable Trend Log Multiple holds at most 15848
 records (178426 for an Event Log, 828251 for a Trend Log); a larger
-`buffer_size`, or a file pair that can't be read or holds another
-object's state, raises BacnetError. To tell whether a log will
-reopen, check whether either slot file exists before the call. The
-files outlive the log: one added again on them reopens.
+`buffer_size`, or files that can't be read, that another process
+has open or that hold another object's state, raise BacnetError. To
+tell whether a log will
+reopen, check before the call whether either slot file exists and is
+not empty: a first start that was cut short can leave both empty. The
+files outlive the log: one added again on them reopens. One log has
+the files open at a time; `await server.stop()` lets go of them,
+so a server built after it can add the log again at once. A stopped
+server's logs store nothing more.
 
 ### BACnetServer.add_event_log
 
@@ -1058,7 +1124,13 @@ def add_audit_reporter(self, instance: int, name: str) -> None
 ### BACnetServer.configure_audit_recipient
 
 ```python
-def configure_audit_recipient(self, recipient: AuditRecipientInput) -> None
+def configure_audit_recipient(
+    self,
+    recipient: AuditRecipientInput,
+    *,
+    audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
+    auditable_operations: int | None = None,
+) -> None
 ```
 
 Provision the copied Device-owned recipient before startup.
@@ -1070,6 +1142,12 @@ add\_device\_binding independently. Missing Device routes start with
 CONFIGURATION\_ERROR; live changes require usable old and new routes.
 This setter freezes at ownership transfer. Use Device property writes
 after start for atomic old/new delivery. No NULL recipient sentinel.
+
+The Device serves Audit\_Level and Auditable\_Operations beside the
+recipient, both writable. audit\_level and auditable\_operations take
+the forms add\_analog\_value takes; each left out keeps its default:
+"default", which inherits the Reporter's level, and every operation
+but READ, NOTIFICATION and SUBSCRIPTION.
 
 ### BACnetServer.configure_audit_reporters
 
@@ -1330,7 +1408,9 @@ Trim\_Fade\_Time, set in milliseconds (0 to 86400000) by
 `trim_fade_time`; without a trim none of the three rows is served.
 A value out of range raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
 The colour keywords are as on `add_binary_lighting_output`, and the
-profile keywords as on `add_analog_input`.
+profile keywords as on `add_analog_input`. The trim and colour
+keywords need a server made with `protocol_revision=24`
+(ValueError otherwise, #2846).
 
 ### BACnetServer.add_binary_lighting_output
 
@@ -1360,7 +1440,8 @@ a `color_reference` (ValueError otherwise). `color_override=False`
 on its own means no override. A reference to another object type raises
 BacnetProtocolError (VALUE\_OUT\_OF\_RANGE). All three rows take writes;
 `lighting_color` follows them. Profile keywords as on
-`add_analog_input`.
+`add_analog_input`. The three colour keywords need a server made
+with `protocol_revision=24` (ValueError otherwise, #2846).
 
 ### BACnetServer.add_color
 
@@ -1405,6 +1486,10 @@ NO\_SPACE\_TO\_WRITE\_PROPERTY past 16 KiB. `clear_written_default`
 leaves a saved Description in place. A file that doesn't load
 raises BacnetError.
 
+The Color object type came with Protocol\_Revision 24: on a server
+made without `protocol_revision=24` this raises ValueError, before
+any file is opened (#2846).
+
 ### BACnetServer.add_color_temperature
 
 ```python
@@ -1435,7 +1520,8 @@ clamped to them. A value out of range raises BacnetProtocolError.
 `default_color_temperature` (4000 unless given, clamped to the
 limits), `storage_path` and `clear_written_default` work as on
 `add_color`, with 0 keeping the temperature from before the
-restart; the file keeps a written Description the same way.
+restart; the file keeps a written Description the same way. It
+needs `protocol_revision=24` as `add_color` does (#2846).
 
 ### BACnetServer.add_channel
 
@@ -1952,10 +2038,17 @@ def add_elevator_group(
     instance: int,
     name: str,
     machine_room_id: Optional[ObjectIdentifier] = None,
+    *,
+    members: Optional[list[ObjectIdentifier]] = None,
 ) -> None
 ```
 
 Add an Elevator Group; machine\_room\_id must be a Positive Integer Value.
+
+members fills Group\_Members with lifts or escalators; any other
+object type raises BacnetProtocolError (VALUE\_OUT\_OF\_RANGE).
+Group\_Mode, Landing\_Calls and Landing\_Call\_Control are served only
+while one member is a Lift.
 
 ### BACnetServer.add_escalator
 
@@ -2242,6 +2335,61 @@ a `network_number` of 65535, an `apdu_length` under 50, an empty
 `ip_address`; OverflowError for a number too large for its type;
 RuntimeError once the server has started.
 
+### BACnetServer.add_sc_network_port
+
+```python
+def add_sc_network_port(
+    self,
+    instance: int,
+    name: str,
+    *,
+    network_number: int = 0,
+    apdu_length: int = 1476,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
+    hub: ScHub | None = None,
+    hub_accept_uris: list[str] | None = None,
+) -> None
+```
+
+Add the server's BACnet/SC Network Port (#2852).
+
+Only for `transport="sc"`: the port's VMAC is `sc_vmac`. At
+start the port is lent the link's view, so its MAC\_Address is the
+VMAC the link connected with, which a hub's duplicate refusal can
+change. Network\_Type reads 64, a proprietary value, below protocol
+revision 24; this server does not claim 24 on BACnet/SC yet.
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances the
+port's certificate rows point at: one, a pair and one, all four
+distinct, each left out keeping its default (4194299, (4194300,
+4194301) and 4194302). Raises ValueError on another transport,
+without a 6-byte `sc_vmac` and for a repeated or unaddressable
+File instance; BacnetProtocolError
+for a `network_number` of 65535 or an `apdu_length` under 50;
+RuntimeError once the server has started.
+
+`hub`, a running `ScHub` this device hosts, is lent to the port
+as its hub function: the port serves the hub's connections
+(`ScHubFunctionConnection`) and the requests it refused
+(`ScFailedConnectionRequest`), and `hub_accept_uris`, the URIs
+nodes reach the hub by (informational; at most 16 printable ASCII
+URIs of 256 octets, none with user information). The port gets a
+read-only view of the hub's records, never a way to change the hub.
+The view keeps that run's records: after the hub stops it serves
+them as ended, and a hub started again is not followed. The records
+are dated by the server's clock; a hub lent to two servers is dated
+by the clock of the server that lent it last. Every
+reader of the port learns the address, VMAC and device UUID of
+each node the hub accepted and of each peer it refused; a site that
+must not show them does not lend the hub. The rows are served at
+protocol revision 24, which BACnet/SC still refuses. Raises
+BacnetStateError (a RuntimeError) for a hub not running, and
+ValueError for `hub_accept_uris` without a hub or one the row
+can't show. A lend never waits for the hub, so a `status()` call
+in flight doesn't hold it up.
+
 ### BACnetServer.start
 
 ```python
@@ -2293,6 +2441,13 @@ no limit, until every save those objects queued has run, so storage
 holds what they serve. While storage holds it up, a warning naming the
 objects still saving is logged after 5 s and every 30 s after that.
 
+A log that keeps its records in files lets go of them here, so the
+same files can be opened again when stop() returns. When a log's
+storage failed and could not be written again by then, the files
+may hold less than the log served: stop() still stops everything and
+frees the files, then raises BacnetError naming each such log.
+Call stop() again, which then returns, to finish the shutdown.
+
 ### BACnetServer.local_address
 
 ```python
@@ -2340,8 +2495,9 @@ property returns: a Group's Present\_Value is rebuilt from its
 members, Device instance 4194303 names this server's Device, and the
 Device's COV subscription lists are live. Its Device\_Address\_Binding
 is a list with one `"address_binding"` element per device binding
-the server holds (each `add_device_binding`, and each device whose
-I-Am it heard in the last ten minutes): a mapping of
+the server holds (each `add_device_binding`, and each device that
+answered the server's own Who-Is, while heard from in the last ten
+minutes; an I-Am the server did not ask for lists nothing): a mapping of
 `device_identifier`, `network_number` (0 on this network) and
 `mac_address`. An unknown object or
 property raises `BacnetProtocolError` with the network error, and a
@@ -2943,7 +3099,38 @@ Sample completed admitted DCC handlers; zero on each new server lifetime.
 Accepted means state/timer commit, not response delivery. Independent
 samples are not an atomic aggregate. Excludes incomplete cancellation,
 duplicates, pre-handler rejection and timer expiry. No trace bridge or
-subscriber installation. Raises RuntimeError before start/after stop.
+subscriber installation. `throttled_total` counts the requests
+`password_throttle` refused without comparing the password (#2915).
+Raises RuntimeError before start/after stop.
+
+### BACnetServer.reinit_outcome_counters
+
+```python
+def reinit_outcome_counters(self) -> Awaitable[ReinitOutcomeCounters]
+```
+
+Sample ReinitializeDevice password refusals; zero on each new server lifetime (#2915).
+
+`password_failure_total` counts wrong or missing passwords,
+`throttled_total` the requests `password_throttle` refused without
+comparing the password. A request that fails to decode is not
+counted. Independent samples are not an atomic aggregate. Raises
+RuntimeError before start/after stop.
+
+### BACnetServer.device_binding_conflicts
+
+```python
+def device_binding_conflicts(self) -> Awaitable[int]
+```
+
+Count the server's Who-Is for a device that two or more stations answered.
+
+None of them was bound (#2825), and each is logged with the device
+and the stations: a first contact's Who-Is, a lapsed binding's, or
+the broadcast of a binding check's second read, when a station other
+than the one claiming the device answered it. The device is asked
+again later; a configured `add_device_binding` settles it. Zero at
+each start. Raises RuntimeError before start and after stop.
 
 ### BACnetServer.sc_npdu_drop_counts
 
@@ -2955,6 +3142,17 @@ Copy SC ingress counters; requires a started SC owner.
 
 Available while disconnected. Each call returns an independent dictionary;
 a new transport starts fresh counters. No network I/O is performed.
+
+### BACnetServer.sc_peer_info
+
+```python
+def sc_peer_info(self) -> Awaitable[ScPeerInfo | None]
+```
+
+Observe the accepted active SC Hub without I/O, as
+`BACnetClient.sc_peer_info()` does (#2889); None while disconnected.
+RuntimeError for non-SC or stopped servers. Historical results own
+data only. Observation time is not certificate validation time.
 
 ### BACnetServer.request_admission_counters
 
@@ -3005,8 +3203,14 @@ length), neither all zero nor all ff (ValueError). CA presence remains first,
 then VMAC validation, then UUID. No certificate-to-identity binding is implied.
 
 Admission and timeout policy is constructor-validated, before bind:
-`max_clients`/`max_handshakes` caps (zero/overflowing raise ValueError,
-negative values raise OverflowError); `admission_policy` is the static
+`max_clients`/`max_handshakes`/`max_handshakes_per_source` caps
+(zero/overflowing raise ValueError, negative values raise OverflowError);
+`max_handshakes_per_source` (default 8) caps unregistered connections
+from one source address, checked first at accept but only while the hub
+holds at least half of `max_handshakes` of them, so a burst from one
+site reaches a quiet hub (#2914). A source is an IPv4 address, the /64
+of an off-link IPv6 address, or the whole address of a link-local peer
+or one in the hub's own /64; `admission_policy` is the static
 string `"allow_all"` (default), `"deny_all"` or
 `"deny_uuid_replacement"` (unknown strings raise
 ValueError, non-strings including callables raise TypeError — no Python
@@ -3034,6 +3238,8 @@ cleanup and graceful shutdown stay separate. Unicast counters keep their scope.
 These values must be positive whole milliseconds \<=2\*\*63-1 and fit the native
 monotonic clock. Broadcast sender/global burst/per-second settings use native
 token buckets: bounds 1..=(2\*\*64-1)//1\_000\_000\_000, silent drops, existing counters.
+The sender budget is per client certificate (#2900): reconnects and parallel
+connections under one certificate share it, and so do clients that share one.
 All are constructor-validated before I/O. Negative/over-u64 integers raise
 OverflowError, nonintegers TypeError, other invalid bounds ValueError.
 `certificate_bindings=None` retains CA-valid admission. A nonempty group
@@ -3042,6 +3248,32 @@ existing admission\_policy can further deny. Shared native validation rejects
 overlapping ownership and local Hub VMAC conflicts before PEM I/O/bind.
 Inputs are copied; status/repr/errors do not expose certificate contents.
 This is installation policy, not end-to-end relayed authentication.
+`key_exchange` (#2871) is the TLS key-exchange policy of every accepted
+connection, an `ScKeyExchangePolicy` name (ValueError otherwise);
+`status()` reports it with the sessions by kind and `sessions()`
+lists what each client negotiated.
+`authentication` (#2872) is the TLS authentication policy of every
+accepted connection, an `ScAuthenticationPolicy` name (ValueError
+otherwise). `"ml-dsa-required"` needs
+`key_exchange="hybrid-required"` (ValueError otherwise) and ML-DSA-65
+or ML-DSA-87 files for `ca_cert`, `cert` and `key`, checked at
+`start()`; a client of another kind is refused and counted in
+`status()["outcomes"]["authentication_refusals"]`.
+`peer_chain_limit` (#2891, default 4, 1 to 16, ValueError outside
+that) is how many certificates a client may present, its own included:
+a longer chain is refused before any of it is checked and counted in
+`status()["outcomes"]["peer_chain_refusals"]`. It counts
+certificates, not bytes.
+`control_rate_limit` (#2034, default None: the BACnet/SC transports'
+256 then 32 a second) is `(burst, per_second)`, the network-layer
+messages each client certificate may have relayed back to back and then
+each second. The burst must be 1 to 4096 and the rate at least 1
+(ValueError otherwise; negative values raise OverflowError). A message
+over its certificate's budget is dropped before relay, unicast or
+broadcast, spends no broadcast budget, and counts in
+`status()["outcomes"]["control_rate_drops"]`. APDUs are never
+charged. Reconnects and parallel connections under one certificate
+share its budget, and so do clients that share a certificate.
 `stop()` is forceful and idempotent; `shutdown_gracefully()` runs the
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
@@ -3060,6 +3292,7 @@ def __init__(
     device_uuid: Optional[Union[bytes, bytearray]] = None,
     max_clients: int = 256,
     max_handshakes: int = 256,
+    max_handshakes_per_source: int = 8,
     admission_policy: Literal["allow_all", "deny_all", "deny_uuid_replacement"] = "allow_all",
     graceful_disconnect_ack_ms: int = 5000,
     graceful_ws_close_ms: int = 5000,
@@ -3076,8 +3309,12 @@ def __init__(
     broadcast_sender_per_second: int = 128,
     broadcast_global_burst: int = 4096,
     broadcast_global_per_second: int = 512,
+    control_rate_limit: tuple[int, int] | None = None,
     relay_send_budget_ms: int = 5000,
     certificate_bindings: Sequence[ScHubCertificateBinding] | None = None,
+    key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    peer_chain_limit: int = 4,
+    authentication: ScAuthenticationPolicy = "any-supported",
 ) -> None
 ```
 
@@ -3112,6 +3349,16 @@ def status(self) -> Awaitable[ScHubStatus]
 ```
 
 Bounded redacted snapshot (RuntimeError before start/after stop).
+
+### ScHub.sessions
+
+```python
+def sessions(self) -> Awaitable[list[ScHubSession]]
+```
+
+What each registered client's TLS handshake negotiated (#2871),
+ordered by VMAC: one entry per client, so at most `max_clients`.
+RuntimeError before start and after stop.
 
 ### ScHub.__aenter__
 
@@ -3337,6 +3584,18 @@ Keys:
 - `password_failure_total: int`
 - `deprecated_denied_total: int`
 - `malformed_total: int`
+- `throttled_total: int`
+
+## ReinitOutcomeCounters
+
+`class ReinitOutcomeCounters(TypedDict)`
+
+ReinitializeDevice password refusals (#2915): independent u64 lifetime totals, saturating at 2\*\*64-1; not an audit log.
+
+Keys:
+
+- `password_failure_total: int`
+- `throttled_total: int`
 
 ## ScNpduDropCounts
 
@@ -3378,6 +3637,8 @@ Keys:
 - `abort_admitted_total: int`
 - `confirmed_fallback_dropped_total: int`
 - `abort_shutdown_rejected_total: int`
+- `segmented_global_overloaded_total: int`
+- `segmented_peer_overloaded_total: int`
 
 ## ScHubOutcomeCounts
 
@@ -3390,16 +3651,22 @@ Keys:
 - `uuid_replacements: int`
 - `vmac_collision_rejections: int`
 - `registered_capacity_rejections: int`
+- `source_handshake_accept_drops: int`: TCP accepts dropped because their source address already held `max_handshakes_per_source` unregistered connections while the hub held at least half of `max_handshakes` (#2914). Checked first, so these are not also counted in the two drops below.
 - `total_active_accept_drops: int`
 - `handshake_accept_drops: int`
 - `tls_timeouts: int`
 - `websocket_timeouts: int`
+- `websocket_upgrade_refusals: int`: WebSocket upgrades the hub refused (#2888): no BACnet/SC hub subprotocol offered, counted once the hub's 400 answer is written, or a request that is not a valid upgrade (method, HTTP version, a missing or malformed upgrade header or key, an unparseable request, or one too large or split across many small reads). Timeouts, a peer that resets before the 400 is written and a peer that ends the connection mid-request are not counted here.
 - `connect_timeouts: int`
 - `unicast_no_target: int`
 - `unicast_target_limit: int`
 - `unicast_send_timeout: int`
 - `unicast_send_error: int`
 - `heartbeat_retirements: int`
+- `key_exchange_refusals: int`: Handshakes refused because the client offered no group the hub's key-exchange policy allows (#2871).
+- `peer_chain_refusals: int`: Handshakes refused because the client presented more certificates than the hub's `peer_chain_limit` (#2891), counted before any of them was checked.
+- `authentication_refusals: int`: Handshakes refused under the hub's `authentication` policy (#2872): a client whose certificates or handshake signature are not of a kind the policy verifies, or that offered no scheme it allows.
+- `control_rate_drops: int`: Network-layer messages over their client certificate's budget under the hub's `control_rate_limit` (#2034), dropped before relay, unicast or broadcast alike. APDUs are never charged.
 
 ## ScHubStatus
 
@@ -3409,15 +3676,35 @@ Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps).
 
 Keys:
 
+- `key_exchange_policy: ScKeyExchangePolicy`
+- `key_exchange_policy_note: str | None`
+- `key_exchange_fips_fallback: bool`: True when the policy is `"classical-only"` because the TLS library's FIPS module cannot run ML-KEM on this CPU.
+- `authentication_policy: ScAuthenticationPolicy`: The hub's authentication policy (#2872).
+- `authentication_policy_note: str | None`: Set for a policy other than the default: what it refuses.
+- `hybrid_sessions: int`
+- `classical_sessions: int`
 - `listening: bool`
 - `max_clients: int`
 - `max_handshakes: int`
+- `max_handshakes_per_source: int`
 - `client_count: int`
 - `handshake_count: int`
 - `admin_denied: int`
 - `broadcast_sender_exhausted: int`
 - `broadcast_global_exhausted: int`
 - `outcomes: ScHubOutcomeCounts`
+
+## PasswordThrottle
+
+```python
+PasswordThrottle = TypedDict(
+    "PasswordThrottle",
+    {"per_source": tuple[int, int], "global": tuple[int, int], "max_sources": int},
+    total=False,
+)
+```
+
+BACnetServer(password\_throttle=...): the throttle on wrong DCC and ReinitializeDevice passwords (#2915), checked at construction; omitted keys keep their defaults. `per_source` and `global` are `(capacity, refill_interval_ms)` token buckets: capacity 1 to 65535, interval 1 to 86400000 ms. Each wrong or missing password spends a token from its source's bucket and from the global one; while either is empty, the source's requests get PASSWORD\_FAILURE whatever the password, the right one included. Defaults: 5 per source, one back a minute; 50 across the server, one back every 6 s. `max_sources` (1 to 65536, default 256) caps the table of sources; a new source past it replaces the one whose last wrong password is oldest. A source is the routed requester when a router relayed the request, else the link address. The throttle is always on, and applies only to a service with a configured password. The global bucket is there because source addresses can be forged; the price is that while an attacker keeps it empty, the operator's right password is refused too. Likewise, forging one operator's address keeps that operator out with a wrong password per refill interval. Declared in this form because `global` is a Python keyword.
 
 ## ReinitializeHandler
 

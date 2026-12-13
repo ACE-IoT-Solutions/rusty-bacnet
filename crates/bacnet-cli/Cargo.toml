@@ -15,6 +15,12 @@ categories = ["command-line-utilities", "network-programming"]
 name = "bacnet"
 path = "src/main.rs"
 
+# CI's `cargo machete` (#2925). crossterm is named below only to turn on its
+# `event-stream` feature; the code reaches it as `ratatui::crossterm`, so no
+# source file names the crate itself.
+[package.metadata.cargo-machete]
+ignored = ["crossterm"]
+
 [dependencies]
 bacnet-npdu = { workspace = true }
 bacnet-bip-core = { workspace = true, optional = true }
@@ -32,8 +38,8 @@ bytes = { workspace = true, features = ["std"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "signal"] }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
 comfy-table = "7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -54,7 +60,8 @@ if-addrs = { version = "0.15", optional = true }
 pcap = { version = "2", optional = true }
 # `termination`: `capture` stops on SIGTERM and SIGHUP as on Ctrl-C (#2783).
 ctrlc = { version = "3", optional = true, features = ["termination"] }
-libc = { version = "0.2", optional = true }
+# Capture's timestamps, and the TUI's non-blocking file opens.
+libc = { workspace = true, optional = true }
 owo-colors = "4.3.0"
 
 # Terminal UI (`bacnet tui`). ratatui without its calendar widget (which pulls
@@ -62,7 +69,9 @@ owo-colors = "4.3.0"
 # the other backends would lock about 60 crates that are never built.
 # crossterm is the version ratatui re-exports; it is named here only to turn
 # on `event-stream`, and the code imports it as `ratatui::crossterm`.
-ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache"] }
+# `unstable-rendered-line-info` (no dependencies) gives `Paragraph::line_count`,
+# which sizes the write dialogs to the rows their word wrap takes (#2985).
+ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 crossterm = { version = "0.29", optional = true, features = ["event-stream"] }
 futures-util = { workspace = true, optional = true }
 # The capture screen's decode tree (#971).
@@ -77,16 +86,26 @@ bacnet-ops = { workspace = true, features = ["test-support"] }
 # Existing filesystem fault-injection hooks used by safety tests.
 bacnet-tool = { workspace = true, features = ["test-support"] }
 bacnet-objects = { workspace = true, features = ["std"] }
-bacnet-server.workspace = true
+# The server's own AtomicReadFile and AtomicWriteFile, for the file
+# command's round-trip test (#2924).
+bacnet-server = { workspace = true, features = ["test-support"] }
 # The source a local write takes (`write::local::LocalCommandSource`).
 bacnet-device-core = { workspace = true, features = ["std"] }
+# The tests' certificates (#2917); rcgen itself only for the sc-check
+# report tests, whose certificates carry hand-made contents.
+bacnet-test-pki.workspace = true
 rcgen.workspace = true
+# The tests' deadlines (#2917).
+bacnet-test-support.workspace = true
 futures-util.workspace = true
 insta = "1.48"
 proptest.workspace = true
 # The scripted MS/TP ring the monitor screen's tests play (#970).
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+# The TLS 1.2 acceptor of the handshake-refusal test: library builds leave
+# TLS 1.2 out since #2880, so a run of this crate alone needs it here.
+rustls = { workspace = true, features = ["tls12"] }
 
 # The MS/TP one-shot test's pseudo-terminal pair (#969).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -112,6 +131,9 @@ tui = [
     "dep:directories",
     "dep:if-addrs",
     "dep:tui-tree-widget",
+    # O_NONBLOCK, so the profile checks and the editor's pin file open a
+    # FIFO or a terminal without waiting for its other end (#2903).
+    "dep:libc",
 ]
 sc-tls = [
     "bacnet-client/sc-tls",

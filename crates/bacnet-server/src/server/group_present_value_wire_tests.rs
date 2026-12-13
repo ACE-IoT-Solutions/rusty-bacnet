@@ -39,7 +39,7 @@ fn member(
 
 /// Split a Present_Value into its ReadAccessResult elements' octets.
 fn elements(present_value: &[u8]) -> Vec<Vec<u8>> {
-    ReadPropertyMultipleACK::decode(present_value)
+    ReadPropertyMultipleACK::decode(&bytes::Bytes::copy_from_slice(present_value))
         .unwrap()
         .list_of_read_access_results
         .iter()
@@ -98,7 +98,7 @@ async fn group_present_value_bip_wire_rebuilds_from_members() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

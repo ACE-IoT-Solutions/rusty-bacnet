@@ -72,6 +72,7 @@ mod direct_response;
 #[cfg_attr(docsrs, doc(cfg(feature = "ethernet")))]
 pub mod ethernet;
 mod io_context;
+pub mod link;
 mod local_addresses;
 pub mod loopback;
 pub mod mstp;
@@ -79,6 +80,7 @@ pub mod mstp;
 #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
 pub mod mstp_serial;
 mod npdu_channel;
+mod peer_text;
 pub mod port;
 mod port_ownership;
 /// Reruns a test whose reserved port another process takes (#2225).
@@ -91,7 +93,10 @@ mod port_ownership;
 #[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
 mod port_retry;
 mod principal;
-mod runtime_clock;
+mod rate_table;
+// Shared with the workspace's other crates; not API for applications.
+#[doc(hidden)]
+pub mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
 #[cfg(feature = "sc-tls")]

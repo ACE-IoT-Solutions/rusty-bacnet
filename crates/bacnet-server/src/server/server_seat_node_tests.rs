@@ -17,7 +17,7 @@ fn settings(client: bool) -> NodeDevice {
     NodeDevice {
         client,
         client_max_apdu_length: 480,
-        apdu_timeout_ms: 2_000,
+        apdu_timeout: std::time::Duration::from_secs(2),
         apdu_retries: 1,
     }
 }
@@ -31,7 +31,7 @@ fn device() -> ObjectIdentifier {
 }
 
 /// A seat that carries the node's settings, and its builder.
-async fn seated_builder(client: bool) -> (Node, SeatedServerBuilder<TestTransport>) {
+pub(super) async fn seated_builder(client: bool) -> (Node, SeatedServerBuilder<TestTransport>) {
     let (node, mut seat) = node().await;
     seat.node = Some(settings(client));
     let builder = BACnetServer::generic_builder()
@@ -41,7 +41,7 @@ async fn seated_builder(client: bool) -> (Node, SeatedServerBuilder<TestTranspor
 }
 
 /// `request` as the link hands it up from [`PEER`], under `invoke_id`.
-fn from_peer(
+pub(super) fn from_peer(
     invoke_id: u8,
     service_choice: ConfirmedServiceChoice,
     request: &[u8],

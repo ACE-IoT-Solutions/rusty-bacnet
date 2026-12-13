@@ -20,8 +20,9 @@
 //! The file tracks `dev`: it is regenerated whenever one of those sources
 //! changes, and the page says so. The freshness test in
 //! `tests/support_tables.rs` fails when the committed file differs from a
-//! fresh run; `cargo run -p bacnet-integration-tests --example support-tables`
-//! rewrites it.
+//! fresh run;
+//! `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`
+//! rewrites it (the feature is for the sample PICS written beside it).
 //!
 //! JSON objects are built through [`object`], which sorts their keys, so the
 //! output doesn't depend on whether serde_json's `preserve_order` feature is on
@@ -125,6 +126,7 @@ const PYTHON_OTHER_METHODS: &[&str] = &[
     "too_long_reject_drops",
     "below_minimum_reject_drops",
     "off_path_answer_drops",
+    "network_number_disagreements",
     "read_bdt",
     "write_bdt",
     "read_fdt",
@@ -169,7 +171,7 @@ pub fn generate(repo: &Path) -> Result<String> {
         (
             "generatedBy",
             json!(
-                "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --example support-tables`, do not edit"
+                "crates/bacnet-integration-tests/support_tables.rs; run `cargo run -p bacnet-integration-tests --features sc-tls --example support-tables`, do not edit"
             ),
         ),
         ("release", json!(release)),
@@ -205,7 +207,11 @@ pub fn site_release(site: &str) -> Result<String> {
 /// Each catalogue type, with whether CreateObject and DeleteObject reach it,
 /// as the PICS generator reports for a database holding the catalogue.
 fn object_types() -> Result<Vec<Value>> {
-    let mut db = ObjectDatabase::new();
+    // The catalogue's Device claims the highest revision, for its Color
+    // objects.
+    let mut db = ObjectDatabase::with_protocol_revision(
+        bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
+    );
     for object in bacnet_objects::catalogue::representatives() {
         db.add(object).map_err(|error| error.to_string())?;
     }

@@ -10,16 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bacnet_client::client::ClientConfig;
-use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck, decode_apdu, encode_apdu};
+use bacnet_encoding::apdu::{Apdu, ComplexAck, ErrorPdu, SimpleAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_services::read_property::ReadPropertyACK;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK, ReadResultElement};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, SentFrame, TestTransport};
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, ObjectType, PropertyIdentifier, UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+    UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -100,7 +101,7 @@ fn ao1_ack(slots: &[Vec<u8>]) -> ReadPropertyMultipleACK {
     let element = |property, value: Vec<u8>| ReadResultElement {
         property_identifier: property,
         property_array_index: None,
-        property_value: Some(value),
+        property_value: Some(value.into()),
         error: None,
     };
     ReadPropertyMultipleACK {
@@ -120,6 +121,20 @@ fn ao1_ack(slots: &[Vec<u8>]) -> ReadPropertyMultipleACK {
             ],
         }],
     }
+}
+
+/// AO:1's Priority_Array, read alone, as `slots` holds it.
+fn slots_ack(slots: &[Vec<u8>]) -> BytesMut {
+    let mut ack = BytesMut::new();
+    ReadPropertyACK {
+        object_identifier: ao1(),
+        property_identifier: PropertyIdentifier::PRIORITY_ARRAY,
+        property_array_index: None,
+        property_value: slots.concat(),
+    }
+    .encode(&mut ack)
+    .unwrap();
+    ack
 }
 
 /// The Device object's Object_Identifier, read by the wildcard instance,
@@ -178,7 +193,24 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             .unwrap();
         complex(ack)
     } else if request.service_choice == ConfirmedServiceChoice::READ_PROPERTY {
-        complex(identity_ack(identity?))
+        // A revert reads the slots first (#2968); anything else read alone
+        // is the identity read. No slots kept: no answer; one: an error.
+        match ReadPropertyRequest::decode(&request.service_request) {
+            Ok(read) if read.property_identifier == PropertyIdentifier::PRIORITY_ARRAY => {
+                match slots_at(slots, &frame.mac).as_slice() {
+                    [] => return None,
+                    [_] => Apdu::Error(ErrorPdu {
+                        invoke_id: request.invoke_id,
+                        service_choice: request.service_choice,
+                        error_class: ErrorClass::DEVICE,
+                        error_code: ErrorCode::OTHER,
+                        error_data: Default::default(),
+                    }),
+                    held => complex(slots_ack(held)),
+                }
+            }
+            _ => complex(identity_ack(identity?)),
+        }
     } else {
         if request.service_choice == ConfirmedServiceChoice::WRITE_PROPERTY
             && let Ok(write) = WritePropertyRequest::decode(&request.service_request)
@@ -188,7 +220,10 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             let at = held
                 .entry(frame.mac.to_vec())
                 .or_insert_with(|| vec![vec![0x00]; 16]);
-            at[usize::from(priority) - 1] = write.property_value;
+            // A slot list a test cut short keeps what it holds.
+            if let Some(slot) = at.get_mut(usize::from(priority) - 1) {
+                *slot = write.property_value;
+            }
         }
         Apdu::SimpleAck(SimpleAck {
             invoke_id: request.invoke_id,
@@ -260,8 +295,9 @@ async fn lab_with(identity: Option<u32>, numbered: bool) -> Lab {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();
@@ -414,11 +450,12 @@ async fn a_write_with_no_route_is_not_sent() {
     assert!(lab.sent.is_empty(), "nothing went out");
 }
 
-/// A ledger as a release before #2560 saved it: an entry with the device's
-/// instance and no address, field for field as that release's `Entry`
-/// serialised (an empty slot written at 12).
+/// An entry as a release before #2560 saved it: the device's instance and
+/// no address, field for field as that release's `Entry` serialised (an
+/// empty slot written at 12). Those releases wrote format 1, which is
+/// refused with entries now (#2988); format 2 still reads such an entry.
 const LEDGER_BEFORE_ADDRESSES: &str = r#"{
-  "version": 1,
+  "version": 2,
   "entries": [
     {
       "id": 1,
@@ -479,10 +516,14 @@ async fn a_ledger_from_before_addresses_loads_and_reverts_by_instance() {
     assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
     assert!(lab.sent.broadcasts().is_empty());
     let frames = lab.sent.unicasts();
-    let [write] = frames.as_slice() else {
+    // The slot read first (#2968), then the write, both at A.
+    let [read, write] = frames.as_slice() else {
         panic!("{frames:?}");
     };
-    assert_eq!(write.mac.as_slice(), A);
+    assert_eq!(
+        (read.mac.as_slice(), write.mac.as_slice()),
+        (&A[..], &A[..])
+    );
     assert!(desk.entries().is_empty(), "undone");
 }
 
@@ -524,7 +565,9 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
         ConfirmedServiceChoice::READ_PROPERTY,
         ConfirmedServiceChoice::WRITE_PROPERTY,
     );
-    assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+    // Asked which device it is, the slot read first (#2968), then written.
+    let sent = [(rp, A.to_vec()), (rp, A.to_vec()), (wp, A.to_vec())];
+    assert_eq!(requests(&lab.sent), sent);
 
     // A routed entry: one Who-Is, to its network, and nothing else.
     let routed = DeviceAddress::new(2, &[0x05]).unwrap();
@@ -556,6 +599,15 @@ mod place;
 
 #[path = "desk_policy_tests.rs"]
 mod policy;
+
+#[path = "desk_undo_tests.rs"]
+mod undo;
+
+#[path = "desk_ledger_tests.rs"]
+mod ledger_file;
+
+#[path = "desk_writer_tests.rs"]
+mod writers;
 
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the
@@ -626,4 +678,67 @@ async fn a_write_to_a_one_station_address_goes_there() {
         let reopened = crate::safety::ledger::Ledger::open(dir.path()).unwrap();
         assert_eq!(reopened.entries()[0].address.as_ref(), Some(&address));
     }
+}
+
+/// An I-Am for device `instance` from `from`, as the client hears it.
+fn i_am(from: &[u8], instance: u32) -> ReceivedNpdu {
+    let mut service = BytesMut::new();
+    bacnet_services::who_is::IAmRequest {
+        object_identifier: ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap(),
+        max_apdu_length: 1476,
+        segmentation_supported: bacnet_types::enums::Segmentation::NO_SEGMENTATION,
+        vendor_id: 42,
+    }
+    .encode(&mut service);
+    let apdu = Apdu::UnconfirmedRequest(bacnet_encoding::apdu::UnconfirmedRequest {
+        service_choice: UnconfirmedServiceChoice::I_AM,
+        service_request: service.freeze(),
+    });
+    let mut payload = BytesMut::new();
+    encode_apdu(&mut payload, &apdu).unwrap();
+    let mut npdu = BytesMut::new();
+    let frame = Npdu {
+        payload: payload.freeze(),
+        ..Npdu::default()
+    };
+    encode_npdu(&mut npdu, &frame).unwrap();
+    ReceivedNpdu::unverified(
+        npdu.freeze(),
+        bacnet_types::MacAddr::from_slice(from),
+        true,
+        Vec::new(),
+        None,
+    )
+}
+
+/// The old ledger's entry, kept by instance, while an I-Am for 7 from B
+/// put B in the table, and the device at B answers as device 8: the revert
+/// asks B which device it is (after one Who-Is for 7) and is not sent,
+/// saying what B answered; nothing is written anywhere (#2824).
+#[tokio::test(start_paused = true)]
+async fn an_old_entry_is_not_reverted_where_another_device_claims_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(super::super::ledger::FILE),
+        LEDGER_BEFORE_ADDRESSES,
+    )
+    .unwrap();
+    let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
+    let lab = lab_as(Some(DEVICE + 1)).await;
+    lab.inbox.send(i_am(&B, DEVICE)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
+    let Outcome::NotSent(why) = &done[0].1 else {
+        panic!("{done:?}");
+    };
+    assert!(
+        why.contains("10.0.0.3:47808") && why.contains("answered as device 8"),
+        "{why}"
+    );
+    let writes = requests(&lab.sent)
+        .into_iter()
+        .filter(|(service, _)| *service == ConfirmedServiceChoice::WRITE_PROPERTY)
+        .count();
+    assert_eq!(writes, 0);
+    assert_eq!(desk.entries().len(), 1, "kept");
 }

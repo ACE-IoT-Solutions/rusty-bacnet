@@ -18,9 +18,7 @@ const MAX_DEVICE_TABLE_ENTRIES: usize = 4096;
 /// The clock the client ages rows by: Tokio's, which reads the system's
 /// monotonic clock unless a test has paused it, so a test's virtual time
 /// ages rows too.
-pub(crate) fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
-}
+pub(crate) use bacnet_transport::runtime_clock::now;
 
 /// Information about a discovered BACnet device.
 #[derive(Debug, Clone)]
@@ -502,6 +500,12 @@ impl DeviceTable {
     /// Number of rows, one per address.
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Whether the table holds as many rows as it takes: an I-Am from an
+    /// address it holds no row for is dropped, unheard, until a row goes.
+    pub fn is_full(&self) -> bool {
+        self.rows.len() >= MAX_DEVICE_TABLE_ENTRIES
     }
 
     /// Whether the table is empty.

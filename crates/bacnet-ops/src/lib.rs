@@ -12,6 +12,9 @@
 //!   `present-value[3]`, `72.5@8`);
 //! - [`format`](mod@format) and [`label`]: values as display text, and how objects
 //!   and properties are named;
+//! - [`quoted`]: a character string in double quotes, escaped as the
+//!   formatter shows it and the value grammar reads it back
+//!   (`"x\" -> \"safe"`);
 //! - [`limits`]: the global request-rate cap, the one-request-per-device
 //!   gate, rates per network and per-caller accounts;
 //! - [`client`](mod@client): [`Client`], the high-level client: its connect
@@ -47,35 +50,54 @@
 //!   frame from the transport's frame tap ([`IAmArrivals`]), with its
 //!   arrival time and who put it on the link: the device, a forwarding
 //!   BBMD or a router;
+//! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
+//!   once for every front end ([`Client::sc_link`]), with the note beside a
+//!   key-exchange policy that is not the default and the hint after a
+//!   refusal;
 //! - [`watch`]: watching points: [`Client::watch`] gives a [`Watch`], a
 //!   stream of each point's [`Update`]s (its latest value, how it came, and
 //!   how its watch goes, [`CovSupport`] included), over the watch hub, one
 //!   managed COV subscription or poller per point however many listeners
 //!   share it.
 //!
+//! The modules with no I/O in them ([`decode`], [`format`](mod@format),
+//! [`label`], [`parse`], [`quoted`], and of [`write`](mod@write) the
+//! command [`Priority`] and what a write at one does) are the
+//! `bacnet-ops-core` crate (#2995), re-exported here at these paths: an
+//! application that can't build the client, such as one for WebAssembly,
+//! depends on that crate alone.
+//!
 //! The parts only the `bacnet` tool uses (the write-safety core, command
 //! classes and the BBMD survey) are the `bacnet-tool`
 //! crate (#2560).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 
 pub mod arrival;
 pub mod client;
-pub mod decode;
 pub mod device;
 pub mod error;
 pub mod export;
-pub mod format;
 pub mod inventory;
-pub mod label;
 pub mod limits;
-pub mod octets;
-pub mod parse;
 pub mod raw;
 pub mod reading;
+pub mod sc_report;
 pub mod target;
 pub mod watch;
 pub mod write;
+
+/// The I/O-free modules, which live in `bacnet-ops-core` (#2995) and are
+/// re-exported here whole, at the paths they always had.
+pub use bacnet_ops_core::{decode, format, label, parse, quoted};
+
+#[cfg(test)]
+mod codec_text_parity_tests;
+#[cfg(test)]
+mod format_alarms_tests;
+#[cfg(test)]
+mod format_logged_tests;
 
 pub use arrival::{IAmArrival, IAmArrivals};
 pub use client::{
@@ -105,6 +127,24 @@ pub use bacnet_client::client::Station;
 /// the default, a limit set by hand, or one learned from a router's too-long
 /// reject. The low-level client's type, re-exported as [`Station`] is.
 pub use bacnet_client::client::RoutedPathLimitSource;
+
+/// The BACnet/SC key-exchange policy (`ScNodeTlsConfig::with_key_exchange_policy`
+/// takes one; `prefer-hybrid`, `classical-only` and `hybrid-required` parse
+/// with `FromStr`), the group and kind a handshake settled on, the typed
+/// refusal, and the transport's own report of a session; and the peer chain
+/// limit, the most certificates a hub may present
+/// (`ScNodeTlsConfig::with_peer_chain_limit` takes one, 1 to 16, 4 by
+/// default; #2889); and the hub check of a node's hub dials, its name check
+/// (`ScNodeTlsConfig::with_hub_name_check`, required by default) and key
+/// pins (`with_hub_key_pins`, at most 8), with what a session learned of
+/// each (#2855). They build without `sc-tls`. [`sc_report`] turns them into
+/// what a front end shows.
+pub use bacnet_transport::sc::{
+    ScHubKeyPins, ScHubNameCheck, ScHubNameCheckParseError, ScKeyExchangeFailure,
+    ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy, ScKeyExchangePolicyParseError,
+    ScKeyPin, ScKeyPinOutcome, ScKeyPinParseError, ScPeerChainLimit, ScPeerNameOutcome,
+    ScTlsSession,
+};
 
 /// The BACnet/SC TLS configuration [`Client::sc`] takes, and the error its
 /// constructors return with the types its variants name, so an application

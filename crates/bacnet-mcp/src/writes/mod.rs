@@ -17,9 +17,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bacnet_ops::octets::hex;
 use bacnet_tool::safety::desk::{Caller, Waiting};
-use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier};
+use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -291,17 +292,34 @@ pub(crate) struct ClientElicitation {
     pub(crate) supported: bool,
 }
 
+/// The refusal of a change at `tier`, above T1, for why it is there: a
+/// client's confirmation can't approve it.
+pub(crate) fn needs_verified(tier: Tier, why: Option<&str>) -> Approval {
+    let why = why.map_or(String::new(), |why| format!(" ({why})"));
+    refused(
+        "needs-verified-approver",
+        format!(
+            "a {tier:?} change{why} needs an approver the server can verify: a plan grant that \
+             covers it, or the person at a bacnet TUI this server is attached to; a client's \
+             confirmation approves T1 only"
+        ),
+    )
+}
+
 impl Approver for ClientElicitation {
-    fn approve(&self, _: &str, _: &Preview, tier: Tier) -> Approval {
+    fn approve(&self, _: &str, preview: &Preview, tier: Tier) -> Approval {
         if tier != Tier::T1 {
-            return refused(
-                "needs-verified-approver",
-                format!(
-                    "a {tier:?} change needs an approver the server can verify (the TUI, in a \
-                     later release); a client's confirmation approves T1 only"
-                ),
-            );
+            return needs_verified(tier, preview.why);
         }
+        self.ask()
+    }
+}
+
+impl ClientElicitation {
+    /// The client's confirmation of a T1 change: asked for, arming a
+    /// session as well where the profile lets it, or refused when no
+    /// session is armed and none may be, or the client can't be asked.
+    pub(crate) fn ask(&self) -> Approval {
         let arm = match (self.armed, self.arm) {
             (true, _) => None,
             (false, ArmMode::Elicit) => Some(DEFAULT_MINUTES),
@@ -332,18 +350,44 @@ pub(crate) struct PlanApprover<'a> {
     pub(crate) workspace: &'a Path,
 }
 
+/// The refusal of a write `plan` doesn't cover, if it doesn't: to
+/// `target` (an object type and property) on `device` at `priority`,
+/// named `label`. A revert is held to the rule of the write it undoes
+/// (#2968).
+pub(crate) fn outside_plan(
+    plan: &PlanGrant,
+    (device, target, priority): (u32, (ObjectType, PropertyIdentifier), Option<u8>),
+    label: &str,
+) -> Option<Approval> {
+    if plan.covers(device, target, priority) {
+        return None;
+    }
+    // A property the plan lists on a device it covers, still not covered:
+    // its tier comes from the object type, which a plan's names don't
+    // single out, or its value is a priority or a place to write or report
+    // to, which its ranges don't bound (#2973).
+    let left = plan.leaves_to_a_person(device, target);
+    let why = match (tiers::reach(target.0, target.1).why(), left) {
+        (Some(why), Some(left)) => {
+            format!(" ({why}; {left}: a person sends it from the bacnet TUI)")
+        }
+        _ => String::new(),
+    };
+    Some(refused(
+        "outside-plan",
+        format!("{label} is outside the plan grant{why}"),
+    ))
+}
+
 impl Approver for PlanApprover<'_> {
     fn approve(&self, _: &str, preview: &Preview, _: Tier) -> Approval {
-        let outside = preview.items.iter().find(|item| {
-            !self
-                .plan
-                .covers(item.spec.device, item.spec.property, item.priority)
+        let outside = preview.items.iter().find_map(|item| {
+            let target = (item.spec.object.object_type(), item.spec.property);
+            let write = (item.spec.device, target, item.priority);
+            outside_plan(self.plan, write, &item.label())
         });
-        if let Some(item) = outside {
-            return refused(
-                "outside-plan",
-                format!("{} is outside the plan grant", item.label()),
-            );
+        if let Some(refusal) = outside {
+            return refusal;
         }
         let n = u32::try_from(preview.items.len()).unwrap_or(u32::MAX);
         match self.writes.spend(self.plan, n, self.workspace) {
@@ -364,8 +408,8 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         .map(|item| {
             json!([
                 item.label(),
-                hex(&item.value.bytes),
-                item.before.as_ref().map(|b| hex(&b.bytes)),
+                hex::encode(&item.value.bytes),
+                item.before.as_ref().map(|b| hex::encode(&b.bytes)),
                 format!("{:?}", item.occupancy),
                 item.commandable,
                 item.gate.name(),
@@ -379,7 +423,7 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         preview.gate.name(),
         items
     ]);
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 /// The MCP front end as the desk's caller: its level, the fields its
@@ -510,17 +554,17 @@ impl Caller for McpCaller<'_> {
         false
     }
 
-    /// The policy, at the address the desk found (its network, local form)
-    /// and the entry's instance; for an attached revert, the address
-    /// confirmed. Found once, by the desk, so what is checked is what is
-    /// sent to.
-    fn revert_refusal(
+    /// The policy, at each address claiming the entry's device (its
+    /// network, local form) and the entry's instance, before anything is
+    /// asked there (#2824): a claim on a network the policy leaves out
+    /// stops the revert with nothing sent anywhere.
+    fn claim_refusal(
         &self,
         entry: &bacnet_tool::safety::ledger::Entry,
-        at: &bacnet_ops::DeviceAddress,
+        claim: &bacnet_ops::DeviceAddress,
     ) -> Option<String> {
         let reverting = self.reverting.as_ref()?;
-        let network = at.network();
+        let network = claim.network();
         if !reverting.policy.allows_network(network) {
             return Some(format!(
                 "network {network} is not in this server's [mcp] networks"
@@ -531,6 +575,42 @@ impl Caller for McpCaller<'_> {
                 "device {} is not in this server's [mcp] devices",
                 entry.device
             ));
+        }
+        None
+    }
+
+    /// A revert whose device isn't placed (#2824) asks the operator,
+    /// naming no address an agent could pick, rather than [`Unsent`]'s own
+    /// text, which names the claims for a person to choose from.
+    ///
+    /// [`Unsent`]: bacnet_tool::safety::Unsent
+    fn unsent_text(
+        &self,
+        entry: &bacnet_tool::safety::ledger::Entry,
+        unsent: &bacnet_tool::safety::Unsent,
+    ) -> String {
+        crate::errors::ToolError::unplaced_revert_text(entry.device, unsent)
+            .unwrap_or_else(|| unsent.to_string())
+    }
+
+    /// The policy, at the address the desk found (its network, local form)
+    /// and the entry's instance; for an attached revert, the address
+    /// confirmed. Found once, by the desk, so what is checked is what is
+    /// sent to.
+    fn revert_refusal(
+        &self,
+        entry: &bacnet_tool::safety::ledger::Entry,
+        at: &bacnet_ops::DeviceAddress,
+    ) -> Option<String> {
+        let reverting = self.reverting.as_ref()?;
+        // A revert is a write (#2968): what approved it must still hold as
+        // each one goes, so a session or plan grant that ended since stops
+        // the rest, as it stops a write.
+        if let Some(why) = self.refusal() {
+            return Some(why);
+        }
+        if let Some(why) = self.claim_refusal(entry, at) {
+            return Some(why);
         }
         match &reverting.confirmed {
             Some(confirmed) if confirmed != at => Some(format!(

@@ -427,6 +427,11 @@ impl TransportPort for TestTransport {
         self.inner.as_ref().map_or(&[], |i| i.attached_networks())
     }
 
+    /// The inner transport's, as for `attached_networks`.
+    fn attached_data_links(&self) -> &[DataLink] {
+        self.inner.as_ref().map_or(&[], |i| i.attached_data_links())
+    }
+
     fn bip_transport(&self) -> Option<&crate::bip::BipTransport> {
         self.inner.as_ref().and_then(|i| i.bip_transport())
     }
@@ -459,6 +464,10 @@ impl TransportPort for TestTransport {
         self.bip6_port
             .clone()
             .or_else(|| self.inner.as_ref().and_then(|i| i.bip6_port()))
+    }
+
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.inner.as_ref().and_then(|i| i.sc_port_status())
     }
 
     fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {

@@ -42,8 +42,9 @@ async fn site() -> Site {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();
@@ -144,14 +145,19 @@ impl Site {
     }
 
     /// Teach the client that its own network is `network`, by the
-    /// Network-Number-Is a router broadcasts.
+    /// Network-Number-Is a router broadcasts in answer to the client's
+    /// question, taken when the question's window closes (#2826).
     async fn learn(&self, network: u16) {
+        self.client.what_is_network_number(None).await.unwrap();
         let [hi, lo] = network.to_be_bytes();
         let npdu = Bytes::from(vec![0x01, 0x80, 0x13, hi, lo, 1]);
         let received =
             ReceivedNpdu::unverified(npdu, MacAddr::from_slice(ROUTER), true, Vec::new(), None);
         self.inbox.send(received).await.unwrap();
-        for _ in 0..1_000 {
+        // The window: the longest a node may hold its answer, and a margin.
+        // Then the router check, three seconds at least.
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        for _ in 0..4_000 {
             if self.client.network_number() == Some(network) {
                 return;
             }

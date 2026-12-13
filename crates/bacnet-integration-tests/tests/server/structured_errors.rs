@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov_multiple::{
-    COVReference, COVSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
+    CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
 use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_types::constructed::{BACnetObjectPropertyReference, PropertyReference};
@@ -29,7 +29,7 @@ fn structured<T: std::fmt::Debug>(
 #[tokio::test]
 async fn create_object_and_cov_multiple_errors_reach_the_client_with_their_detail() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let server_mac = server.local_mac().to_vec();
     let objects = server.database().read().await.len();
 
@@ -87,11 +87,11 @@ async fn create_object_and_cov_multiple_errors_reach_the_client_with_their_detai
         issue_confirmed_notifications: false,
         lifetime: Some(300),
         max_notification_delay: Some(10),
-        list_of_cov_subscription_specifications: vec![COVSubscriptionSpecification {
+        list_of_cov_subscription_specifications: vec![CovSubscriptionSpecification {
             monitored_object_identifier: ai,
             list_of_cov_references: [PropertyIdentifier::PRESENT_VALUE, missing]
                 .into_iter()
-                .map(|property_identifier| COVReference {
+                .map(|property_identifier| CovReference {
                     monitored_property: PropertyReference {
                         property_identifier,
                         property_array_index: None,

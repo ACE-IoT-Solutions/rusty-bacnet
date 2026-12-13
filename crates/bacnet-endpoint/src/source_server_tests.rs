@@ -16,33 +16,46 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::enums::{EnableDisable, ReinitializedState};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn config() -> SessionConfig {
-    SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
-        ..SessionConfig::default()
-    }
+fn config() -> RequestSettings {
+    RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(1))
+        .with_apdu_retries(0)
 }
 
-/// An audited session with both roles and a full server from `builder`,
-/// on Device 123, whose Reporter records to Device 999 at `sink`.
-fn server_session(
+/// An audited node with a full server from `builder`, on Device 123,
+/// whose Reporter records to Device 999 at `sink`.
+async fn server_session(
     db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
-    config: SessionConfig,
-) -> EndpointSession<TestTransport> {
-    server_session_on(bus_port(), db, sink, builder, config)
+    requests: RequestSettings,
+) -> Node<TestTransport> {
+    server_session_on(bus_port(), db, sink, builder, requests).await
 }
 
 /// [`server_session`] on `port`.
-fn server_session_on(
+async fn server_session_on(
     port: TestTransport,
-    mut db: ObjectDatabase,
+    db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
-    config: SessionConfig,
-) -> EndpointSession<TestTransport> {
+    requests: RequestSettings,
+) -> Node<TestTransport> {
+    let mut session = server_built(port, db, builder, requests).await.unwrap();
+    session
+        .source_audit_bindings
+        .push((oid(ObjectType::DEVICE, 999), address(sink)));
+    session
+}
+
+/// What the build of [`server_session_on`]'s node gives, before the
+/// binding to the sink.
+async fn server_built(
+    port: TestTransport,
+    mut db: ObjectDatabase,
+    builder: ServerBuilder<TestTransport>,
+    requests: RequestSettings,
+) -> Result<Node<TestTransport>, StartError> {
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
         .device_authority_internal()
@@ -50,16 +63,14 @@ fn server_session_on(
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
     db.set_clock_reader(None);
-    let mut session = EndpointSession::new(port, SessionRole::Both, config)
-        .unwrap()
+    Node::builder(Prebuilt::new(port))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
-        .with_database(db)
-        .with_source_audit_reporter(selected())
-        .with_server(builder);
-    session
-        .source_audit_bindings
-        .push((oid(ObjectType::DEVICE, 999), address(sink)));
-    session
+        .requests(requests)
+        .database(db)
+        .server(builder)
+        .source_audit_reporter(selected())
+        .build()
+        .await
 }
 
 /// Set the Reporter in `db` to record `operations`, confirmed or not.
@@ -85,7 +96,7 @@ fn reporting(db: &mut ObjectDatabase, operations: &[AuditOperation], confirmed: 
 
 /// The session's own address, from a frame it sends `peer`.
 async fn session_mac(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
 ) -> MacAddr {
@@ -176,7 +187,7 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
             Ok(())
         }
     });
-    let mut session = server_session(db, &sink, builder, config());
+    let mut session = server_session(db, &sink, builder, config()).await;
     session.start().await.unwrap();
     let mac = session_mac(&session, &peer, &mut replies).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
@@ -215,7 +226,7 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     let port = bus_port();
     let mac = port.local_mac().to_vec();
     let builder = allowing().on_reinitialize(|_, _| Ok(()));
-    let mut session = server_session_on(port, db, &sink, builder, config());
+    let mut session = server_session_on(port, db, &sink, builder, config()).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     send(&peer, &mac, confirmed(service, warmstart(), 3)).await;
     let pauses = crate::session::server_seat::StartPauses {
@@ -251,7 +262,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
     let (peer, mut replies) = network().await;
     let mut db = database(true);
     reporting(&mut db, &[], true);
-    let mut session = server_session(db, &old, allowing(), config());
+    let mut session = server_session(db, &old, allowing(), config()).await;
     session
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 1000), address(&new)));
@@ -290,7 +301,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         });
         send(sink, &mac, ack).await;
     }
-    eventually(WAIT, "the records' invoke IDs come back", async || {
+    wait_until_for(WAIT, "the records' invoke IDs come back", async || {
         session.active_leases() == 0
     })
     .await;
@@ -318,8 +329,9 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
 /// Beside a source Audit Reporter the session's server needs a policy
 /// that decides mutations, so no peer rewrites the audited Device's
 /// recipient by default, and no Audit Reporters of its own, since the
-/// Device has one recipient: refused at start otherwise, before the link
-/// starts. `MutationPolicy::DenyAll` decides them all.
+/// Device has one recipient: refused by the build otherwise, before the
+/// link is opened (#2617 PR 5b; the start refused them before).
+/// `MutationPolicy::DenyAll` decides them all.
 #[tokio::test(start_paused = true)]
 async fn source_audit_beside_a_server_needs_a_policy_and_no_reporters_of_its_own() {
     let (sink, _records) = network().await;
@@ -333,13 +345,13 @@ async fn source_audit_beside_a_server_needs_a_policy_and_no_reporters_of_its_own
         ),
     ];
     for (builder, why) in refusals {
-        let mut session = server_session(database(false), &sink, builder, config());
-        let error = session.start().await.expect_err("refused at start");
+        let built = server_built(bus_port(), database(false), builder, config()).await;
+        let error = built.map(drop).expect_err("refused by the build");
+        assert!(error.database().is_some(), "{why}: the database comes back");
         assert!(error.to_string().contains(why), "{why}: {error}");
-        assert!(!session.is_running());
     }
     let denying = BACnetServer::generic_builder().mutation_policy(MutationPolicy::DenyAll);
-    let mut session = server_session(database(false), &sink, denying, config());
+    let mut session = server_session(database(false), &sink, denying, config()).await;
     session.start().await.unwrap();
     session.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -382,12 +394,9 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         db,
         &sink,
         allowing().dcc_policy(DccPolicy::LegacyPermissive),
-        SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 2,
-            ..SessionConfig::default()
-        },
-    );
+        config().with_apdu_retries(2),
+    )
+    .await;
     session.start().await.unwrap();
     let client = Arc::new(session.client().unwrap());
     let sent = read(&client, &peer);
@@ -399,7 +408,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         .await
         .unwrap();
     assert!(matches!(
-        timeout(WAIT, sent).await.unwrap().unwrap(),
+        bounded_for(WAIT, sent).await.unwrap(),
         Err(Error::InitiationDisabled { sent: true })
     ));
     let (record, _) = notification(&receive(&mut records).await, false);
@@ -412,7 +421,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
 
     let refused = read(&client, &peer);
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -429,13 +438,13 @@ async fn the_servers_dcc_reaches_the_audited_client() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, exempt_read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, exempt_read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
     drop(exempt);
     session.stop().await.unwrap();
-    let mut controller = controller;
+    let controller = controller;
     controller.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();

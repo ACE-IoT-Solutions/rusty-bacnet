@@ -14,7 +14,8 @@
 //! fails 12 s after it began and a hold-off lasts 12 s. Time is paused.
 use super::*;
 use bacnet_encoding::apdu::ErrorPdu;
-use bacnet_services::cov_multiple::COVNotificationMultipleRequest;
+use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
+use bacnet_test_support::wait_until_for;
 
 /// Max_Notification_Delay of the contexts here, shorter than a hold-off.
 const DELAY: Duration = Duration::from_secs(5);
@@ -44,7 +45,7 @@ async fn refuse(h: &Harness, (invoke_id, service_choice): (u8, ConfirmedServiceC
 async fn next_report(
     h: &Harness,
     since: TokioInstant,
-) -> (Duration, COVNotificationMultipleRequest) {
+) -> (Duration, CovNotificationMultipleRequest) {
     // `notification` gives up after 5 s.
     for _ in 0..16 {
         let waited = tokio::time::timeout(Duration::from_secs(4), h.notification()).await;
@@ -61,7 +62,7 @@ async fn report_due(
     h: &Harness,
     since: TokioInstant,
     due: Duration,
-) -> COVNotificationMultipleRequest {
+) -> CovNotificationMultipleRequest {
     tokio::time::sleep_until(since + due - Duration::from_millis(100)).await;
     h.no_notification().await;
     let (elapsed, report) = next_report(h, since).await;
@@ -72,23 +73,19 @@ async fn report_due(
     report
 }
 
-/// Wait, on the paused clock, until `probe` holds.
-async fn eventually(what: &str, probe: impl Fn() -> bool) {
-    let probed = async {
-        while !probe() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(1), probed)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
-}
+/// How long the waits for the workers take: their bound before the shared
+/// helpers (#2917), under the 3 s each attempt waits for its answer. An
+/// attempt's timeout, and the last one's end of the report, free a
+/// transaction and a slot by themselves, so a longer wait could see that in
+/// place of the refusal or rejection a test answers with.
+const UNDER_AN_ATTEMPT: Duration = Duration::from_secs(1);
 
 /// Wait until the one confirmed worker has its report's outcome, so its
 /// transaction is over, yet still holds its in-flight slot, which it frees
 /// after ending the report in the table: it is waiting for the table.
 async fn worker_waits_for_the_table(h: &Harness) {
-    eventually("the old report's worker waits for the table", || {
+    let what = "the old report's worker waits for the table";
+    wait_until_for(UNDER_AN_ATTEMPT, what, async || {
         h.server.notification_transactions.active_count() == 0
             && h.server.cov_in_flight.available_permits() == 254
     })
@@ -99,7 +96,8 @@ async fn worker_waits_for_the_table(h: &Harness) {
 /// freed its in-flight slot.
 async fn workers_done(h: &Harness) {
     h.workers_idle().await;
-    eventually("every worker freed its slot", || {
+    let what = "every worker freed its slot";
+    wait_until_for(UNDER_AN_ATTEMPT, what, async || {
         h.server.cov_in_flight.available_permits() == 255
     })
     .await;

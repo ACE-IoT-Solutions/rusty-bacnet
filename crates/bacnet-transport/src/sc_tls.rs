@@ -5,16 +5,25 @@
 //! [`crate::sc::ScTransport`] when connecting to a real BACnet/SC hub.
 
 mod config_error;
-pub use config_error::{ScCertificateForm, ScKeyForm, ScPemFault, ScTlsConfigError, ScTlsInput};
+pub use config_error::{
+    ScAuthenticationMismatch, ScAuthenticationUnavailable, ScCertificateForm, ScKeyForm,
+    ScPemFault, ScTlsConfigError, ScTlsInput,
+};
 pub mod inspection;
+pub(crate) mod key_exchange;
 pub(crate) mod material;
 pub use material::MAX_PEM_FILE_BYTES;
+pub(crate) mod algorithms;
 mod peer_info;
+pub(crate) mod session;
 pub use peer_info::{ScCertificateMetadata, ScHandshakeKind, ScPeerCertificate, ScTlsPeerInfo};
 mod subject_alt_name;
 pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
-mod tls_failure;
+pub(crate) mod authentication;
+pub(crate) mod chain_limit;
+pub(crate) mod hub_identity;
+pub(crate) mod tls_failure;
 mod untrusted_peer;
 mod websocket_failure;
 pub use untrusted_peer::ScUntrustedPeerInfo;
@@ -24,12 +33,35 @@ use websocket_failure::{
 };
 mod tls_config;
 pub use tls_config::ScNodeTlsConfig;
+mod acceptance;
+pub use acceptance::{ScChainAcceptance, ScChainRefusal};
+mod port_certificates;
+pub use port_certificates::{
+    ScPortCertificateCandidate, ScPortCertificateFault, ScPortCertificateFile,
+    ScPortCertificateUse, ScPortCertificates, is_port_certificate,
+};
+// The policy types live in `sc`, which builds without `sc-tls`.
+pub use crate::sc::{
+    MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,
+    ScAuthenticationPolicy, ScAuthenticationPolicyParseError, ScCertificateAlgorithms,
+    ScCipherSuite, ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind,
+    ScKeyExchangePolicy, ScKeyExchangePolicyParseError, ScLeafAuthenticationKind, ScOid,
+    ScOtherCipherSuite, ScOtherKeyExchangeGroup, ScOtherSignatureScheme, ScOtherTlsVersion,
+    ScPublicKeyAlgorithm, ScSignatureAlgorithm, ScSignatureScheme, ScTlsAlgorithms,
+    ScTlsBeyondProfile, ScTlsSession, ScTlsSide, ScTlsVersion,
+};
+
+pub(crate) mod pending_handshakes;
+pub(crate) mod server_accept;
 
 pub(crate) mod direct_accept;
+mod direct_sessions;
+mod direct_tls_accept;
 pub use direct_accept::{
-    DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS, DirectAcceptConfig,
-    DirectListener,
+    DIRECT_ACCEPT_IDLE_TIMEOUT, DIRECT_ACCEPT_MAX_ESTABLISHED_PEERS,
+    DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE, DirectAcceptConfig, DirectListener,
 };
+pub use direct_sessions::DirectListenerSession;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::{net::TcpStream, sync::Mutex};
@@ -40,6 +72,7 @@ use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 use tokio_tungstenite::tungstenite::Message;
 
 use bacnet_types::error::Error;
+use bytes::Bytes;
 
 use crate::sc::{ScConnectError, ScDialStage, ScWebSocketErrorKind, WebSocketPort};
 use crate::sc_frame::{BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL};
@@ -67,6 +100,7 @@ pub struct TlsWebSocket {
     pub(crate) verified_leaf: [u8; 32],
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
+    link_tls: crate::sc::ScLinkTls,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -126,7 +160,9 @@ impl TlsWebSocket {
     /// upgrade offering only the direct subprotocol. Peer validation reuses
     /// the [`ScNodeTlsConfig`] policy — explicit CA trust, operational
     /// certificate checks during TLS, TLS 1.3 only, and URI-host server-name
-    /// binding — exactly as for hub dial. No BACnet identity (VMAC/UUID)
+    /// binding — as a hub dial with the default hub settings does: the hub
+    /// name check's setting and the hub key pins never apply to a direct
+    /// dial, which always checks the name (#2855). No BACnet identity (VMAC/UUID)
     /// binding is performed here; that belongs to the later connection
     /// exchange. Discovery triggering, routing over the connection, inbound
     /// (accept-side) paths, and hub/failover interaction are out of scope.
@@ -178,38 +214,96 @@ impl TlsWebSocket {
         disable_nagle(&socket);
         let peer_address = socket.peer_addr().map_err(Error::Transport)?;
         crate::sc::enter_dial_stage(ScDialStage::Tls);
+        // What the session records of this end (#2902), from this configuration.
+        let local = tls_config.local();
+        let policy = local.key_exchange.policy;
+        // The hub configuration for a hub dial, the direct one otherwise
+        // (#2855): chosen here, once, by the subprotocol.
+        let tls_config::Dial { connector, hub } = tls_config.dial(subprotocol);
+        drop(tls_config);
         // Both constructing and polling Rustls's handshake future happen in
         // this attempt's observation scope. The shared verifier stays stable.
         let (result, observed) = attempt_capture::capture(async move {
-            boxed(|| tls_config.into_connector().connect(server_name, socket)).await
+            boxed(|| connector.connect(server_name, socket)).await
         })
         .await;
         let tls_stream = result.map_err(|e| {
+            let tls = tls_failure::classify_dial(&e, local, observed.chain.is_some());
+            let untrusted_peer = observed.chain.map(|chain| {
+                std::sync::Arc::new(ScUntrustedPeerInfo::new(
+                    peer_address,
+                    intended_server_name.clone(),
+                    chain,
+                ))
+            });
+            // The names the refused leaf carries, as already read for the
+            // error's evidence; none when it was not seen or not read.
+            let leaf_names = untrusted_peer
+                .as_deref()
+                .and_then(|peer| peer.certificates().first())
+                .and_then(ScPeerCertificate::metadata)
+                .map(ScCertificateMetadata::subject_alt_names);
+            // A refusal one of this end's settings made names the setting.
+            let detail = tls_failure::dial_detail(
+                tls,
+                &e,
+                hub.as_ref().map(|hub| hub.name_check),
+                leaf_names,
+            );
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
-                untrusted_peer: observed.map(|chain| {
-                    std::sync::Arc::new(ScUntrustedPeerInfo::new(
-                        peer_address,
-                        intended_server_name.clone(),
-                        chain,
-                    ))
-                }),
-                tls: tls_failure::classify(&e),
+                tls,
+                untrusted_peer,
                 kind: ScWebSocketErrorKind::TlsHandshake,
-                message: format!("WebSocket TLS handshake with {addr} failed: {e}"),
+                message: format!("WebSocket TLS handshake with {addr} failed: {detail}"),
             }
             .into_bacnet_error()
         })?;
+        // The check behind the library's negotiation, on hub and direct
+        // dials alike: nothing is sent over a group outside the policy.
+        let negotiated = key_exchange::negotiated(tls_stream.get_ref().1);
+        key_exchange::enforce(policy, negotiated)
+            .map_err(|failure| tls_failure::outside_policy(&addr, failure))?;
+        key_exchange::log_dialled(policy, negotiated, &addr);
+        // The same for the authentication policy (#2872), resumed sessions
+        // included: nothing is sent to a peer whose key is outside it.
+        let peer_chain = tls_stream.get_ref().1.peer_certificates();
+        authentication::enforce(local.authentication, peer_chain)
+            .map_err(|failure| tls_failure::outside_authentication(&addr, failure))?;
 
         let verified_leaf =
             direct_accept::verified_leaf_sha256(tls_stream.get_ref().1.peer_certificates())
                 .ok_or_else(|| tls_failure::no_peer_certificate(&addr))?;
+        // What the hub identity wrapper saw (#2855), or, where the dial ran
+        // the library's verifier alone, what that verifier implies. A dial
+        // through the wrapper that left no record is refused.
+        let handshake = session::handshake_kind(tls_stream.get_ref().1);
+        let (name, pin) = hub_identity::dialled(hub.as_ref(), observed.identity, handshake)
+            .map_err(|missing| tls_failure::identity_unrecorded(&addr, missing))?;
+        let unchecked = hub
+            .as_ref()
+            .is_some_and(|hub| hub.name_check == crate::sc::ScHubNameCheck::Off);
+        if let Some(accepted) = observed.identity.filter(|_| unchecked) {
+            // Once per hub connection made with the check off; reconnect
+            // backoff bounds the rate.
+            tracing::warn!(
+                "{}",
+                hub_identity::unchecked_warning(&addr, &intended_server_name, accepted)
+            );
+        }
+        let identity = session::Identity {
+            peer_name: name,
+            key_pin: pin,
+            signature_scheme: observed.signature_scheme,
+        };
         let peer_info = std::sync::Arc::new(ScTlsPeerInfo::capture(
             tls_stream.get_ref().1,
+            local,
             peer_address,
             intended_server_name,
             verified_leaf,
+            identity,
         ));
         crate::sc::enter_dial_stage(ScDialStage::WebSocketUpgrade);
         let (ws_stream, response) = boxed(|| {
@@ -217,7 +311,7 @@ impl TlsWebSocket {
                 request,
                 tls_stream,
                 // Public local capacities remain mutable u16 values. The adapter
-                // bounds its first Vec copy; protocol layers apply current limits.
+                // bounds each received message; protocol layers apply current limits.
                 Some(crate::sc_limits::websocket(u16::MAX as usize)),
             )
         })
@@ -230,10 +324,12 @@ impl TlsWebSocket {
         }
 
         let (write, read) = ws_stream.split();
+        let link_tls = crate::sc::ScLinkTls::of_session(std::sync::Arc::clone(peer_info.session()));
         Ok(Self {
             verified_leaf,
             peer_info,
             peer_address,
+            link_tls,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
@@ -256,7 +352,7 @@ where
 {
     use crate::sc::direct_socket::DirectFrame;
     match read.next().await {
-        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data.to_vec())),
+        Some(Ok(Message::Binary(data))) => Ok(DirectFrame::Binary(data)),
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(DirectFrame::Control),
         // The caller answers it with a 1003 close (Annex AB.7.5.3, #2520).
         Some(Ok(Message::Text(_) | Message::Frame(_))) => Ok(DirectFrame::NonBinary),
@@ -347,21 +443,18 @@ fn tls_server_name_from_uri(
 }
 
 impl WebSocketPort for TlsWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         let mut write = self.write.lock().await;
-        write
-            .send(Message::Binary(data.to_vec().into()))
-            .await
-            .map_err(|e| {
-                ScConnectError::websocket(
-                    ScWebSocketErrorKind::Send,
-                    format!("WebSocket send failed: {e}"),
-                )
-                .into_bacnet_error()
-            })
+        write.send(Message::Binary(data)).await.map_err(|e| {
+            ScConnectError::websocket(
+                ScWebSocketErrorKind::Send,
+                format!("WebSocket send failed: {e}"),
+            )
+            .into_bacnet_error()
+        })
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         loop {
             // Read one message under the read lock, then drop it before
             // acquiring write (avoids read→write lock ordering deadlock).
@@ -370,7 +463,7 @@ impl WebSocketPort for TlsWebSocket {
                 read.next().await
             };
             match msg {
-                Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
+                Some(Ok(Message::Binary(data))) => return Ok(data),
                 Some(Ok(Message::Close(frame))) => return Err(closed_by_peer(frame)),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                     continue;
@@ -419,6 +512,10 @@ impl WebSocketPort for TlsWebSocket {
         true
     }
 
+    fn link_tls(&self) -> Option<crate::sc::ScLinkTls> {
+        Some(self.link_tls.clone())
+    }
+
     /// Write the close frame and return; the transport drops the socket next,
     /// so the peer's answering close is never awaited (#2520).
     async fn close(&self, status: Option<u16>) -> Result<(), Error> {
@@ -446,6 +543,24 @@ mod node_tls_tests;
 #[cfg(test)]
 #[path = "sc_tls/direct_dial_tests.rs"]
 mod direct_dial_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/key_exchange_live_tests.rs"]
+mod key_exchange_live_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/chain_limit_live_tests.rs"]
+mod chain_limit_live_tests;
+
+#[cfg(test)]
+#[path = "sc_tls/fips_fallback_live_tests.rs"]
+mod fips_fallback_live_tests;
+
+#[cfg(test)]
+pub(crate) mod upgrade_key_test_support;
+
+#[cfg(test)]
+pub(crate) mod authentication_test_support;
 
 #[cfg(test)]
 mod tests;

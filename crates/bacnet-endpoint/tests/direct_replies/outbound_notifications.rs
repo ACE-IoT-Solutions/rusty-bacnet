@@ -47,7 +47,8 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
             });
         let remote = async {
             let observed = if hub_request {
-                let frame = decode_sc_message(&bounded(peer.hub.recv()).await.unwrap()).unwrap();
+                let frame =
+                    decode_sc_message(&bounded_for(STEP, peer.hub.recv()).await.unwrap()).unwrap();
                 assert_eq!(frame.destination_vmac, Some(REMOTE));
                 decode_apdu(decode_npdu(frame.payload).unwrap().payload).unwrap()
             } else {
@@ -74,14 +75,16 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
                         "wss://localhost:{}/.bacnet/sc",
                         peer.local.local_addr().port()
                     ),
-                    ca.tls("native-responder"),
+                    // The dialled peer connecting back: only its own
+                    // certificate can replace the dialled connection (#2954).
+                    peer.tls.clone(),
                 )
                 .await
                 .unwrap();
                 let mut connection = bacnet_transport::sc::ScConnection::new(REMOTE, [2; 16]);
                 let mut bytes = BytesMut::new();
                 encode_sc_message(&mut bytes, &connection.build_connect_request());
-                ws.send(&bytes).await.unwrap();
+                ws.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
                 assert_eq!(
                     decode_sc_message(&ws.recv().await.unwrap())
                         .unwrap()
@@ -96,14 +99,14 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
                             .build_direct_encapsulated_npdu(&wire(&ack), &[])
                             .unwrap(),
                     );
-                    ws.send(&bytes).await.unwrap();
+                    ws.send(bytes.split().freeze()).await.unwrap();
                 }
                 Some(ws)
             }
         };
         let dispatch = async {
             for expected in [false, true] {
-                let envelope = bounded(incoming.recv()).await.unwrap();
+                let envelope = bounded_for(STEP, incoming.recv()).await.unwrap();
                 assert_eq!(envelope.source_mac.as_slice(), &REMOTE);
                 assert!(envelope.source_network.is_none());
                 assert_eq!(envelope.provenance.is_direct_peer(), mode != 0);

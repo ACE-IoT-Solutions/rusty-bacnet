@@ -211,7 +211,7 @@ impl ScHubDialer {
     }
 
     /// The checks [`connect`](Self::connect) makes before it dials.
-    fn validate(&self, reconnect: Option<&ScReconnectConfig>) -> Result<(), Error> {
+    pub(crate) fn validate(&self, reconnect: Option<&ScReconnectConfig>) -> Result<(), Error> {
         use crate::sc_tls::TlsWebSocket;
         if let Some(config) = reconnect {
             config.validate()?;
@@ -247,6 +247,8 @@ impl ScHubDialer {
     ) -> Result<ScTransport<crate::sc_tls::TlsWebSocket>, Error> {
         use crate::sc_tls::TlsWebSocket;
         self.validate(reconnect.as_ref())?;
+        crate::sc_tls::key_exchange::warn_at_start("node", self.tls.key_exchange());
+        crate::sc_tls::authentication::warn_at_start("node", self.tls.authentication_policy());
         let limit = Duration::from_millis(self.connect_timeout_ms);
         let dial = |url: &str| {
             let (url, tls) = (url.to_owned(), self.tls.clone());
@@ -278,7 +280,11 @@ impl ScHubDialer {
         };
         let mut transport = ScTransport::new(ws, local_vmac)
             .with_initial_hub(hub)
-            .with_connect_timeout_ms(self.connect_timeout_ms);
+            .with_connect_timeout_ms(self.connect_timeout_ms)
+            .with_hub_uris(
+                self.primary.clone(),
+                self.failover.clone().unwrap_or_default(),
+            );
         if let Some(url) = self.failover {
             transport = transport.with_failover_connector(redial(url));
         }
