@@ -9,6 +9,8 @@ import socket
 import unittest
 from typing import Any
 
+from async_compat import sock_recvfrom, sock_sendto
+
 import rusty_bacnet
 from rusty_bacnet import BACnetServer
 
@@ -46,8 +48,8 @@ async def exchange(server: BACnetServer, sock: socket.socket, invoke: int, servi
     """Send one request from `sock` and return the reply's APDU."""
     ip, port = (await server.local_address()).rsplit(":", 1)
     loop = asyncio.get_running_loop()
-    await loop.sock_sendto(sock, request(invoke, service, password), (ip, int(port)))
-    reply, _ = await asyncio.wait_for(loop.sock_recvfrom(sock, 2048), 2)
+    await sock_sendto(loop, sock, request(invoke, service, password), (ip, int(port)))
+    reply, _ = await asyncio.wait_for(sock_recvfrom(loop, sock, 2048), 2)
     return reply[6:]
 
 

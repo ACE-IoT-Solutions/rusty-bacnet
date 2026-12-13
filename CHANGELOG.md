@@ -1607,6 +1607,7 @@ Entries for the next release are fragment files in [`changelog.d/`](changelog.d/
 
 ### Fixed
 
+- Run the password-throttle wire tests with the Python 3.10 datagram helpers and refresh the website sample inventory for the ACE distribution.
 - A second `start` on a running BACnet/SC transport is refused before it
   replaces the connection and admission state, so later sends and
   receives keep working (#2637).
