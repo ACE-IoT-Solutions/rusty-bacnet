@@ -25,13 +25,13 @@ fn seconds(value: f64, name: &str) -> PyResult<std::time::Duration> {
 
 /// The router as the caller wrote it, before the started client's link can
 /// read a string. The routed-path calls take it too (#2667).
-pub(super) enum RouterArg {
+pub(in crate::client) enum RouterArg {
     Mac(Vec<u8>),
     Text(String),
 }
 
 impl RouterArg {
-    pub(super) fn read(router: &Bound<'_, PyAny>) -> PyResult<Self> {
+    pub(in crate::client) fn read(router: &Bound<'_, PyAny>) -> PyResult<Self> {
         Self::read_with_types(router, "str or bytes")
     }
 
@@ -52,7 +52,11 @@ impl RouterArg {
     /// the target grammar's address forms (a B/IPv6 socket address asks the
     /// node its VMAC). `refusal` is the ValueError's text for a string that
     /// names a device or a routed station instead of an address.
-    pub(super) async fn on(self, client: &CoreClient, refusal: &str) -> PyResult<Vec<u8>> {
+    pub(in crate::client) async fn on(
+        self,
+        client: &CoreClient,
+        refusal: &str,
+    ) -> PyResult<Vec<u8>> {
         match self {
             Self::Mac(mac) => Ok(mac),
             Self::Text(text) => bacnet_ops::target::address_mac(client.transport(), &text, refusal)

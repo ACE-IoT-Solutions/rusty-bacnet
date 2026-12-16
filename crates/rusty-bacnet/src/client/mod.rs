@@ -177,6 +177,41 @@ fn discovery_scope(
     )))
 }
 
+/// A Who-Is next hop is a local station address paired with one remote DNET.
+fn who_is_router(
+    scope: &ScopeArg,
+    transport: &str,
+    router: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<(u16, client_methods::routing_table::RouterArg)>> {
+    let Some(router) = router else {
+        return Ok(None);
+    };
+    let ScopeArg::Fixed(bacnet_ops::Scope::Network(network)) = scope else {
+        return Err(PyValueError::new_err(
+            "router requires an integer network scope from 1 to 65534",
+        ));
+    };
+    if transport == "router" {
+        return Err(PyValueError::new_err(
+            "router cannot select a local next hop on a router application",
+        ));
+    }
+    Ok(Some((
+        *network,
+        client_methods::routing_table::RouterArg::read(router)?,
+    )))
+}
+
+/// Refusals of a caller-specified Who-Is network or next hop are input errors.
+fn network_who_is_error(error: bacnet_types::error::Error) -> PyErr {
+    match error {
+        bacnet_types::error::Error::InvalidArgument(reason) => {
+            PyValueError::new_err(reason.to_string())
+        }
+        other => to_py_err(other),
+    }
+}
+
 /// A `scope` keyword as checked when the call was made: a scope as it is,
 /// or a station's address still to be read for the started client's link.
 enum ScopeArg {
@@ -366,7 +401,7 @@ mod client_methods {
     mod priorities;
     mod read_write;
     mod routed_paths;
-    mod routing_table;
+    pub(super) mod routing_table;
     mod sc_peer;
     mod vt_audit_time_directed;
 }

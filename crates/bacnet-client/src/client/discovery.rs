@@ -74,6 +74,37 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.tell_all(scope, WhoIsRequest { range }).await
     }
 
+    /// Broadcast Who-Is on one remote network through the given local unicast
+    /// router. The NPDU addresses every station on that network (empty DADR).
+    /// The router is used for this send alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an argument error for a reserved or local network number, or
+    /// a router that is not a unicast station on this link, before sending.
+    pub async fn who_is_network_via(
+        &self,
+        network: u16,
+        router: &[u8],
+        range: Option<DeviceInstanceRange>,
+    ) -> Result<(), Error> {
+        if matches!(network, 0 | u16::MAX) || self.local_networks().contains(&network) {
+            return Err(Error::invalid_argument(
+                "a Who-Is through a router needs a remote network from 1 to 65534",
+            ));
+        }
+        let mut data = BytesMut::new();
+        WhoIsRequest { range }.encode(&mut data);
+        self.unconfirmed_request_routed(
+            Some(router),
+            network,
+            &[],
+            UnconfirmedServiceChoice::WHO_IS,
+            &data,
+        )
+        .await
+    }
+
     /// Send one Who-Is to `to`, limited to `range` as in [`Self::who_is`].
     /// A remote station's network and MAC are carried in the NPDU. An
     /// explicit or learned router receives it by unicast. Without a known

@@ -242,7 +242,7 @@ class DiscoverySignatureTests(unittest.TestCase):
                 # calls would otherwise take them in differing positions.
                 keyword_only = {p.name for p in runtime.parameters.values()
                                 if p.kind is inspect.Parameter.KEYWORD_ONLY}
-                self.assertEqual(keyword_only, {"low", "high", "scope", "wait"}
+                self.assertEqual(keyword_only, {"low", "high", "scope", "wait", "router"}
                                  & set(runtime.parameters))
                 self.assertEqual(keyword_only, {arg.arg for arg in method.args.kwonlyargs})
         routers = inspect.signature(BACnetClient.discover_routers).parameters

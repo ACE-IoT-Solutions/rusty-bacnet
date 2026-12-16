@@ -817,9 +817,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .await
     }
 
-    /// Send to one remote station. A Who-Is for a station with no known
+    /// Send to a remote station, or through an explicit router with an empty
+    /// MAC to broadcast on its network. A Who-Is for a station with no known
     /// next hop uses the link broadcast, keeping its DNET and DADR.
-    async fn unconfirmed_request_routed(
+    pub(super) async fn unconfirmed_request_routed(
         &self,
         router: Option<&[u8]>,
         network: u16,

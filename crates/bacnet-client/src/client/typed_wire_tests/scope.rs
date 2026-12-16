@@ -319,3 +319,69 @@ fn answers_come_from_the_scope_by_the_networks_local_reaches() {
         );
     }
 }
+
+#[tokio::test]
+async fn who_is_network_via_keeps_broadcast_destination_on_unicast_link() {
+    let wire = wire().await;
+    wire.client
+        .network
+        .local_network_number()
+        .publish(NetworkNumber::configured(OWN).unwrap());
+    wire.client
+        .who_is_network_via(DNET, ROUTER, range())
+        .await
+        .unwrap();
+    let frames = wire.sent.frames();
+    let last = frames.last().unwrap();
+    assert_eq!(last.mac.as_slice(), ROUTER);
+    assert_eq!(
+        last.npdu.as_ref(),
+        &[1, 0x20, 0, 2, 0, 255, 0x10, 8, 9, 10, 0x19, 20]
+    );
+    let count = frames.len();
+    for network in [0, u16::MAX, OWN] {
+        assert!(
+            wire.client
+                .who_is_network_via(network, ROUTER, None)
+                .await
+                .is_err()
+        );
+    }
+    for router in [&[][..], &[255][..]] {
+        assert!(
+            wire.client
+                .who_is_network_via(DNET, router, None)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(wire.sent.len(), count);
+}
+
+#[tokio::test]
+async fn invalid_network_via_never_solicits_the_unknown_local_number() {
+    let transport = TestTransport::builder()
+        .local_mac(CLIENT)
+        .broadcast_mac(&[255])
+        .build();
+    let sent = transport.sent();
+    let client = BACnetClient::start(ClientConfig::default(), transport)
+        .await
+        .unwrap();
+    for network in [0, u16::MAX] {
+        assert!(
+            client
+                .who_is_network_via(network, ROUTER, None)
+                .await
+                .is_err()
+        );
+    }
+    for router in [&[][..], &[255][..]] {
+        assert!(client.who_is_network_via(DNET, router, None).await.is_err());
+    }
+    assert_eq!(
+        sent.len(),
+        0,
+        "invalid inputs must not solicit the local number"
+    );
+}

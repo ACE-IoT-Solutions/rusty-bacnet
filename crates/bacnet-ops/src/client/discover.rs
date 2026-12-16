@@ -317,6 +317,7 @@ pub(crate) fn to_local_broadcast<T: TransportPort + 'static>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discover {
     pub(crate) scope: Scope,
+    pub(crate) router: Option<bacnet_types::MacAddr>,
     range: Option<RangeInclusive<u32>>,
     pub(crate) wait: Duration,
 }
@@ -333,6 +334,7 @@ impl From<Scope> for Discover {
     fn from(scope: Scope) -> Self {
         Self {
             scope,
+            router: None,
             range: None,
             wait: DISCOVER_WAIT,
         }
@@ -350,6 +352,16 @@ impl Discover {
     /// The devices on the remote `network` (1 to 65534), through its router.
     pub fn network(network: u16) -> Self {
         Self::from(Scope::Network(network))
+    }
+
+    /// Broadcast on one remote network through an explicit local unicast
+    /// router. Answers are selected by network and instance range, including
+    /// answers that return through another router.
+    pub fn network_via(network: u16, router: &[u8]) -> Self {
+        Self {
+            router: Some(bacnet_types::MacAddr::from_slice(router)),
+            ..Self::network(network)
+        }
     }
 
     /// The devices on every network: a global broadcast, which every router
@@ -512,13 +524,29 @@ impl<T: TransportPort + 'static> Client<T> {
         scope: &Scope,
         range: Option<DeviceInstanceRange>,
     ) -> Result<(), OpsError> {
+        self.who_is_via(scope, None, range).await
+    }
+
+    pub(crate) async fn who_is_via(
+        &self,
+        scope: &Scope,
+        router: Option<&[u8]>,
+        range: Option<DeviceInstanceRange>,
+    ) -> Result<(), OpsError> {
         let station = scope.station(self.low_level(), Ask::WhoIs)?;
         // The network the Who-Is goes out on takes its slot, so a slow one
         // is paced; a global one takes the global slot alone.
         self.limits()
             .slot(scope.network(self.low_level().network_number()))
             .await;
-        let sent = scope.send(self.low_level(), station, range).await;
+        let sent = match (scope, router) {
+            (Scope::Network(network), Some(router)) => {
+                self.low_level()
+                    .who_is_network_via(*network, router, range)
+                    .await
+            }
+            _ => scope.send(self.low_level(), station, range).await,
+        };
         // An unconfirmed send that fails never left: the caller isn't
         // charged for it.
         if sent.is_err() {

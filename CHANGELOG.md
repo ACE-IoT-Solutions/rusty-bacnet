@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for the next release are fragment files in [`changelog.d/`](changelog.d/), assembled here when a version is released. Add one per change instead of editing this file: [`changelog.d/README.md`](changelog.d/README.md) has the format, and `python3 scripts/changelog.py preview` shows the section they make.
 
+## [0.19.1] - 2026-12-16
+
+### Added
+
+- **Python API:** `who_is` and `discover` accept a router with a remote network scope, sending discovery through that next hop while keeping existing broadcast defaults.
+
 ## [0.19.0] - 2026-12-13
 
 ### Migration notes

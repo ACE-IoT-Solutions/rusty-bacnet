@@ -435,7 +435,12 @@ impl<T: TransportPort + 'static> Client<T> {
     pub async fn discover(&self, request: Discover) -> Result<Vec<Discovered>, OpsError> {
         let range = request.instances()?;
         let mut events = self.device_events();
-        self.who_is(request.scope(), range).await?;
+        self.who_is_via(
+            request.scope(),
+            request.router.as_ref().map(|mac| mac.as_slice()),
+            range,
+        )
+        .await?;
         let answered = |row: &DiscoveredDevice| {
             let instance = row.object_identifier.instance_number();
             let address = DeviceAddress::of(row).or_else(|| marked_answer(request.scope(), row))?;

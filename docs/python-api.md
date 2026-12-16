@@ -10328,3 +10328,23 @@ await client.write_property(
     PropertyIdentifier.PRESENT_VALUE, PropertyValue.real(21.0), priority=8,
 )
 ```
+
+### Discover a remote network through a selected router
+
+```python
+await client.who_is(scope=5, router="192.0.2.1:47808")
+found = await client.discover(scope=5, router="192.0.2.1:47808", wait=3)
+```
+
+The router is a local unicast address (text or MAC bytes), as for
+`discover_routers`. The request goes by link unicast with network 5 and an
+empty destination MAC, asking that router to broadcast on network 5. The
+next hop applies only to this request. Results retain network and instance
+range filtering; replies may return through another router. Omitting
+`router` keeps the existing discovery behavior.
+
+An explicit router requires an integer remote network scope from 1 to
+65534. Local/global/station scopes and router-application clients reject
+this combination. A known local network or a non-unicast router is refused
+before sending discovery traffic. IPv6 socket addresses may first need
+VMAC resolution, as with other router address arguments.

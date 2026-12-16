@@ -115,13 +115,15 @@ impl BACnetClient {
     /// its network and MAC through an explicit or learned router, or by
     /// local link broadcast when the next hop is unknown.
     ///
+    /// With an integer remote network scope, `router` selects the local unicast next hop.
+    ///
     /// Give both limits or neither, each from 0 to 4194303; one alone,
     /// `low` above `high`, or a limit past 4194303 raises
     /// `ValueError` before anything is sent, as does a scope that is none
     /// of those.
     #[pyo3(
-        signature = (*, low=None, high=None, scope=None),
-        text_signature = "($self, *, low=None, high=None, scope='local')"
+        signature = (*, low=None, high=None, scope=None, router=None),
+        text_signature = "($self, *, low=None, high=None, scope='local', router=None)"
     )]
     fn who_is<'py>(
         &self,
@@ -129,12 +131,21 @@ impl BACnetClient {
         low: Option<u32>,
         high: Option<u32>,
         scope: Option<Bound<'py, PyAny>>,
+        router: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
         let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Is")?;
+        let via = who_is_router(&scope, &self.transport_type, router)?;
         let inner = self.inner.clone();
         let future = async move {
             let c = started(&inner).await?;
+            if let Some((network, router)) = via {
+                let router = router.on(&c, "router must name a local station").await?;
+                return c
+                    .who_is_network_via(network, &router, range)
+                    .await
+                    .map_err(network_who_is_error);
+            }
             let scope = scope.on(&c).await?;
             send_who_is(&c, &scope, range).await
         };
@@ -150,7 +161,8 @@ impl BACnetClient {
     /// `scope` is where the Who-Is goes, as for `who_is()`: this network
     /// alone by default. `low` and `high` ask only the instances between
     /// them: give both or neither, each from 0 to 4194303. A row is a
-    /// `device()` target, and its `duplicate` says when another address
+    /// `device()` target. An explicit `router` selects the outbound next hop only.
+    /// A row's `duplicate` says when another address
     /// claims the same instance.
     ///
     /// Raised before anything is sent: `ValueError` for one limit alone,
@@ -158,8 +170,8 @@ impl BACnetClient {
     /// the forms, or a `wait` that isn't a number of seconds from 0 to
     /// 3600; `TypeError` for a scope of another type.
     #[pyo3(
-        signature = (*, scope=None, low=None, high=None, wait=3.0),
-        text_signature = "($self, *, scope='local', low=None, high=None, wait=3.0)"
+        signature = (*, scope=None, low=None, high=None, wait=3.0, router=None),
+        text_signature = "($self, *, scope='local', low=None, high=None, wait=3.0, router=None)"
     )]
     fn discover<'py>(
         &self,
@@ -168,23 +180,37 @@ impl BACnetClient {
         low: Option<u32>,
         high: Option<u32>,
         wait: f64,
+        router: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
         let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Is")?;
+        let via = who_is_router(&scope, &self.transport_type, router)?;
         let wait = discover_wait(wait)?;
         let inner = self.inner.clone();
         crate::py_async::future_into_py(py, async move {
             let high_level = state::high_level(&inner).await?;
-            let scope = scope.on(high_level.low_level()).await?;
             let style = high_level.address_style();
-            let mut request = bacnet_ops::Discover::from(scope).wait(wait);
+            let explicit = via.is_some();
+            let mut request = match via {
+                Some((network, router)) => {
+                    let router = router
+                        .on(high_level.low_level(), "router must name a local station")
+                        .await?;
+                    bacnet_ops::Discover::network_via(network, &router)
+                }
+                None => bacnet_ops::Discover::from(scope.on(high_level.low_level()).await?),
+            }
+            .wait(wait);
             if let Some(range) = range {
                 request = request.range(range.low()..=range.high());
             }
             let found = high_level
                 .discover(request)
                 .await
-                .map_err(|error| crate::high_level::ops_err(error, style))?;
+                .map_err(|error| match error {
+                    bacnet_ops::OpsError::Client(err) if explicit => network_who_is_error(err),
+                    other => crate::high_level::ops_err(other, style),
+                })?;
             Ok(found
                 .into_iter()
                 .map(|found| crate::high_level::PyDiscovered::new(found, style))
