@@ -939,7 +939,7 @@ class StubParityTests(unittest.TestCase):
 
         for name, expected in (
             ("device", ["target"]),
-            ("discover", ["scope", "low", "high", "wait"]),
+            ("discover", ["scope", "low", "high", "wait", "router"]),
         ):
             with self.subTest(method=name):
                 runtime = runtime_parameters(getattr(BACnetClient, name))
