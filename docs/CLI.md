@@ -16,7 +16,7 @@ build it with Cargo.
 `bacnet-cli` is published on crates.io with each release from 0.12.0:
 
 ```bash
-cargo install bacnet-cli --locked --features sc-tls
+cargo install ace-bacnet-cli --locked --features sc-tls
 ```
 
 For changes merged after the release, install from a checkout:
@@ -1658,7 +1658,7 @@ is a pane of its own, after Properties in the Tab order, so the properties
 keep the whole width.
 
 The `tui` cargo feature is on by default from 0.14.0, so the release binaries
-and a plain `cargo install bacnet-cli` include it. `--no-default-features`
+and a plain `cargo install ace-bacnet-cli` include it. `--no-default-features`
 builds a lean CLI without it (add back what you need, such as
 `--no-default-features --features sc-tls`): ratatui and crossterm aren't built,
 `bacnet tui` prints rebuild advice, and plain `bacnet` prints the usage. The

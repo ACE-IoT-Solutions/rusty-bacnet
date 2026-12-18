@@ -1,7 +1,7 @@
-# bacnet-services
+# ace-bacnet-services
 
 BACnet service request and response parameter codecs for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 Each module provides structures and byte encoders/decoders for a service family.
 Property values at constructed boundaries remain raw bytes for the application
 to interpret. This crate does not perform network requests or operate a device.
@@ -16,8 +16,8 @@ paths for another layout.
 
 ```toml
 [dependencies]
-bacnet-services = { path = "../rusty-bacnet/crates/bacnet-services" }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-services = { package = "ace-bacnet-services", path = "../rusty-bacnet/crates/bacnet-services" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 bytes = "1"
 ```
 
@@ -94,8 +94,8 @@ defaults on every directly listed foundation crate and on `bytes`:
 
 ```toml
 [dependencies]
-bacnet-services = { path = "../rusty-bacnet/crates/bacnet-services", default-features = false, features = ["alloc"] }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types", default-features = false, features = ["alloc"] }
+bacnet-services = { package = "ace-bacnet-services", path = "../rusty-bacnet/crates/bacnet-services", default-features = false, features = ["alloc"] }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types", default-features = false, features = ["alloc"] }
 bytes = { version = "1", default-features = false }
 ```
 

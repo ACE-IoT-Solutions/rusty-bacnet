@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-mstp-codec"
+name = "ace-bacnet-mstp-codec"
 description = "Portable no-std BACnet MS/TP frame codec"
 version.workspace = true
 edition.workspace = true
@@ -35,3 +35,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_mstp_codec"

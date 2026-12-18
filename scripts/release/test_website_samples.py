@@ -65,6 +65,14 @@ class RewriteTests(unittest.TestCase):
         self.assertIn('bacnet-types = "=0.16.0"\n', PINNED)
         self.assertIn('tokio = { version = "1", features = ["macros"] }\n', PINNED)
 
+    def test_ace_packages_preserve_imports_and_features(self):
+        versions = {f"ace-{name}": "0.19.3" for name in VERSIONS}
+        pinned, _ = website_samples.rewrite(MANIFEST, versions)
+        self.assertIn('bacnet-server = { version = "=0.19.3", package = "ace-bacnet-server", features = ["sc-tls"] }', pinned)
+        self.assertIn('bacnet-types = { version = "=0.19.3", package = "ace-bacnet-types" }', pinned)
+        self.assertEqual(website_samples.rewrite(pinned, None)[0], MANIFEST)
+        self.assertEqual(website_samples.rewrite(pinned, VERSIONS)[0], PINNED)
+
     def test_each_crate_takes_its_own_version(self):
         text = MANIFEST.replace("bacnet-types = ", "bacnet-time = ")
         pinned = website_samples.rewrite(text, VERSIONS)[0]

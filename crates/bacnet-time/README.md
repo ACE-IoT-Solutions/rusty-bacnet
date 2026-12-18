@@ -1,7 +1,7 @@
-# bacnet-time
+# ace-bacnet-time
 
 The time the portable cores of
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet) share: a monotonic
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) share: a monotonic
 `Instant` and a `Duration`, both counted in nanoseconds on a `u64`.
 `bacnet-mstp-core`, `bacnet-bip-core` and `bacnet-router-core` take it, so
 firmware that runs several of them feeds them one clock.
@@ -13,7 +13,7 @@ firmware that runs several of them feeds them one clock.
   test time drives the cores too.
 - `earliest` merges optional deadlines with `None` as no deadline, where
   `Option::min` would let `None` win.
-- It versions on its own, taking a new version only when its API changes.
+- The ACE packages share a release version, including this clock.
 - The epoch is yours: the cores read no clock, and each call that depends on
   time takes `now`. A `u64` of nanoseconds lasts about 584 years.
 - `+` and `-` saturate, and every operation has a `checked_*` form that

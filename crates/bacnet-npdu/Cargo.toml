@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-npdu"
+name = "ace-bacnet-npdu"
 description = "The no-std BACnet network-layer vocabulary (Clause 6): a borrowed NPDU view and encoder, network message types, reject reasons, network priority and NPDU limits"
 version.workspace = true
 edition.workspace = true
@@ -25,3 +25,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_npdu"

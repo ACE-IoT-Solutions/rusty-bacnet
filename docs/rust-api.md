@@ -2,7 +2,10 @@
 
 Rusty BACnet is a workspace of library crates implementing the BACnet protocol stack (ASHRAE 135-2020). The [installation guide](https://jscott3201.github.io/rusty-bacnet/start/installation/#add-the-rust-crates) lists the crates each release publishes to crates.io.
 
-This reference follows the `dev` branch. At the `v0.16.0` tag it describes the
+The ACE fork publishes `ace-bacnet-*` packages. Use the [Cargo aliases](../README.md#rust)
+to keep the `bacnet_*` imports throughout this guide.
+
+The upstream reference follows the `dev` branch. At the `v0.16.0` tag it describes the
 published 0.16.0 crates, which the site's tutorials also target; see
 [docs.rs](https://docs.rs/bacnet-client/0.16.0/bacnet_client/) and the
 [installation guidance](../README.md#install). Changes merged after the release
@@ -9963,7 +9966,7 @@ those properties writable, so an integrator's PICS for such a build lists
 them as read-only. A firmware that writes those datatypes asks for it:
 
 ```toml
-bacnet-device-core = { version = "...", default-features = false, features = ["alloc", "structured-writes"] }
+bacnet-device-core = { package = "ace-bacnet-device-core", version = "...", default-features = false, features = ["alloc", "structured-writes"] }
 ```
 
 - `read`: `ReadScope` (the work limit, the registered Network_Port and the

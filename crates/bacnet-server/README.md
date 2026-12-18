@@ -1,7 +1,7 @@
-# bacnet-server
+# ace-bacnet-server
 
 Serve an object database with [`server::BACnetServer`] in the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. The server
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. The server
 owns a transport and dispatches BACnet service requests against registered
 objects. [`server::ServerBuilder`] accepts a caller-selected transport, Device
 identity and database.
@@ -20,11 +20,11 @@ macros and time support; the program needs no multi-thread runtime feature.
 
 ```toml
 [dependencies]
-bacnet-client = { path = "../rusty-bacnet/crates/bacnet-client", default-features = false }
-bacnet-server = { path = "../rusty-bacnet/crates/bacnet-server", default-features = false }
-bacnet-objects = { path = "../rusty-bacnet/crates/bacnet-objects" }
-bacnet-transport = { path = "../rusty-bacnet/crates/bacnet-transport" }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-client = { package = "ace-bacnet-client", path = "../rusty-bacnet/crates/bacnet-client", default-features = false }
+bacnet-server = { package = "ace-bacnet-server", path = "../rusty-bacnet/crates/bacnet-server", default-features = false }
+bacnet-objects = { package = "ace-bacnet-objects", path = "../rusty-bacnet/crates/bacnet-objects" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../rusty-bacnet/crates/bacnet-transport" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

@@ -1,7 +1,7 @@
-# bacnet-encoding
+# ace-bacnet-encoding
 
 BACnet tag, primitive, APDU and NPDU codecs for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 Encoding a value produces bytes; it does not send a message or establish that a
 peer accepted it.
 
@@ -11,7 +11,7 @@ The tag-sink API below has been available since 0.14.0:
 
 ```toml
 [dependencies]
-bacnet-encoding = "0.16"
+bacnet-encoding = { package = "ace-bacnet-encoding", version = "0.19.3" }
 ```
 
 Write a Real tag header into caller-owned storage, then verify that a header
@@ -60,7 +60,7 @@ For an alloc-only dependency build, replace the dependency block with:
 
 ```toml
 [dependencies]
-bacnet-encoding = { path = "../rusty-bacnet/crates/bacnet-encoding", default-features = false, features = ["alloc"] }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = "../rusty-bacnet/crates/bacnet-encoding", default-features = false, features = ["alloc"] }
 ```
 
 For a build without an allocator, leave out `features = ["alloc"]`: the

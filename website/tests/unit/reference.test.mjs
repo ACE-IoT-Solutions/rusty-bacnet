@@ -174,7 +174,7 @@ test('the crate map lists exactly the crates the release publishes, linked to th
     const name = toml.match(/^name = "([^"]+)"$/m)[1];
     const library = !/^\[\[bin\]\]$/m.test(toml) || /^\[lib\]$/m.test(toml);
     const first = toml.match(/^\[package\.metadata\.website\]\n(?:[^[\n][^\n]*\n)*?first-release = "([^"]+)"$/m)?.[1];
-    published.push({ name, member, own: !/^version\.workspace = true$/m.test(toml), library, unreleased: first !== undefined && newer(first, release) });
+    published.push({ name, member, own: !/^version\.workspace = true$/m.test(toml), library, unreleased: first !== undefined && newer(first, manifest.match(/^version = "([^"]+)"$/m)[1]) });
   }
   const rows = [...region.matchAll(/^\| <a href=\{`([^`]+)`\}>([^<]+)<\/a>( \(unreleased\))? \|/gm)]
     .map(match => ({ href: match[1], name: match[2], unreleased: match[3] !== undefined }));
@@ -185,7 +185,7 @@ test('the crate map lists exactly the crates the release publishes, linked to th
     // docs.rs has no page for a crate the release didn't publish.
     const expected = crate.unreleased ? `\${repository}/tree/dev/${crate.member}`
       : !crate.library ? `https://crates.io/crates/${crate.name}`
-        : `https://docs.rs/${crate.name}/${crate.own ? 'latest' : '${release}'}`;
+        : `https://docs.rs/${crate.name}/latest`;
     assert.equal(row.href, expected, `${crate.name}'s link; ${regenerate.rust}`);
     assert.equal(row.unreleased, crate.unreleased, `${crate.name} is marked unreleased exactly when it is; ${regenerate.rust}`);
     if (crate.own) assert.ok(text.includes(`\`${crate.name}\` versions on its own`), `rust.mdx says ${crate.name} versions on its own`);

@@ -16,7 +16,7 @@ members = []
 # The frame decode the CLI, TUI, MCP server and Python read captures
 # through (#2851). The target builds ops-core with its default features.
 [dependencies]
-bacnet-ops-core = { path = ".." }
+bacnet-ops-core = { package = "ace-bacnet-ops-core", path = ".." }
 bytes = "1"
 libfuzzer-sys = "0.4"
 
@@ -24,11 +24,11 @@ libfuzzer-sys = "0.4"
 # hidden `test-support` feature, not a stable API) and the stack's own
 # encoders. Dev-dependencies only, so the target builds without them.
 [dev-dependencies]
-bacnet-encoding = { path = "../../bacnet-encoding" }
-bacnet-mstp-codec = { path = "../../bacnet-mstp-codec" }
-bacnet-ops-core = { path = "..", features = ["test-support"] }
-bacnet-services = { path = "../../bacnet-services" }
-bacnet-types = { path = "../../bacnet-types" }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = "../../bacnet-encoding" }
+bacnet-mstp-codec = { package = "ace-bacnet-mstp-codec", path = "../../bacnet-mstp-codec" }
+bacnet-ops-core = { package = "ace-bacnet-ops-core", path = "..", features = ["test-support"] }
+bacnet-services = { package = "ace-bacnet-services", path = "../../bacnet-services" }
+bacnet-types = { package = "ace-bacnet-types", path = "../../bacnet-types" }
 
 [[bin]]
 name = "ops_decode"

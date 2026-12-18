@@ -1,8 +1,8 @@
-# bacnet-ops-core
+# ace-bacnet-ops-core
 
-The I/O-free part of [`bacnet-ops`](https://crates.io/crates/bacnet-ops), the
+The I/O-free part of [`bacnet-ops`](https://crates.io/crates/ace-bacnet-ops), the
 high-level BACnet client of the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace: what
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace: what
 the client decodes, shows and reads as text, with no client, socket, clock or
 async runtime underneath. `bacnet-ops` re-exports every module here at the
 path it has there (`bacnet_ops::decode`, `bacnet_ops::format`, ...), so an

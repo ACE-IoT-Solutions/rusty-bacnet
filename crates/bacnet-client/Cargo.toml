@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-client"
+name = "ace-bacnet-client"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -48,3 +48,6 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macro
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_client"

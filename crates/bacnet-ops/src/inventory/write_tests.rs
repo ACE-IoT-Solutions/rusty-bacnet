@@ -1,7 +1,7 @@
 //! The inventory's JSON and CSV against golden files
 //! (`crates/bacnet-ops/tests/inventory/`), and the CSV's quoting.
 //!
-//! `BACNET_INVENTORY_BLESS=1 cargo nextest run -p bacnet-ops golden`
+//! `BACNET_INVENTORY_BLESS=1 cargo nextest run -p ace-bacnet-ops golden`
 //! rewrites the files after a deliberate change to the output.
 
 use std::path::PathBuf;

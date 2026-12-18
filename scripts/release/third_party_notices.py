@@ -104,7 +104,7 @@ def linked_crates():
     """{(name, version): {artifact labels}} for every crate linked into a release binary."""
     used = {}
     for target, cli_features in TARGETS.items():
-        artifacts = {"CLI": ["-p", "bacnet-cli", "--features", cli_features], "Python": ["-p", "rusty-bacnet"]}
+        artifacts = {"CLI": ["-p", "ace-bacnet-cli", "--features", cli_features], "Python": ["-p", "rusty-bacnet"]}
         for label, args in artifacts.items():
             out = cargo("tree", "--locked", "--offline", *args, "--target", target,
                         "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")

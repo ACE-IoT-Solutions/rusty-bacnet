@@ -20,15 +20,15 @@ publish = false
 members = []
 
 [dependencies]
-bacnet-client = { path = "../../crates/bacnet-client" }
-bacnet-encoding = { path = "../../crates/bacnet-encoding" }
-bacnet-endpoint = { path = "../../crates/bacnet-endpoint", optional = true }
-bacnet-endpoint-core = { path = "../../crates/bacnet-endpoint-core", optional = true }
-bacnet-objects = { path = "../../crates/bacnet-objects" }
-bacnet-server = { path = "../../crates/bacnet-server" }
-bacnet-services = { path = "../../crates/bacnet-services" }
-bacnet-transport = { path = "../../crates/bacnet-transport" }
-bacnet-types = { path = "../../crates/bacnet-types" }
+bacnet-client = { package = "ace-bacnet-client", path = "../../crates/bacnet-client" }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = "../../crates/bacnet-encoding" }
+bacnet-endpoint = { package = "ace-bacnet-endpoint", path = "../../crates/bacnet-endpoint", optional = true }
+bacnet-endpoint-core = { package = "ace-bacnet-endpoint-core", path = "../../crates/bacnet-endpoint-core", optional = true }
+bacnet-objects = { package = "ace-bacnet-objects", path = "../../crates/bacnet-objects" }
+bacnet-server = { package = "ace-bacnet-server", path = "../../crates/bacnet-server" }
+bacnet-services = { package = "ace-bacnet-services", path = "../../crates/bacnet-services" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../../crates/bacnet-transport" }
+bacnet-types = { package = "ace-bacnet-types", path = "../../crates/bacnet-types" }
 bytes = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 

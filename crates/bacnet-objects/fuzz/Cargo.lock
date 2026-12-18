@@ -9,40 +9,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "bacnet-encoding"
-version = "0.19.2"
+name = "ace-bacnet-encoding"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
- "bacnet-types",
+ "ace-bacnet-npdu",
+ "ace-bacnet-types",
  "bytes",
  "tracing",
 ]
 
 [[package]]
-name = "bacnet-npdu"
-version = "0.19.2"
+name = "ace-bacnet-npdu"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-objects"
-version = "0.19.2"
+name = "ace-bacnet-objects"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-encoding",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
  "nix",
  "tracing",
 ]
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
+name = "ace-bacnet-time"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-types"
-version = "0.19.2"
+name = "ace-bacnet-types"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
+ "ace-bacnet-npdu",
  "bitflags",
  "libc",
  "smallvec",
@@ -144,8 +144,8 @@ dependencies = [
 name = "objects-fuzz"
 version = "0.0.0"
 dependencies = [
- "bacnet-objects",
- "bacnet-types",
+ "ace-bacnet-objects",
+ "ace-bacnet-types",
  "libfuzzer-sys",
 ]
 

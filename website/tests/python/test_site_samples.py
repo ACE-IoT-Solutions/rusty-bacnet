@@ -368,17 +368,12 @@ def example_paths() -> set[str]:
     return {(base / item["path"]).resolve().relative_to(REPO).as_posix() for item in manifest.get("example", [])}
 
 
-def release_minor() -> str:
-    site = (samples.WEBSITE / "src/lib/site.mjs").read_text(encoding="utf-8")
-    release = re.search(r"export const release = '(\d+)\.(\d+)\.\d+';", site)
-    return f"{release.group(1)}.{release.group(2)}"
-
-
 def dependency_problems(table: str, examples: tuple[str, ...]) -> list[str]:
     """What is wrong with a README dependency table, for these examples."""
     problems = []
     deps = tomllib.loads(table).get("dependencies", {})
-    minor = release_minor()
+    workspace = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    release = workspace["package"]["version"]
     for name, spec in deps.items():
         if not name.startswith("bacnet-"):
             continue
@@ -388,8 +383,10 @@ def dependency_problems(table: str, examples: tuple[str, ...]) -> list[str]:
             problems.append(f"{name} is not a workspace crate")
         elif tomllib.loads(manifest.read_text(encoding="utf-8"))["package"].get("publish") is False:
             problems.append(f"{name} is not published")
-        if version != minor and not version.startswith(minor + "."):
-            problems.append(f"{name} = {version!r}, not the release's {minor}")
+        if not isinstance(spec, dict) or spec.get("package") != f"ace-{name}":
+            problems.append(f"{name} must name its ACE package")
+        if version != release:
+            problems.append(f"{name} = {version!r}, expected {release}")
     tokio = deps.get("tokio", {})
     features = set(tokio.get("features", [])) if isinstance(tokio, dict) else set()
     for path in examples:
@@ -448,9 +445,10 @@ class ReadmeSamples(unittest.TestCase):
         spec = samples.SAMPLES["README.md::[dependencies]"]
         self.assertEqual(dependency_problems(good, spec.examples), [])
         for bad in (
-            good.replace('bacnet-server = "', 'bacnet-serverx = "'),
-            good.replace('bacnet-objects = "', 'bacnet-integration-tests = "'),
-            good.replace(f'bacnet-client = "{release_minor()}"', 'bacnet-client = "0.1"'),
+            good.replace('bacnet-server = ', 'bacnet-serverx = '),
+            good.replace('bacnet-objects = ', 'bacnet-integration-tests = '),
+            good.replace('"ace-bacnet-client"', '"bacnet-client"'),
+            re.sub(r'version = "[^"]+"', 'version = "0.1"', good, count=1),
             good.replace(', "signal"', ""),
             "\n".join(line for line in good.splitlines() if not line.startswith("bacnet-encoding")),
         ):

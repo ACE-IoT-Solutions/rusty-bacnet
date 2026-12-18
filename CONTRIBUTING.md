@@ -45,7 +45,7 @@ cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$FEATUR
 ```
 
 For a quicker loop, test only the crate you changed and the crates that
-depend on it (`cargo nextest run -p bacnet-server`). On a Mac,
+depend on it (`cargo nextest run -p ace-bacnet-server`). On a Mac,
 `bash scripts/ci/local-macos.sh` runs the whole gate. [docs/ci.md](docs/ci.md#local-checks)
 lists every check CI runs, with the commands.
 

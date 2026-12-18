@@ -23,8 +23,8 @@
 # features across all the targets of one run, so that build runs on its own,
 # and bytes on the other targets builds as their firmware would build it.
 # Clippy doesn't link, so nothing implements the critical section. The
-# allocation-free builds of bacnet-types, bacnet-encoding and
-# bacnet-services (`-` below, #1614) have no bytes in their graph, so they
+# allocation-free builds of ace-bacnet-types, ace-bacnet-encoding and
+# ace-bacnet-services (`-` below, #1614) have no bytes in their graph, so they
 # need no harness on any target; check_alloc_free fails one that has bytes
 # or smallvec.
 #
@@ -40,11 +40,11 @@
 #
 # A crate in `cas_only` needs atomic compare-and-swap (alloc::sync::Arc), so
 # it is checked only on the targets that have it: ARMv6-M is passed over
-# (#1615, and bacnet-device-core over it, #2178).
+# (#1615, and ace-bacnet-device-core over it, #2178).
 #
-# bacnet-objects' capability features (#2215) each change what it compiles:
+# ace-bacnet-objects' capability features (#2215) each change what it compiles:
 # `alloc` alone has them all off, then each is off alone, then all are on.
-# bacnet-device-core's structured-writes (#2210) likewise: off, then on, then
+# ace-bacnet-device-core's structured-writes (#2210) likewise: off, then on, then
 # its COV-multiple path alone (#2320), its event reporting alone (#2303), its
 # Event Enrollment algorithms with alloc (#2319), its peer zone writes
 # (#2395), then every feature, its test-support hooks (#2303) included.
@@ -55,51 +55,51 @@ set -euo pipefail
 # One line each: the crate, then its features as a comma-separated list, or
 # `-` for none. Every line builds with --no-default-features.
 checks=(
-  "bacnet-time -"
-  "bacnet-npdu -"
-  "bacnet-mstp-codec -"
-  "bacnet-mstp-codec alloc"
-  "bacnet-mstp-codec heapless"
-  "bacnet-mstp-codec bytes,heapless"
-  "bacnet-mstp-codec crc32k-table"
-  "bacnet-mstp-core -"
-  "bacnet-mstp-core alloc"
-  "bacnet-bip-codec -"
-  "bacnet-bip-codec alloc"
-  "bacnet-bip-codec heapless"
-  "bacnet-bip-codec bytes,heapless"
-  "bacnet-bip-core -"
-  "bacnet-bip-core alloc"
-  "bacnet-bip-core test-support"
-  "bacnet-sc-codec -"
-  "bacnet-sc-codec test-support"
-  "bacnet-router-core -"
-  "bacnet-router-core bip"
-  "bacnet-router-core mstp"
-  "bacnet-router-core bip,mstp"
-  "bacnet-types -"
-  "bacnet-types alloc"
-  "bacnet-types qudt"
-  "bacnet-types serde"
-  "bacnet-encoding -"
-  "bacnet-encoding heapless"
-  "bacnet-encoding alloc"
-  "bacnet-encoding alloc,heapless"
-  "bacnet-services -"
-  "bacnet-services alloc"
-  "bacnet-objects alloc"
-  "bacnet-objects alloc,durable-writes"
-  "bacnet-objects alloc,event-reporting"
-  "bacnet-objects alloc,event-reporting,durable-writes"
-  "bacnet-objects alloc,zone-writes"
-  "bacnet-objects alloc,event-reporting,durable-writes,zone-writes"
-  "bacnet-device-core alloc"
-  "bacnet-device-core alloc,structured-writes"
-  "bacnet-device-core alloc,cov-multiple"
-  "bacnet-device-core alloc,event-reporting"
-  "bacnet-device-core alloc,event-enrollment"
-  "bacnet-device-core alloc,zone-writes"
-  "bacnet-device-core alloc,structured-writes,cov-multiple,event-reporting,event-enrollment,zone-writes,test-support"
+  "ace-bacnet-time -"
+  "ace-bacnet-npdu -"
+  "ace-bacnet-mstp-codec -"
+  "ace-bacnet-mstp-codec alloc"
+  "ace-bacnet-mstp-codec heapless"
+  "ace-bacnet-mstp-codec bytes,heapless"
+  "ace-bacnet-mstp-codec crc32k-table"
+  "ace-bacnet-mstp-core -"
+  "ace-bacnet-mstp-core alloc"
+  "ace-bacnet-bip-codec -"
+  "ace-bacnet-bip-codec alloc"
+  "ace-bacnet-bip-codec heapless"
+  "ace-bacnet-bip-codec bytes,heapless"
+  "ace-bacnet-bip-core -"
+  "ace-bacnet-bip-core alloc"
+  "ace-bacnet-bip-core test-support"
+  "ace-bacnet-sc-codec -"
+  "ace-bacnet-sc-codec test-support"
+  "ace-bacnet-router-core -"
+  "ace-bacnet-router-core bip"
+  "ace-bacnet-router-core mstp"
+  "ace-bacnet-router-core bip,mstp"
+  "ace-bacnet-types -"
+  "ace-bacnet-types alloc"
+  "ace-bacnet-types qudt"
+  "ace-bacnet-types serde"
+  "ace-bacnet-encoding -"
+  "ace-bacnet-encoding heapless"
+  "ace-bacnet-encoding alloc"
+  "ace-bacnet-encoding alloc,heapless"
+  "ace-bacnet-services -"
+  "ace-bacnet-services alloc"
+  "ace-bacnet-objects alloc"
+  "ace-bacnet-objects alloc,durable-writes"
+  "ace-bacnet-objects alloc,event-reporting"
+  "ace-bacnet-objects alloc,event-reporting,durable-writes"
+  "ace-bacnet-objects alloc,zone-writes"
+  "ace-bacnet-objects alloc,event-reporting,durable-writes,zone-writes"
+  "ace-bacnet-device-core alloc"
+  "ace-bacnet-device-core alloc,structured-writes"
+  "ace-bacnet-device-core alloc,cov-multiple"
+  "ace-bacnet-device-core alloc,event-reporting"
+  "ace-bacnet-device-core alloc,event-enrollment"
+  "ace-bacnet-device-core alloc,zone-writes"
+  "ace-bacnet-device-core alloc,structured-writes,cov-multiple,event-reporting,event-enrollment,zone-writes,test-support"
 )
 default_targets=(thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf)
 # Crates that need std (or, for tracing, atomics the no_std crates don't
@@ -108,12 +108,12 @@ host_only=(tracing tracing-core tokio socket2)
 # The firmware stand-in for ARMv6-M builds that use bytes; see above.
 harness=nostd-harness
 # The crates that need compare-and-swap, and the targets that lack it.
-cas_only=(bacnet-objects bacnet-device-core)
+cas_only=(ace-bacnet-objects ace-bacnet-device-core)
 no_cas_target_re='^thumbv6m-'
 # The crates whose builds without `alloc` (or `std` or `serde`, which turn it
 # on) are their allocation-free profile (#1614), and the packages that
 # allocate, which none of those builds' graphs may hold.
-alloc_free=(bacnet-types bacnet-encoding bacnet-services)
+alloc_free=(ace-bacnet-types ace-bacnet-encoding ace-bacnet-services)
 allocating=(bytes smallvec)
 
 # One line per package of the graph for <cargo tree args...>: `name vX.Y.Z

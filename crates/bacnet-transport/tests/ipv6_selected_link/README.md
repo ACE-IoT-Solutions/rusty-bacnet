@@ -10,7 +10,7 @@ concrete ULA on its interface. Set `RB_IPV6_TEST_ADDRESS` to that address and
 `RB_IPV6_TEST_INDEX` to its actual nonzero OS interface index. Run:
 
 ```sh
-cargo nextest run -p bacnet-transport --features ipv6 --locked \
+cargo nextest run -p ace-bacnet-transport --features ipv6 --locked \
   --test ipv6_selected_link --run-ignored only --no-capture
 ```
 
@@ -33,7 +33,7 @@ Set `RB_IPV6_OTHER_ADDRESS` and `RB_IPV6_OTHER_INDEX` for its different ULA/inde
 then run this separate target (the automatic single-link cases are inapplicable):
 
 ```sh
-cargo nextest run -p bacnet-transport --features ipv6 --locked \
+cargo nextest run -p ace-bacnet-transport --features ipv6 --locked \
   --test ipv6_selected_link_multi --run-ignored only --no-capture
 ```
 

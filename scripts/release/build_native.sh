@@ -78,7 +78,7 @@ echo "::endgroup::"
 # The default features add the terminal UI (`tui`, #974); `mcp` adds
 # `bacnet mcp serve` (#2068).
 echo "::group::CLI"
-RUSTFLAGS=$cli_flags cargo build --profile dist --locked -p bacnet-cli --features sc-tls,mcp --target "$target"
+RUSTFLAGS=$cli_flags cargo build --profile dist --locked -p ace-bacnet-cli --features sc-tls,mcp --target "$target"
 mkdir -p out
 cp "target/$target/dist/bacnet$exe" "out/$cli"
 echo "::endgroup::"

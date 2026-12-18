@@ -1,7 +1,7 @@
-# bacnet-npdu
+# ace-bacnet-npdu
 
 The BACnet network-layer vocabulary from Clause 6 of ASHRAE 135, for
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet): one definition
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet): one definition
 of each concept, shared by the portable cores (`bacnet-mstp-core`,
 `bacnet-bip-core`, `bacnet-router-core`), the hosted transports and network
 layer, and the owned NPDU codec of `bacnet-encoding`.

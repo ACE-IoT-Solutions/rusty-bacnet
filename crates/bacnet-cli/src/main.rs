@@ -724,7 +724,7 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
         {
             let _ = (read, save, quiet, decode, device, filter, count, snaplen);
             eprintln!(
-                "Error: Packet capture requires the 'pcap' feature. Rebuild with:\n  cargo install bacnet-cli --features pcap"
+                "Error: Packet capture requires the 'pcap' feature. Rebuild with:\n  cargo install ace-bacnet-cli --features pcap"
             );
             std::process::exit(1);
         }
@@ -752,7 +752,7 @@ async fn run_ip_session(
         #[cfg(not(feature = "sc-tls"))]
         {
             eprintln!(
-                "Error: BACnet/SC requires the 'sc-tls' feature. Rebuild with: cargo install bacnet-cli --features sc-tls"
+                "Error: BACnet/SC requires the 'sc-tls' feature. Rebuild with: cargo install ace-bacnet-cli --features sc-tls"
             );
             std::process::exit(1);
         }
@@ -806,7 +806,7 @@ async fn run_tui(cli: Cli) -> CliResult {
     {
         let _ = cli;
         eprintln!(
-            "Error: The terminal UI requires the 'tui' feature. Rebuild with:\n  cargo install bacnet-cli --features tui"
+            "Error: The terminal UI requires the 'tui' feature. Rebuild with:\n  cargo install ace-bacnet-cli --features tui"
         );
         std::process::exit(1);
     }
@@ -822,7 +822,7 @@ async fn run_mcp(cli: Cli) -> CliResult {
     {
         let _ = cli;
         eprintln!(
-            "Error: The MCP server requires the 'mcp' feature. Rebuild with:\n  cargo install bacnet-cli --features mcp"
+            "Error: The MCP server requires the 'mcp' feature. Rebuild with:\n  cargo install ace-bacnet-cli --features mcp"
         );
         std::process::exit(1);
     }

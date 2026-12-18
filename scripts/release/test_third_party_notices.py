@@ -12,13 +12,13 @@ import third_party_notices as tpn
 class ParseTests(unittest.TestCase):
     def test_parse_tree(self):
         text = (
-            "bacnet-cli v0.11.0 (/src/crates/bacnet-cli)\n"
+            "ace-bacnet-cli v0.11.0 (/src/crates/bacnet-cli)\n"
             "tokio v1.53.1\n"
             "tokio v1.53.1 (*)\n"
             "bitflags v1.3.2\nbitflags v2.13.1\n\n"
         )
         self.assertEqual(tpn.parse_tree(text), {
-            ("bacnet-cli", "0.11.0"), ("tokio", "1.53.1"), ("bitflags", "1.3.2"), ("bitflags", "2.13.1")})
+            ("ace-bacnet-cli", "0.11.0"), ("tokio", "1.53.1"), ("bitflags", "1.3.2"), ("bitflags", "2.13.1")})
 
     def test_normalize(self):
         self.assertEqual(tpn.normalize("\r\n\r\nMIT  \r\ntext\t\r\n\r\n"), "MIT\ntext\n")
@@ -35,7 +35,7 @@ class ParseTests(unittest.TestCase):
         with mock.patch.object(tpn, "cargo", cargo):
             used = tpn.linked_crates()
         self.assertEqual(len(calls), 2 * len(tpn.TARGETS))
-        cli_features = {c[c.index("--target") + 1]: c[c.index("--features") + 1] for c in calls if "bacnet-cli" in c}
+        cli_features = {c[c.index("--target") + 1]: c[c.index("--features") + 1] for c in calls if "ace-bacnet-cli" in c}
         self.assertEqual(cli_features, tpn.TARGETS)
         self.assertEqual(cli_features["x86_64-pc-windows-msvc"], "sc-tls,mcp")
         self.assertEqual(cli_features["aarch64-unknown-linux-gnu"], "sc-tls,pcap,serial,mcp")
@@ -50,7 +50,7 @@ class ParseTests(unittest.TestCase):
 
         def cli_features(script):
             lines = [line for line in (here / script).read_text().splitlines()
-                     if "cargo build" in line and "-p bacnet-cli" in line]
+                     if "cargo build" in line and "-p ace-bacnet-cli" in line]
             self.assertEqual(len(lines), 1, f"{script} builds the CLI once")
             args = lines[0].split()
             return args[args.index("--features") + 1]

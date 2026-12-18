@@ -1,8 +1,8 @@
-# bacnet-mcp
+# ace-bacnet-mcp
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server for
 BACnet sites, read-only unless a profile offers writes, in the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. An AI
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. An AI
 agent host (Claude Code, Codex and others) launches it as `bacnet mcp serve
 --stdio` (the `bacnet-cli` feature `mcp`) and calls its tools to discover
 devices, describe them, find, list and read their objects, take a

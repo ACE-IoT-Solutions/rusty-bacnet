@@ -45,9 +45,9 @@
 //!   of every file, frame and log; `device_mgmt_app`: their refusals and
 //!   the masked prompt in `update` alone.
 //!
-//! Snapshot workflow: CI runs plain `cargo nextest run -p bacnet-cli`, where a
+//! Snapshot workflow: CI runs plain `cargo nextest run -p ace-bacnet-cli`, where a
 //! changed frame fails the test. After an intended UI change, run
-//! `cargo insta test --test-runner nextest -p bacnet-cli` and then
+//! `cargo insta test --test-runner nextest -p ace-bacnet-cli` and then
 //! `cargo insta review` to accept the new `.snap` files.
 
 mod app_core;

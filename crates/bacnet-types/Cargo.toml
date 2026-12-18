@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-types"
+name = "ace-bacnet-types"
 readme = "README.md"
 description = "BACnet protocol types, enums, and primitives per ASHRAE 135-2020"
 version.workspace = true
@@ -52,3 +52,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_types"

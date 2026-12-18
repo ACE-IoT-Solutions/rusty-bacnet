@@ -70,8 +70,8 @@ The adapter is the code between a core and your hardware. The rules below keep t
 Two host-runnable examples follow these rules and compile in CI: `crates/bacnet-mstp-core/examples/node.rs`, two master nodes on a simulated line, and `crates/bacnet-router-core/examples/bip_mstp_router.rs`, a router whose B/IP port is the BBMD, in the main loop firmware runs.
 
 ```sh
-cargo run -p bacnet-mstp-core --example node
-cargo run -p bacnet-router-core --features bip,mstp --example bip_mstp_router
+cargo run -p ace-bacnet-mstp-core --example node
+cargo run -p ace-bacnet-router-core --features bip,mstp --example bip_mstp_router
 ```
 
 ## What still needs an allocator

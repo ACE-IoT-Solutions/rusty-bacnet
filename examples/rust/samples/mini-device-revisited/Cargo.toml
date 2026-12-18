@@ -9,12 +9,12 @@ publish = false
 default-run = "mini-device-revisited"
 
 [dependencies]
-bacnet-client = { path = "../../../../crates/bacnet-client" }
-bacnet-encoding = { path = "../../../../crates/bacnet-encoding" }
-bacnet-objects = { path = "../../../../crates/bacnet-objects" }
-bacnet-server = { path = "../../../../crates/bacnet-server" }
-bacnet-transport = { path = "../../../../crates/bacnet-transport" }
-bacnet-types = { path = "../../../../crates/bacnet-types" }
+bacnet-client = { package = "ace-bacnet-client", path = "../../../../crates/bacnet-client" }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = "../../../../crates/bacnet-encoding" }
+bacnet-objects = { package = "ace-bacnet-objects", path = "../../../../crates/bacnet-objects" }
+bacnet-server = { package = "ace-bacnet-server", path = "../../../../crates/bacnet-server" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../../../../crates/bacnet-transport" }
+bacnet-types = { package = "ace-bacnet-types", path = "../../../../crates/bacnet-types" }
 clap = { version = "4", features = ["derive"] }
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net"] }

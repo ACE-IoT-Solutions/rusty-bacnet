@@ -2,7 +2,7 @@
 //! BBMD, run the way firmware runs it, on a host (#1771).
 //!
 //! ```text
-//! cargo run -p bacnet-router-core --features bip,mstp --example bip_mstp_router
+//! cargo run -p ace-bacnet-router-core --features bip,mstp --example bip_mstp_router
 //! ```
 //!
 //! Three portable cores share one injected clock: the router, the MS/TP

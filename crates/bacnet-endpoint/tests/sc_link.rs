@@ -1,7 +1,7 @@
 //! An endpoint session's BACnet/SC link through hub loss, failover, primary
 //! restore, redial and stop, against real in-process hubs, beside a client on
 //! the same hubs (#1946). Every test name starts with `sc_`, so
-//! `cargo nextest run -p bacnet-endpoint --features sc-tls -E 'test(/sc/)'`
+//! `cargo nextest run -p ace-bacnet-endpoint --features sc-tls -E 'test(/sc/)'`
 //! runs them; the binary is `sc_link`.
 #![cfg(feature = "sc-tls")]
 

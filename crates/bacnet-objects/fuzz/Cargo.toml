@@ -17,8 +17,8 @@ members = []
 # saved format, loaded through its backend and restored into its object.
 # `test-support` adds the backends' in-memory mode the main targets use.
 [dependencies]
-bacnet-objects = { path = "..", features = ["test-support"] }
-bacnet-types = { path = "../../bacnet-types" }
+bacnet-objects = { package = "ace-bacnet-objects", path = "..", features = ["test-support"] }
+bacnet-types = { package = "ace-bacnet-types", path = "../../bacnet-types" }
 libfuzzer-sys = "0.4"
 
 [[bin]]

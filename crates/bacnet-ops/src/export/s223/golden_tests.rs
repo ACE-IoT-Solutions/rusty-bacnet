@@ -2,7 +2,7 @@
 //! design note names (#2436). `scripts/check-223.py` validates the same
 //! files against the vendored ontology's shapes.
 //!
-//! `BACNET_S223_BLESS=1 cargo nextest run -p bacnet-ops golden` rewrites
+//! `BACNET_S223_BLESS=1 cargo nextest run -p ace-bacnet-ops golden` rewrites
 //! them after a deliberate change to the output.
 
 use std::path::PathBuf;

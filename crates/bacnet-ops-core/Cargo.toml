@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-ops-core"
+name = "ace-bacnet-ops-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -51,3 +51,6 @@ workspace = true
 # release, its crate map links the source here instead of docs.rs (#1989).
 [package.metadata.website]
 first-release = "0.17.0"
+
+[lib]
+name = "bacnet_ops_core"

@@ -9,20 +9,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "bacnet-npdu"
-version = "0.19.2"
+name = "ace-bacnet-npdu"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-router-core"
-version = "0.19.2"
+name = "ace-bacnet-router-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
 ]
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
+name = "ace-bacnet-time"
+version = "0.19.3"
 
 [[package]]
 name = "cc"
@@ -95,7 +95,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 name = "router-core-fuzz"
 version = "0.0.0"
 dependencies = [
- "bacnet-router-core",
+ "ace-bacnet-router-core",
  "libfuzzer-sys",
 ]
 

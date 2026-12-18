@@ -17,9 +17,9 @@ members = []
 # every service decoder reads its fields with the encoding crate's tag and
 # value readers, and the targets share one round-trip check.
 [dependencies]
-bacnet-encoding = { path = ".." }
-bacnet-services = { path = "../../bacnet-services" }
-bacnet-types = { path = "../../bacnet-types" }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = ".." }
+bacnet-services = { package = "ace-bacnet-services", path = "../../bacnet-services" }
+bacnet-types = { package = "ace-bacnet-types", path = "../../bacnet-types" }
 bytes = "1"
 libfuzzer-sys = "0.4"
 

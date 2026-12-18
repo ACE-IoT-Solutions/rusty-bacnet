@@ -92,24 +92,24 @@ done
 #
 # Linux native features need extra local prerequisites. Keep them separate from
 # this baseline, which is also used by the retained GitHub invocation.
-FEATURES="bacnet-transport/sc-tls,bacnet-transport/ipv6"
-FEATURES="$FEATURES,bacnet-client/sc-tls,bacnet-client/ipv6"
-FEATURES="$FEATURES,bacnet-server/sc-tls"
-FEATURES="$FEATURES,bacnet-cli/sc-tls,bacnet-cli/tui"
-FEATURES="$FEATURES,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless"
-FEATURES="$FEATURES,bacnet-mstp-core/alloc"
-FEATURES="$FEATURES,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless"
-FEATURES="$FEATURES,bacnet-router-core/bip,bacnet-router-core/mstp"
+FEATURES="ace-bacnet-transport/sc-tls,ace-bacnet-transport/ipv6"
+FEATURES="$FEATURES,ace-bacnet-client/sc-tls,ace-bacnet-client/ipv6"
+FEATURES="$FEATURES,ace-bacnet-server/sc-tls"
+FEATURES="$FEATURES,ace-bacnet-cli/sc-tls,ace-bacnet-cli/tui"
+FEATURES="$FEATURES,ace-bacnet-mstp-codec/bytes,ace-bacnet-mstp-codec/heapless"
+FEATURES="$FEATURES,ace-bacnet-mstp-core/alloc"
+FEATURES="$FEATURES,ace-bacnet-bip-codec/bytes,ace-bacnet-bip-codec/heapless"
+FEATURES="$FEATURES,ace-bacnet-router-core/bip,ace-bacnet-router-core/mstp"
 
 # The no_std builds (std off, alloc on) of the crates that have one (#1613).
 # In the run above, the hosted crates turn std back on for them, so these get
 # a run of their own.
-NO_STD_ARGS=(-p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc)
+NO_STD_ARGS=(-p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc)
 
 echo "MSRV gate covers:"
 for p in $PKGS; do echo "  - $p"; done
 echo "with features: $FEATURES"
-echo "and bacnet-types, bacnet-encoding, bacnet-services, bacnet-objects and bacnet-device-core without std, with alloc"
+echo "and ace-bacnet-types, ace-bacnet-encoding, ace-bacnet-services, ace-bacnet-objects and ace-bacnet-device-core without std, with alloc"
 echo
 
 run() { printf '+ ' >&2; printf '%q ' "$@" >&2; printf '\n' >&2; "$@"; }
@@ -124,14 +124,14 @@ else
 fi
 
 for feature in ethernet serial serial-gpio; do
-  run "$cargo_bin" check --locked -p bacnet-transport --features "$feature" "${target_args[@]}"
+  run "$cargo_bin" check --locked -p ace-bacnet-transport --features "$feature" "${target_args[@]}"
 done
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 # Render diagnostics on stderr while keeping artifact messages for exact output
 # selection. Do not assume target/debug or ignore a failed Cargo exit.
-run "$cargo_bin" build --locked -p bacnet-cli --bin bacnet --features pcap \
+run "$cargo_bin" build --locked -p ace-bacnet-cli --bin bacnet --features pcap \
   "${target_args[@]}" --message-format=json-render-diagnostics > "$scratch/build.json"
 executable=$(python3 - "$PWD/crates/bacnet-cli/Cargo.toml" "$scratch/build.json" <<'PY'
 import json, os, sys
@@ -149,7 +149,7 @@ with open(output) as stream:
                 and message.get('executable')):
             artifacts.append(message['executable'])
 if finished != [True] or len(artifacts) != 1:
-    sys.exit('error: MSRV: expected one successful bacnet-cli executable artifact')
+    sys.exit('error: MSRV: expected one successful ace-bacnet-cli executable artifact')
 if not os.path.isfile(artifacts[0]) or not os.access(artifacts[0], os.X_OK):
     sys.exit('error: MSRV: Cargo executable artifact is missing or not executable')
 print(artifacts[0])

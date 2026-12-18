@@ -2,7 +2,7 @@
 //! transition to 1, 4 and 32 recipients (#2537): the commit, the build, the
 //! Event Log record and the pushes onto the lanes, all under the guard that
 //! commits. A measurement, not a check: run it in release with
-//! `cargo test --release -p bacnet-server --lib hold_time -- --ignored --nocapture`.
+//! `cargo test --release -p ace-bacnet-server --lib hold_time -- --ignored --nocapture`.
 
 use super::*;
 use crate::server::event_notifications::commit_written_transition;

@@ -5,12 +5,12 @@ description: "Every published Rust crate: its layer, purpose, feature flags and 
 
 import { release, repository } from '../../../lib/site.mjs';
 
-The stack is a set of crates, each built on the ones in the layers below it. Depend on the highest one that covers your task: `bacnet-client` to read and write remote devices, `bacnet-server` to serve objects, `bacnet-endpoint` for both roles on one transport, and the portable cores for firmware without an operating system. Every item, with its feature gates and examples, is in each crate's rustdoc on docs.rs; this page helps you find the crate.
+The stack is a set of crates, each built on the ones in the layers below it. Depend on the highest one that covers your task: `ace-bacnet-client` to read and write remote devices, `ace-bacnet-server` to serve objects, `ace-bacnet-endpoint` for both roles on one transport, and the portable cores for firmware without an operating system. Every item, with its feature gates and examples, is in each crate's rustdoc on docs.rs; this page helps you find the crate.
 
-Each link opens the crate's documentation for v{release}. All crates but `bacnet-time` share that version; `bacnet-time` versions on its own, so its link opens the latest build, and docs.rs's version menu picks another. A crate's rustdoc lists the features its docs.rs build turns on.
+The tables below describe the [ACE fork](https://github.com/ACE-IoT-Solutions/rusty-bacnet). Its packages use the `ace-bacnet-*` prefix on crates.io and retain the `bacnet_*` Rust library names. Links open the latest published documentation. All ACE packages share a release version.
 
 :::note[On `dev` after the release]
-This page is generated from the `dev` branch and tracks the next release. A crate merged after v{release} is marked unreleased and links to its source instead of docs.rs, and features or dependencies added since may not be in the released crates. The <a href={`${repository}/releases/tag/v${release}`}>v{release} release notes</a> and the <a href={`${repository}/tree/dev/changelog.d`}>changes waiting for the next release</a> say what changed.
+The installation guides cover the upstream release v{release}, whose packages use the `bacnet-*` prefix. This map follows the fork's working tree and can include changes since that release.
 :::
 
 Lifecycle, ownership and migration contracts that span crates are in the <a href={`${repository}/blob/v${release}/docs/rust-api.md`}>Rust API guide</a> and the <a href={`${repository}/blob/v${release}/docs/architecture.md`}>architecture notes</a>. For a first program, start with [Embed with Rust](/rusty-bacnet/start/rust/) or [Run on a microcontroller](/rusty-bacnet/start/embedded/).
@@ -21,18 +21,18 @@ Lifecycle, ownership and migration contracts that span crates are in the <a href
 
 ## Portable cores
 
-`no_std` crates: the clock, the network-layer vocabulary, the frame and message codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share. All but `bacnet-sc-codec`, the BACnet/SC message codec, need no allocator.
+`no_std` crates: the clock, the network-layer vocabulary, the frame and message codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share. All but `ace-bacnet-sc-codec`, the BACnet/SC message codec, need no allocator.
 
 | Crate | Purpose | Features | Depends on |
 |---|---|---|---|
-| <a href={`https://docs.rs/bacnet-time/latest`}>bacnet-time</a> | The no-std monotonic Instant and Duration, in nanoseconds, that the portable BACnet cores share. | `std` | — |
-| <a href={`https://docs.rs/bacnet-npdu/${release}`}>bacnet-npdu</a> | The no-std BACnet network-layer vocabulary (Clause 6): a borrowed NPDU view and encoder, network message types, reject reasons, network priority and NPDU limits. | — | — |
-| <a href={`https://docs.rs/bacnet-mstp-codec/${release}`}>bacnet-mstp-codec</a> | Portable no-std BACnet MS/TP frame codec. | `alloc`, `bytes`, `crc32k-table`, `heapless` | — |
-| <a href={`https://docs.rs/bacnet-bip-codec/${release}`}>bacnet-bip-codec</a> | Portable no-std BACnet/IP and BACnet/IPv6 (Annexes J and U) BVLL codec. | `alloc`, `bytes`, `heapless` | — |
-| <a href={`https://docs.rs/bacnet-mstp-core/${release}`}>bacnet-mstp-core</a> | Portable allocation-bounded BACnet MS/TP master core. | `alloc`, `inspect` | `bacnet-mstp-codec`, `bacnet-npdu`, `bacnet-time` |
-| <a href={`https://docs.rs/bacnet-bip-core/${release}`}>bacnet-bip-core</a> | Portable no-std BACnet/IP behaviour (Annex J): a sans-IO node engine, BBMD tables and broadcast forwarding. | `alloc`, `test-support` | `bacnet-bip-codec`, `bacnet-npdu`, `bacnet-time` |
-| <a href={`https://docs.rs/bacnet-router-core/${release}`}>bacnet-router-core</a> | Portable no-std BACnet router (Clause 6): a sans-IO routing engine over a borrowed NPDU view and writer, network-layer messages, a routing table and route discovery, with B/IP and MS/TP port glue. | `bip`, `mstp` | `bacnet-bip-core`, `bacnet-mstp-core`, `bacnet-npdu`, `bacnet-time` |
-| <a href={`${repository}/tree/dev/crates/bacnet-sc-codec`}>bacnet-sc-codec</a> (unreleased) | Portable no-std BACnet/SC (Annex AB) BVLC message codec. Merged on `dev` after the release, so not on crates.io or docs.rs yet; the link opens its source. | `test-support` | `bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-time/latest`}>ace-bacnet-time</a> | The no-std monotonic Instant and Duration, in nanoseconds, that the portable BACnet cores share. | `std` | — |
+| <a href={`https://docs.rs/ace-bacnet-npdu/latest`}>ace-bacnet-npdu</a> | The no-std BACnet network-layer vocabulary (Clause 6): a borrowed NPDU view and encoder, network message types, reject reasons, network priority and NPDU limits. | — | — |
+| <a href={`https://docs.rs/ace-bacnet-mstp-codec/latest`}>ace-bacnet-mstp-codec</a> | Portable no-std BACnet MS/TP frame codec. | `alloc`, `bytes`, `crc32k-table`, `heapless` | — |
+| <a href={`https://docs.rs/ace-bacnet-bip-codec/latest`}>ace-bacnet-bip-codec</a> | Portable no-std BACnet/IP and BACnet/IPv6 (Annexes J and U) BVLL codec. | `alloc`, `bytes`, `heapless` | — |
+| <a href={`https://docs.rs/ace-bacnet-mstp-core/latest`}>ace-bacnet-mstp-core</a> | Portable allocation-bounded BACnet MS/TP master core. | `alloc`, `inspect` | `ace-bacnet-mstp-codec`, `ace-bacnet-npdu`, `ace-bacnet-time` |
+| <a href={`https://docs.rs/ace-bacnet-bip-core/latest`}>ace-bacnet-bip-core</a> | Portable no-std BACnet/IP behaviour (Annex J): a sans-IO node engine, BBMD tables and broadcast forwarding. | `alloc`, `test-support` | `ace-bacnet-bip-codec`, `ace-bacnet-npdu`, `ace-bacnet-time` |
+| <a href={`https://docs.rs/ace-bacnet-router-core/latest`}>ace-bacnet-router-core</a> | Portable no-std BACnet router (Clause 6): a sans-IO routing engine over a borrowed NPDU view and writer, network-layer messages, a routing table and route discovery, with B/IP and MS/TP port glue. | `bip`, `mstp` | `ace-bacnet-bip-core`, `ace-bacnet-mstp-core`, `ace-bacnet-npdu`, `ace-bacnet-time` |
+| <a href={`https://docs.rs/ace-bacnet-sc-codec/latest`}>ace-bacnet-sc-codec</a> | Portable no-std BACnet/SC (Annex AB) BVLC message codec. | `test-support` | `ace-bacnet-types` |
 
 ## Application layer
 
@@ -40,9 +40,9 @@ Types, the APDU codec and the service requests and responses. They build with `s
 
 | Crate | Purpose | Features | Depends on |
 |---|---|---|---|
-| <a href={`https://docs.rs/bacnet-types/${release}`}>bacnet-types</a> | BACnet protocol types, enums, and primitives per ASHRAE 135-2020. | `alloc`, `qudt`, `serde`, `std` (default) | `bacnet-npdu` |
-| <a href={`https://docs.rs/bacnet-encoding/${release}`}>bacnet-encoding</a> | BACnet ASN.1/BER encoding, APDU and NPDU codecs per ASHRAE 135-2020. | `alloc`, `heapless`, `std` (default) | `bacnet-npdu`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-services/${release}`}>bacnet-services</a> | BACnet service request/response encode/decode per ASHRAE 135-2020. | `alloc`, `std` (default) | `bacnet-encoding`, `bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-types/latest`}>ace-bacnet-types</a> | BACnet protocol types, enums, and primitives per ASHRAE 135-2020. | `alloc`, `qudt`, `serde`, `std` (default) | `ace-bacnet-npdu` |
+| <a href={`https://docs.rs/ace-bacnet-encoding/latest`}>ace-bacnet-encoding</a> | BACnet ASN.1/BER encoding, APDU and NPDU codecs per ASHRAE 135-2020. | `alloc`, `heapless`, `std` (default) | `ace-bacnet-npdu`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-services/latest`}>ace-bacnet-services</a> | BACnet service request/response encode/decode per ASHRAE 135-2020. | `alloc`, `std` (default) | `ace-bacnet-encoding`, `ace-bacnet-types` |
 
 ## Hosted network
 
@@ -50,8 +50,8 @@ The Tokio data links and the network layer with its router.
 
 | Crate | Purpose | Features | Depends on |
 |---|---|---|---|
-| <a href={`https://docs.rs/bacnet-transport/${release}`}>bacnet-transport</a> | BACnet transport layer: BIP, IPv6, BACnet/SC, MS/TP, BBMD, Ethernet. | `ethernet`, `ipv6`, `sc-tls`, `serial`, `serial-gpio`, `test-support` | `bacnet-bip-codec`, `bacnet-bip-core`, `bacnet-encoding`, `bacnet-mstp-codec`, `bacnet-mstp-core`, `bacnet-npdu`, `bacnet-sc-codec`, `bacnet-time`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-network/${release}`}>bacnet-network</a> | BACnet network layer: routing, router tables, priority channels. | `test-support` | `bacnet-encoding`, `bacnet-npdu`, `bacnet-router-core`, `bacnet-time`, `bacnet-transport`, `bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-transport/latest`}>ace-bacnet-transport</a> | BACnet transport layer: BIP, IPv6, BACnet/SC, MS/TP, BBMD, Ethernet. | `ethernet`, `ipv6`, `sc-tls`, `serial`, `serial-gpio`, `test-support` | `ace-bacnet-bip-codec`, `ace-bacnet-bip-core`, `ace-bacnet-encoding`, `ace-bacnet-mstp-codec`, `ace-bacnet-mstp-core`, `ace-bacnet-npdu`, `ace-bacnet-sc-codec`, `ace-bacnet-time`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-network/latest`}>ace-bacnet-network</a> | BACnet network layer: routing, router tables, priority channels. | `test-support` | `ace-bacnet-encoding`, `ace-bacnet-npdu`, `ace-bacnet-router-core`, `ace-bacnet-time`, `ace-bacnet-transport`, `ace-bacnet-types` |
 
 ## Objects and roles
 
@@ -59,12 +59,12 @@ The object database, the sans-IO request core that answers from it, the client a
 
 | Crate | Purpose | Features | Depends on |
 |---|---|---|---|
-| <a href={`https://docs.rs/bacnet-objects/${release}`}>bacnet-objects</a> | BACnet object model: traits, database, and standard object types. | `alloc`, `durable-writes`, `event-reporting`, `std` (default), `test-support`, `zone-writes` | `bacnet-encoding`, `bacnet-time`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-device-core/${release}`}>bacnet-device-core</a> | Sans-IO BACnet request core: answers ReadProperty, ReadPropertyMultiple, WriteProperty, WritePropertyMultiple, Who-Is and Who-Has from an ObjectDatabase, keeps the COV subscription table and runs intrinsic event reporting, for firmware and the bacnet-server executor. | `alloc`, `cov-multiple`, `event-enrollment`, `event-reporting`, `std` (default), `structured-writes`, `test-support`, `zone-writes` | `bacnet-encoding`, `bacnet-objects`, `bacnet-services`, `bacnet-time`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-endpoint-core/${release}`}>bacnet-endpoint-core</a> | Shared BACnet endpoint ownership and transaction coordination. | — | `bacnet-encoding`, `bacnet-network`, `bacnet-npdu`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-client/${release}`}>bacnet-client</a> | BACnet async client: TSM, segmentation, discovery, and service APIs. | `ipv6`, `sc-tls`, `test-support` | `bacnet-encoding`, `bacnet-endpoint-core`, `bacnet-network`, `bacnet-npdu`, `bacnet-router-core`, `bacnet-services`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-server/${release}`}>bacnet-server</a> | BACnet server: APDU dispatch and service handlers. | `sc-tls`, `test-support` | `bacnet-device-core`, `bacnet-encoding`, `bacnet-endpoint-core`, `bacnet-network`, `bacnet-npdu`, `bacnet-objects`, `bacnet-services`, `bacnet-time`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-endpoint/${release}`}>bacnet-endpoint</a> | BACnet endpoint that owns one transport and runs client and server roles through it. | `sc-tls` | `bacnet-client`, `bacnet-encoding`, `bacnet-endpoint-core`, `bacnet-network`, `bacnet-npdu`, `bacnet-objects`, `bacnet-server`, `bacnet-services`, `bacnet-transport`, `bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-objects/latest`}>ace-bacnet-objects</a> | BACnet object model: traits, database, and standard object types. | `alloc`, `durable-writes`, `event-reporting`, `std` (default), `test-support`, `zone-writes` | `ace-bacnet-encoding`, `ace-bacnet-time`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-device-core/latest`}>ace-bacnet-device-core</a> | Sans-IO BACnet request core: answers ReadProperty, ReadPropertyMultiple, WriteProperty, WritePropertyMultiple, Who-Is and Who-Has from an ObjectDatabase, keeps the COV subscription table and runs intrinsic event reporting, for firmware and the bacnet-server executor. | `alloc`, `cov-multiple`, `event-enrollment`, `event-reporting`, `std` (default), `structured-writes`, `test-support`, `zone-writes` | `ace-bacnet-encoding`, `ace-bacnet-objects`, `ace-bacnet-services`, `ace-bacnet-time`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-endpoint-core/latest`}>ace-bacnet-endpoint-core</a> | Shared BACnet endpoint ownership and transaction coordination. | — | `ace-bacnet-encoding`, `ace-bacnet-network`, `ace-bacnet-npdu`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-client/latest`}>ace-bacnet-client</a> | BACnet async client: TSM, segmentation, discovery, and service APIs. | `ipv6`, `sc-tls`, `test-support` | `ace-bacnet-encoding`, `ace-bacnet-endpoint-core`, `ace-bacnet-network`, `ace-bacnet-npdu`, `ace-bacnet-router-core`, `ace-bacnet-services`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-server/latest`}>ace-bacnet-server</a> | BACnet server: APDU dispatch and service handlers. | `sc-tls`, `test-support` | `ace-bacnet-device-core`, `ace-bacnet-encoding`, `ace-bacnet-endpoint-core`, `ace-bacnet-network`, `ace-bacnet-npdu`, `ace-bacnet-objects`, `ace-bacnet-services`, `ace-bacnet-time`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-endpoint/latest`}>ace-bacnet-endpoint</a> | BACnet endpoint that owns one transport and runs client and server roles through it. | `sc-tls` | `ace-bacnet-client`, `ace-bacnet-encoding`, `ace-bacnet-endpoint-core`, `ace-bacnet-network`, `ace-bacnet-npdu`, `ace-bacnet-objects`, `ace-bacnet-server`, `ace-bacnet-services`, `ace-bacnet-transport`, `ace-bacnet-types` |
 
 ## Tools
 
@@ -72,9 +72,9 @@ The operations core and its I/O-free part (frame decode, value formatter and gra
 
 | Crate | Purpose | Features | Depends on |
 |---|---|---|---|
-| <a href={`${repository}/tree/dev/crates/bacnet-ops-core`}>bacnet-ops-core</a> (unreleased) | I/O-free BACnet frame decode, value formatter, value grammar and labels behind bacnet-ops; builds for WebAssembly. Merged on `dev` after the release, so not on crates.io or docs.rs yet; the link opens its source. | `test-support` | `bacnet-bip-codec`, `bacnet-encoding`, `bacnet-mstp-codec`, `bacnet-npdu`, `bacnet-sc-codec`, `bacnet-services`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-ops/${release}`}>bacnet-ops</a> | UI-free BACnet operations core shared by the bacnet CLI, its TUI and its MCP server. | `sc-tls`, `serial`, `test-support` | `bacnet-client`, `bacnet-encoding`, `bacnet-npdu`, `bacnet-ops-core`, `bacnet-services`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-tool/${release}`}>bacnet-tool</a> | The bacnet tool's own layer over bacnet-ops: write safety, command classes and the BBMD survey. | `test-support` | `bacnet-client`, `bacnet-encoding`, `bacnet-ops`, `bacnet-services`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://docs.rs/bacnet-mcp/${release}`}>bacnet-mcp</a> | A Model Context Protocol server for BACnet sites, over the bacnet-ops client, read-only unless a profile offers guarded writes. | `stdio` (default) | `bacnet-client`, `bacnet-ops`, `bacnet-services`, `bacnet-tool`, `bacnet-transport`, `bacnet-types` |
-| <a href={`https://crates.io/crates/bacnet-cli`}>bacnet-cli</a> | BACnet command-line tool for device discovery, reading, and writing. A program, not a library: its commands are in the [CLI reference](/rusty-bacnet/reference/cli/). | `mcp`, `pcap`, `sc-tls`, `serial`, `tui` (default) | `bacnet-bip-core`, `bacnet-client`, `bacnet-encoding`, `bacnet-mcp`, `bacnet-network`, `bacnet-npdu`, `bacnet-ops`, `bacnet-services`, `bacnet-tool`, `bacnet-transport`, `bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-ops-core/latest`}>ace-bacnet-ops-core</a> | I/O-free BACnet frame decode, value formatter, value grammar and labels behind bacnet-ops; builds for WebAssembly. | `test-support` | `ace-bacnet-bip-codec`, `ace-bacnet-encoding`, `ace-bacnet-mstp-codec`, `ace-bacnet-npdu`, `ace-bacnet-sc-codec`, `ace-bacnet-services`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-ops/latest`}>ace-bacnet-ops</a> | UI-free BACnet operations core shared by the bacnet CLI, its TUI and its MCP server. | `sc-tls`, `serial`, `test-support` | `ace-bacnet-client`, `ace-bacnet-encoding`, `ace-bacnet-npdu`, `ace-bacnet-ops-core`, `ace-bacnet-services`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-tool/latest`}>ace-bacnet-tool</a> | The bacnet tool's own layer over bacnet-ops: write safety, command classes and the BBMD survey. | `test-support` | `ace-bacnet-client`, `ace-bacnet-encoding`, `ace-bacnet-ops`, `ace-bacnet-services`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://docs.rs/ace-bacnet-mcp/latest`}>ace-bacnet-mcp</a> | A Model Context Protocol server for BACnet sites, over the bacnet-ops client, read-only unless a profile offers guarded writes. | `stdio` (default) | `ace-bacnet-client`, `ace-bacnet-ops`, `ace-bacnet-services`, `ace-bacnet-tool`, `ace-bacnet-transport`, `ace-bacnet-types` |
+| <a href={`https://crates.io/crates/ace-bacnet-cli`}>ace-bacnet-cli</a> | BACnet command-line tool for device discovery, reading, and writing. A program, not a library: its commands are in the [CLI reference](/rusty-bacnet/reference/cli/). | `mcp`, `pcap`, `sc-tls`, `serial`, `tui` (default) | `ace-bacnet-bip-core`, `ace-bacnet-client`, `ace-bacnet-encoding`, `ace-bacnet-mcp`, `ace-bacnet-network`, `ace-bacnet-npdu`, `ace-bacnet-ops`, `ace-bacnet-services`, `ace-bacnet-tool`, `ace-bacnet-transport`, `ace-bacnet-types` |
 {/* generated:end */}

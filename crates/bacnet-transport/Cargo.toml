@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-transport"
+name = "ace-bacnet-transport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -112,3 +112,6 @@ nix = { workspace = true, features = ["net", "resource", "uio"] }
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_transport"

@@ -1,7 +1,7 @@
-# bacnet-endpoint
+# ace-bacnet-endpoint
 
 Compose client and server roles for one BACnet device under one transport
-owner in the [Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+owner in the [Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 One [`Node`] owns the transport, ingress and shared outbound coordinator.
 Make one with [`Node::builder`] over a link spec from [`link`]: a
 [`BipLink`](link::BipLink), an [`MstpLink`](link::MstpLink), a BACnet/SC
@@ -24,10 +24,10 @@ support.
 
 ```toml
 [dependencies]
-bacnet-endpoint = { path = "../rusty-bacnet/crates/bacnet-endpoint" }
-bacnet-objects = { path = "../rusty-bacnet/crates/bacnet-objects" }
-bacnet-transport = { path = "../rusty-bacnet/crates/bacnet-transport" }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-endpoint = { package = "ace-bacnet-endpoint", path = "../rusty-bacnet/crates/bacnet-endpoint" }
+bacnet-objects = { package = "ace-bacnet-objects", path = "../rusty-bacnet/crates/bacnet-objects" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../rusty-bacnet/crates/bacnet-transport" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

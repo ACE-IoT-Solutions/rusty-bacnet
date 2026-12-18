@@ -6,7 +6,7 @@
 //! Evidence level: simulator only (`LoopbackSerial` ownership + lifecycle).
 //! No bench or on-wire conformance; timing qualification is RB-26.
 //!
-//! Run with: `cargo run -p bacnet-endpoint --example composed_mstp`
+//! Run with: `cargo run -p ace-bacnet-endpoint --example composed_mstp`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
 use bacnet_endpoint::identity::DeviceIdentity;

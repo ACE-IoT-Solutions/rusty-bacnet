@@ -1,7 +1,7 @@
-# bacnet-types
+# ace-bacnet-types
 
 BACnet identifiers, enum values, addresses, property values and errors for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 These are protocol data types; this crate does not open a transport or run a device.
 
 ## Quickstart from development source
@@ -12,7 +12,7 @@ of a published crate version. Adjust the relative path for another layout.
 
 ```toml
 [dependencies]
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 ```
 
 Construct an identifier for a concrete object, check its wire bytes, and decode
@@ -68,7 +68,7 @@ For an alloc-only dependency build, replace the dependency block with:
 
 ```toml
 [dependencies]
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types", default-features = false, features = ["alloc"] }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types", default-features = false, features = ["alloc"] }
 ```
 
 For a build without an allocator, leave out `features = ["alloc"]`. The

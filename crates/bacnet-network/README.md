@@ -1,7 +1,7 @@
-# bacnet-network
+# ace-bacnet-network
 
 NPDU assembly, APDU dispatch and routing components for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 `layer::NetworkLayer` wraps one transport and handles NPDU headers around APDUs.
 It can address remote devices through a local router, but does not forward
 between networks. `router::BACnetRouter` is the separate multi-port router.
@@ -16,9 +16,9 @@ by the example is a direct dependency, including the Tokio runtime and macros.
 
 ```toml
 [dependencies]
-bacnet-network = { path = "../rusty-bacnet/crates/bacnet-network" }
-bacnet-transport = { path = "../rusty-bacnet/crates/bacnet-transport" }
-bacnet-npdu = { path = "../rusty-bacnet/crates/bacnet-npdu" }
+bacnet-network = { package = "ace-bacnet-network", path = "../rusty-bacnet/crates/bacnet-network" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../rusty-bacnet/crates/bacnet-transport" }
+bacnet-npdu = { package = "ace-bacnet-npdu", path = "../rusty-bacnet/crates/bacnet-npdu" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

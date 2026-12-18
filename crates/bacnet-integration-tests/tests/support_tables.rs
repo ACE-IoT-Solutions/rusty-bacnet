@@ -138,15 +138,16 @@ fn every_python_method_is_classified() {
 
 #[test]
 fn the_feature_resolver_refuses_what_it_cannot_resolve() {
-    let error = support_tables::transport_features(&repo(), "bacnet-cli", &["no-such-feature"])
+    let error = support_tables::transport_features(&repo(), "ace-bacnet-cli", &["no-such-feature"])
         .unwrap_err();
     assert!(error.contains("no feature no-such-feature"), "{error}");
     let linux =
-        support_tables::transport_features(&repo(), "bacnet-cli", &["sc-tls", "serial"]).unwrap();
+        support_tables::transport_features(&repo(), "ace-bacnet-cli", &["sc-tls", "serial"])
+            .unwrap();
     assert!(
         linux.contains("serial") && linux.contains("sc-tls") && linux.contains("ipv6"),
         "{linux:?}"
     );
-    let default = support_tables::transport_features(&repo(), "bacnet-cli", &[]).unwrap();
+    let default = support_tables::transport_features(&repo(), "ace-bacnet-cli", &[]).unwrap();
     assert!(!default.contains("serial"), "{default:?}");
 }

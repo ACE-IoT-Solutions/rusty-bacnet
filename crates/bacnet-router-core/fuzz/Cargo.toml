@@ -16,7 +16,7 @@ members = []
 # The router core without its link glue: the engine takes ports as data, so
 # neither the B/IP nor the MS/TP core is needed to drive it.
 [dependencies]
-bacnet-router-core = { path = ".." }
+bacnet-router-core = { package = "ace-bacnet-router-core", path = ".." }
 libfuzzer-sys = "0.4"
 
 [[bin]]

@@ -15,73 +15,73 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "bacnet-bip-codec"
-version = "0.19.2"
+name = "ace-bacnet-bip-codec"
+version = "0.19.3"
 dependencies = [
  "bytes",
 ]
 
 [[package]]
-name = "bacnet-bip-core"
-version = "0.19.2"
+name = "ace-bacnet-bip-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
 ]
 
 [[package]]
-name = "bacnet-encoding"
-version = "0.19.2"
+name = "ace-bacnet-encoding"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
- "bacnet-types",
+ "ace-bacnet-npdu",
+ "ace-bacnet-types",
  "bytes",
  "tracing",
 ]
 
 [[package]]
-name = "bacnet-mstp-codec"
-version = "0.19.2"
+name = "ace-bacnet-mstp-codec"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-mstp-core"
-version = "0.19.2"
+name = "ace-bacnet-mstp-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-mstp-codec",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
 ]
 
 [[package]]
-name = "bacnet-npdu"
-version = "0.19.2"
+name = "ace-bacnet-npdu"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-sc-codec"
-version = "0.19.2"
+name = "ace-bacnet-sc-codec"
+version = "0.19.3"
 dependencies = [
- "bacnet-types",
+ "ace-bacnet-types",
  "bytes",
 ]
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
+name = "ace-bacnet-time"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-transport"
-version = "0.19.2"
+name = "ace-bacnet-transport"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-bip-core",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
- "bacnet-npdu",
- "bacnet-sc-codec",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-bip-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
+ "ace-bacnet-npdu",
+ "ace-bacnet-sc-codec",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
  "getrandom 0.3.4",
  "libc",
@@ -93,10 +93,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-types"
-version = "0.19.2"
+name = "ace-bacnet-types"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
+ "ace-bacnet-npdu",
  "bitflags",
  "libc",
  "smallvec",
@@ -394,9 +394,9 @@ dependencies = [
 name = "transport-fuzz"
 version = "0.0.0"
 dependencies = [
- "bacnet-sc-codec",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-sc-codec",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "libfuzzer-sys",
 ]

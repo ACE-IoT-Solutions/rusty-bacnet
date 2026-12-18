@@ -4,8 +4,8 @@
 // of src/content/docs/reference/rust.mdx; the text around them is authored.
 // The crates are the workspace members crates.io may take (`publish` not
 // `[]`), with each one's description, features and workspace dependencies.
-// docs.rs links take the release from src/lib/site.mjs at build time, so the
-// page names no version itself.
+// The fork's docs.rs links track the latest ACE packages independently
+// of the upstream release pinned in the installation guide.
 //
 //   node website/scripts/reference-rust.mjs          # rewrite the page
 //   node website/scripts/reference-rust.mjs --check  # exit 1 if stale
@@ -22,7 +22,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { release } from '../src/lib/site.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const page = fileURLToPath(new URL('../src/content/docs/reference/rust.mdx', import.meta.url));
@@ -31,16 +30,16 @@ const END = '{/* generated:end */}';
 
 /** The layers, bottom up: heading, what they hold, and their crates in page order. */
 export const LAYERS = [
-  ['Portable cores', '`no_std` crates: the clock, the network-layer vocabulary, the frame and message codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share. All but `bacnet-sc-codec`, the BACnet/SC message codec, need no allocator.',
-    ['bacnet-time', 'bacnet-npdu', 'bacnet-mstp-codec', 'bacnet-bip-codec', 'bacnet-mstp-core', 'bacnet-bip-core', 'bacnet-router-core', 'bacnet-sc-codec']],
+  ['Portable cores', '`no_std` crates: the clock, the network-layer vocabulary, the frame and message codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share. All but `ace-bacnet-sc-codec`, the BACnet/SC message codec, need no allocator.',
+    ['ace-bacnet-time', 'ace-bacnet-npdu', 'ace-bacnet-mstp-codec', 'ace-bacnet-bip-codec', 'ace-bacnet-mstp-core', 'ace-bacnet-bip-core', 'ace-bacnet-router-core', 'ace-bacnet-sc-codec']],
   ['Application layer', 'Types, the APDU codec and the service requests and responses. They build with `std`, or `no_std` with or without an allocator.',
-    ['bacnet-types', 'bacnet-encoding', 'bacnet-services']],
+    ['ace-bacnet-types', 'ace-bacnet-encoding', 'ace-bacnet-services']],
   ['Hosted network', 'The Tokio data links and the network layer with its router.',
-    ['bacnet-transport', 'bacnet-network']],
+    ['ace-bacnet-transport', 'ace-bacnet-network']],
   ['Objects and roles', 'The object database, the sans-IO request core that answers from it, the client and server roles, and the shared endpoint that runs both on one transport.',
-    ['bacnet-objects', 'bacnet-device-core', 'bacnet-endpoint-core', 'bacnet-client', 'bacnet-server', 'bacnet-endpoint']],
+    ['ace-bacnet-objects', 'ace-bacnet-device-core', 'ace-bacnet-endpoint-core', 'ace-bacnet-client', 'ace-bacnet-server', 'ace-bacnet-endpoint']],
   ['Tools', 'The operations core and its I/O-free part (frame decode, value formatter and grammar, which also builds for WebAssembly), the tool layer over it (write safety, command classes, the BBMD survey), the MCP server for AI agent hosts, and the command-line tool.',
-    ['bacnet-ops-core', 'bacnet-ops', 'bacnet-tool', 'bacnet-mcp', 'bacnet-cli']],
+    ['ace-bacnet-ops-core', 'ace-bacnet-ops', 'ace-bacnet-tool', 'ace-bacnet-mcp', 'ace-bacnet-cli']],
 ];
 
 /** Whether version `a` (x.y.z) comes after `b`. */
@@ -52,7 +51,7 @@ export function newer(a, b) {
 
 /** Extra authored text for a crate's purpose cell. */
 const NOTES = {
-  'bacnet-cli': 'A program, not a library: its commands are in the [CLI reference](/rusty-bacnet/reference/cli/).',
+  'ace-bacnet-cli': 'A program, not a library: its commands are in the [CLI reference](/rusty-bacnet/reference/cli/).',
 };
 
 function metadata() {
@@ -81,17 +80,13 @@ export function render(meta) {
     for (const name of crates) {
       const pkg = byName.get(name);
       const first = pkg.metadata?.website?.['first-release'];
-      const unreleased = first !== undefined && newer(first, release);
+      const unreleased = first !== undefined && newer(first, pkg.version);
       const source = relative(repo, pkg.manifest_path).replaceAll('\\', '/').replace(/\/Cargo\.toml$/, '');
       const library = pkg.targets.some(target => target.kind.includes('lib'));
-      // A crate with its own version (not version.workspace) versions on its
-      // own (#1768); its link opens the latest docs.rs build.
-      const manifest = readFileSync(pkg.manifest_path, 'utf8');
-      const own = !/^version\.workspace = true$/m.test(manifest);
       const link = unreleased
         ? `<a href={\`\${repository}/tree/dev/${source}\`}>${name}</a> (unreleased)`
         : library
-          ? `<a href={\`https://docs.rs/${name}/${own ? 'latest' : '${release}'}\`}>${name}</a>`
+          ? `<a href={\`https://docs.rs/${name}/latest\`}>${name}</a>`
           : `<a href={\`https://crates.io/crates/${name}\`}>${name}</a>`;
       const defaults = new Set(pkg.features.default ?? []);
       const features = Object.keys(pkg.features).filter(feature => feature !== 'default').sort()

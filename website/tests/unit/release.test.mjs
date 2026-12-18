@@ -139,26 +139,26 @@ test('the installation page lists the public release assets and the current work
   // release, which the page says joins them later, naming no version.
   const manifest = await readRepo('Cargo.toml');
   const members = [...manifest.match(/^members = \[([\s\S]*?)^\]/m)[1].matchAll(/^\s*"([^"]+)"/gm)].map(match => match[1]);
-  // A crate whose manifest sets its own version, not `version.workspace = true`,
-  // versions on its own (#1768); release_version.py's INDEPENDENT names the same ones.
+  // This guide describes the upstream release, which versions its clock
+  // separately. The ACE fork publishes every package at the workspace version.
   const crates = [];
-  const independent = [];
+  const independent = ['bacnet-time'];
   for (const member of members) {
     const toml = await readRepo(`${member}/Cargo.toml`);
     if (/^publish = false$/m.test(toml)) continue;
     const name = toml.match(/^name = "([^"]+)"$/m)[1];
+    // The installation guide is pinned to the upstream release. Compare
+    // against its unprefixed package names while checking the ACE set.
+    assert.ok(name.startsWith('ace-bacnet-'), name);
+    assert.match(toml, /^version\.workspace = true$/m, name);
+    const upstream = name.slice('ace-'.length);
     const first = toml.match(/^first-release = "([^"]+)"$/m)?.[1];
     if (first !== undefined && newer(first, release)) {
-      assert.ok(page.includes(`\`${name}\` joins them from the next release`), `${install} says ${name} joins later`);
+      assert.ok(page.includes(`\`${upstream}\` joins them from the next release`), `${install} says ${name} joins later`);
       continue;
     }
-    crates.push(name);
-    if (!/^version\.workspace = true$/m.test(toml)) independent.push(name);
+    crates.push(upstream);
   }
-  const script = await readRepo('scripts/release/release_version.py');
-  const exempt = script.match(/^INDEPENDENT = \(([^)]*)\)$/m)?.[1];
-  assert.ok(exempt !== undefined, 'release_version.py names its independently versioned crates');
-  assert.deepEqual([...exempt.matchAll(/"([^"]+)"/g)].map(match => match[1]).sort(), [...independent].sort());
   const listed = page.match(/^The release publishes these crates to crates\.io, all at the same version: (.*?)\. /m)?.[1];
   assert.ok(listed, `${install} lists the crates`);
   assert.deepEqual([...listed.matchAll(/`([^`]+)`/g)].map(match => match[1]).sort(), crates.filter(name => !independent.includes(name)).sort());

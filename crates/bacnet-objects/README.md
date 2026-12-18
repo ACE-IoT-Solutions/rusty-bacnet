@@ -1,8 +1,8 @@
-# bacnet-objects
+# ace-bacnet-objects
 
 Build BACnet object state with [`traits::BACnetObject`] and
 [`database::ObjectDatabase`] in the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. The database
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. The database
 owns registered objects and supports identifier-based lookup; object modules
 provide their property implementations.
 
@@ -50,8 +50,8 @@ adjust the paths if your directories differ.
 
 ```toml
 [dependencies]
-bacnet-objects = { path = "../rusty-bacnet/crates/bacnet-objects" }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-objects = { package = "ace-bacnet-objects", path = "../rusty-bacnet/crates/bacnet-objects" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 ```
 
 Save this complete program as `src/main.rs`. It initializes an unattached

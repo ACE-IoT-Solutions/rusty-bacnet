@@ -20,9 +20,9 @@ members = []
 # system (only its AF_PACKET port is Linux only), and `test-support` reaches
 # the Ethernet frame classifier, which is not a stable API.
 [dependencies]
-bacnet-sc-codec = { path = "../../bacnet-sc-codec" }
-bacnet-transport = { path = "..", features = ["ethernet", "test-support"] }
-bacnet-types = { path = "../../bacnet-types" }
+bacnet-sc-codec = { package = "ace-bacnet-sc-codec", path = "../../bacnet-sc-codec" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "..", features = ["ethernet", "test-support"] }
+bacnet-types = { package = "ace-bacnet-types", path = "../../bacnet-types" }
 bytes = "1"
 libfuzzer-sys = "0.4"
 

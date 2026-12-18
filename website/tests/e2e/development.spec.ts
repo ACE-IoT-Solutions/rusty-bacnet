@@ -67,5 +67,5 @@ test('choose-your-path routes firmware work to the embedded page', async ({ page
     await expect(main.getByRole('heading', { level: 2, name: heading, exact: true })).toBeVisible();
   }
   const raw = await (await request.get(base + 'raw/start/embedded.md')).text();
-  expect(raw).toContain('cargo run -p bacnet-router-core --features bip,mstp --example bip_mstp_router');
+  expect(raw).toContain('cargo run -p ace-bacnet-router-core --features bip,mstp --example bip_mstp_router');
 });

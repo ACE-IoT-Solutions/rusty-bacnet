@@ -1,7 +1,7 @@
-# bacnet-mstp-core
+# ace-bacnet-mstp-core
 
 The MS/TP master node of Clause 9 of ASHRAE 135 as a portable core, for
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet). It sits above
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet). It sits above
 `bacnet-mstp-codec`, which has the wire format, and below a UART or a host
 serial port.
 
@@ -123,7 +123,7 @@ assert_eq!((counters.frames_received, counters.frames_transmitted), (1, 1));
 `examples/node.rs` puts two master nodes on a simulated line with a virtual
 clock, each driven the way a UART adapter drives the core, and prints the
 token ring forming and a request answered in its reply window:
-`cargo run -p bacnet-mstp-core --example node`.
+`cargo run -p ace-bacnet-mstp-core --example node`.
 
 ## License
 

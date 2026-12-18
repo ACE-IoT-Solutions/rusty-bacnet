@@ -12,10 +12,10 @@ name = "whois-scan"
 path = "src/main.rs"
 
 [dependencies]
-bacnet-client = { path = "../../../../crates/bacnet-client" }
-bacnet-services = { path = "../../../../crates/bacnet-services" }
-bacnet-transport = { path = "../../../../crates/bacnet-transport" }
-bacnet-types = { path = "../../../../crates/bacnet-types" }
+bacnet-client = { package = "ace-bacnet-client", path = "../../../../crates/bacnet-client" }
+bacnet-services = { package = "ace-bacnet-services", path = "../../../../crates/bacnet-services" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../../../../crates/bacnet-transport" }
+bacnet-types = { package = "ace-bacnet-types", path = "../../../../crates/bacnet-types" }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

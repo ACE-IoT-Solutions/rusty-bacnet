@@ -88,7 +88,7 @@ succeeds, certificate and key defects belong in the report.
 
 Run [the Python example](../examples/python/sc_inspect_pem.py) against existing
 credential files, or the packaged [Rust example](../crates/bacnet-transport/examples/sc_inspect_pem.rs)
-with `cargo run -p bacnet-transport --features sc-tls --example sc_inspect_pem -- node.pem site-ca.pem node.key`.
+with `cargo run -p ace-bacnet-transport --features sc-tls --example sc_inspect_pem -- node.pem site-ca.pem node.key`.
 The development CLI exposes these observations through
 [`bacnet sc-check`](sc-check.md), adding documented local diagnostic severities
 and exit statuses, and runs the same checks before every SC dial (see

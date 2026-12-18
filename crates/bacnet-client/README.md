@@ -1,7 +1,7 @@
-# bacnet-client
+# ace-bacnet-client
 
 Run a standalone asynchronous BACnet client with [`client::BACnetClient`] in
-the [Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. It owns
+the [Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. It owns
 a transport and request lifecycle, with property/service APIs, discovery,
 transaction management and segmentation. Use [`client::ClientConfig`] for
 request settings or a transport-specific builder for connection setup.
@@ -21,8 +21,8 @@ macros and time support; the program needs no multi-thread runtime feature.
 
 ```toml
 [dependencies]
-bacnet-client = { path = "../rusty-bacnet/crates/bacnet-client", default-features = false }
-bacnet-transport = { path = "../rusty-bacnet/crates/bacnet-transport" }
+bacnet-client = { package = "ace-bacnet-client", path = "../rusty-bacnet/crates/bacnet-client", default-features = false }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../rusty-bacnet/crates/bacnet-transport" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

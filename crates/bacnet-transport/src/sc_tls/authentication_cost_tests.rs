@@ -3,7 +3,7 @@
 //! optimized, or the numbers are those of an unoptimized TLS library:
 //!
 //! ```text
-//! cargo nextest run -p bacnet-transport --features sc-tls --release \
+//! cargo nextest run -p ace-bacnet-transport --features sc-tls --release \
 //!     --run-ignored only --no-capture -E 'test(ml_dsa_cost)'
 //! ```
 //!

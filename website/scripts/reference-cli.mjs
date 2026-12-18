@@ -1,6 +1,6 @@
 // Generate the CLI reference from the clap definitions (#1989).
 //
-// The generator is the `args::reference::cli_reference` test in bacnet-cli
+// The generator is the `args::reference::cli_reference` test in ace-bacnet-cli
 // (crates/bacnet-cli/src/args/reference.rs): it renders the commands and
 // options with clap's own API and rewrites the generated region of
 // src/content/docs/reference/cli.md. This runs it with every feature on, so a
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const mode = process.argv.includes('--check') ? 'check' : 'write';
-const result = spawnSync('cargo', ['test', '--locked', '-p', 'bacnet-cli', '--all-features', '--bin', 'bacnet', '--',
+const result = spawnSync('cargo', ['test', '--locked', '-p', 'ace-bacnet-cli', '--all-features', '--bin', 'bacnet', '--',
   '--exact', 'args::reference::cli_reference'], {
   cwd: repo,
   stdio: 'inherit',

@@ -94,13 +94,13 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.19.2"
+version = "0.19.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 authors = ["Justin Scott <jscott3201@gmail.com>"]
-repository = "https://github.com/jscott3201/rusty-bacnet"
-homepage = "https://github.com/jscott3201/rusty-bacnet"
+repository = "https://github.com/ACE-IoT-Solutions/rusty-bacnet"
+homepage = "https://github.com/ACE-IoT-Solutions/rusty-bacnet"
 keywords = ["bacnet", "building-automation", "ashrae", "iot", "protocol"]
 categories = ["network-programming", "embedded"]
 
@@ -111,32 +111,31 @@ categories = ["network-programming", "embedded"]
 # edge, so only the entry can. Hosted crates turn std back on with
 # `features = ["std"]` on each edge. tracing keeps its defaults: only
 # bacnet-encoding's `std` feature brings it into a no_std crate.
-# bacnet-time versions on its own (#1768): this is its version, which moves
-# only when its API changes, not the workspace version below it.
-bacnet-time = { version = "0.13.1", path = "crates/bacnet-time" }
-bacnet-npdu = { version = "0.19.2", path = "crates/bacnet-npdu" }
-bacnet-types = { version = "0.19.2", path = "crates/bacnet-types", default-features = false }
-bacnet-encoding = { version = "0.19.2", path = "crates/bacnet-encoding", default-features = false }
-bacnet-services = { version = "0.19.2", path = "crates/bacnet-services", default-features = false }
-bacnet-mstp-codec = { version = "0.19.2", path = "crates/bacnet-mstp-codec", default-features = false }
-bacnet-mstp-core = { version = "0.19.2", path = "crates/bacnet-mstp-core", default-features = false }
-bacnet-bip-codec = { version = "0.19.2", path = "crates/bacnet-bip-codec", default-features = false }
-bacnet-bip-core = { version = "0.19.2", path = "crates/bacnet-bip-core" }
-bacnet-sc-codec = { version = "0.19.2", path = "crates/bacnet-sc-codec" }
-bacnet-router-core = { version = "0.19.2", path = "crates/bacnet-router-core" }
-bacnet-transport = { version = "0.19.2", path = "crates/bacnet-transport" }
-bacnet-network = { version = "0.19.2", path = "crates/bacnet-network" }
-bacnet-endpoint-core = { version = "0.19.2", path = "crates/bacnet-endpoint-core" }
-bacnet-client = { version = "0.19.2", path = "crates/bacnet-client" }
-bacnet-runtime = { version = "0.19.2", path = "crates/bacnet-runtime" }
-bacnet-objects = { version = "0.19.2", path = "crates/bacnet-objects", default-features = false }
-bacnet-device-core = { version = "0.19.2", path = "crates/bacnet-device-core", default-features = false }
-bacnet-server = { version = "0.19.2", path = "crates/bacnet-server" }
-bacnet-endpoint = { version = "0.19.2", path = "crates/bacnet-endpoint" }
-bacnet-ops-core = { version = "0.19.2", path = "crates/bacnet-ops-core" }
-bacnet-ops = { version = "0.19.2", path = "crates/bacnet-ops" }
-bacnet-tool = { version = "0.19.2", path = "crates/bacnet-tool" }
-bacnet-mcp = { version = "0.19.2", path = "crates/bacnet-mcp", default-features = false }
+# All ACE crates share a release tag, including the portable clock.
+bacnet-time = { package = "ace-bacnet-time", version = "0.19.3", path = "crates/bacnet-time" }
+bacnet-npdu = { package = "ace-bacnet-npdu", version = "0.19.3", path = "crates/bacnet-npdu" }
+bacnet-types = { package = "ace-bacnet-types", version = "0.19.3", path = "crates/bacnet-types", default-features = false }
+bacnet-encoding = { package = "ace-bacnet-encoding", version = "0.19.3", path = "crates/bacnet-encoding", default-features = false }
+bacnet-services = { package = "ace-bacnet-services", version = "0.19.3", path = "crates/bacnet-services", default-features = false }
+bacnet-mstp-codec = { package = "ace-bacnet-mstp-codec", version = "0.19.3", path = "crates/bacnet-mstp-codec", default-features = false }
+bacnet-mstp-core = { package = "ace-bacnet-mstp-core", version = "0.19.3", path = "crates/bacnet-mstp-core", default-features = false }
+bacnet-bip-codec = { package = "ace-bacnet-bip-codec", version = "0.19.3", path = "crates/bacnet-bip-codec", default-features = false }
+bacnet-bip-core = { package = "ace-bacnet-bip-core", version = "0.19.3", path = "crates/bacnet-bip-core" }
+bacnet-sc-codec = { package = "ace-bacnet-sc-codec", version = "0.19.3", path = "crates/bacnet-sc-codec" }
+bacnet-router-core = { package = "ace-bacnet-router-core", version = "0.19.3", path = "crates/bacnet-router-core" }
+bacnet-transport = { package = "ace-bacnet-transport", version = "0.19.3", path = "crates/bacnet-transport" }
+bacnet-network = { package = "ace-bacnet-network", version = "0.19.3", path = "crates/bacnet-network" }
+bacnet-endpoint-core = { package = "ace-bacnet-endpoint-core", version = "0.19.3", path = "crates/bacnet-endpoint-core" }
+bacnet-client = { package = "ace-bacnet-client", version = "0.19.3", path = "crates/bacnet-client" }
+bacnet-runtime = { version = "0.19.3", path = "crates/bacnet-runtime" }
+bacnet-objects = { package = "ace-bacnet-objects", version = "0.19.3", path = "crates/bacnet-objects", default-features = false }
+bacnet-device-core = { package = "ace-bacnet-device-core", version = "0.19.3", path = "crates/bacnet-device-core", default-features = false }
+bacnet-server = { package = "ace-bacnet-server", version = "0.19.3", path = "crates/bacnet-server" }
+bacnet-endpoint = { package = "ace-bacnet-endpoint", version = "0.19.3", path = "crates/bacnet-endpoint" }
+bacnet-ops-core = { package = "ace-bacnet-ops-core", version = "0.19.3", path = "crates/bacnet-ops-core" }
+bacnet-ops = { package = "ace-bacnet-ops", version = "0.19.3", path = "crates/bacnet-ops" }
+bacnet-tool = { package = "ace-bacnet-tool", version = "0.19.3", path = "crates/bacnet-tool" }
+bacnet-mcp = { package = "ace-bacnet-mcp", version = "0.19.3", path = "crates/bacnet-mcp", default-features = false }
 # The tests' certificates (#2917). Never published, so no version: `cargo
 # publish` leaves a dev-dependency without one out of the published manifest.
 bacnet-test-pki = { path = "crates/bacnet-test-pki" }

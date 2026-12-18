@@ -2,7 +2,7 @@
 //! adapter drives `bacnet-mstp-core` (#1771).
 //!
 //! ```text
-//! cargo run -p bacnet-mstp-core --example node
+//! cargo run -p ace-bacnet-mstp-core --example node
 //! ```
 //!
 //! Nothing here reads a wall clock or a serial port. Time is a virtual

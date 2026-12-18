@@ -1,6 +1,6 @@
 //! Inspect existing local credential files without a running hub.
 //!
-//! cargo run -p bacnet-transport --features sc-tls --example sc_inspect_pem -- node.pem site-ca.pem node.key
+//! cargo run -p ace-bacnet-transport --features sc-tls --example sc_inspect_pem -- node.pem site-ca.pem node.key
 #![allow(clippy::print_stdout, clippy::print_stderr)] // This example displays the requested report.
 
 #[cfg(feature = "sc-tls")]

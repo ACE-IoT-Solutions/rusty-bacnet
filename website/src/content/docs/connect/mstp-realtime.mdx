@@ -117,7 +117,7 @@ A source checkout holds three ways to run MS/TP with no serial port. None of the
   ```
 
 - **The bus simulator**, `bacnet-mstp-sim`, is a test-only crate (not published). It puts several master state machines on one virtual line, with adapter latency, inter-octet gaps, echo and noise, and checks the token ring's invariants after every event. Run its tests with `cargo nextest run -p bacnet-mstp-sim`.
-- **The core example** runs two master nodes on a simulated line: `cargo run -p bacnet-mstp-core --example node`.
+- **The core example** runs two master nodes on a simulated line: `cargo run -p ace-bacnet-mstp-core --example node`.
 
 The <a href={`${repository}/blob/v${release}/Benchmarks.md#44-mstp`}>MS/TP benchmarks</a> for v{release} came from the stress scenario. Over the simulated line, the stack reached 90% to 100% of the line's limit for large replies at each measured rate (9,600, 38,400, 76,800 and 115,200 baud). For a small reply it reached 93% at 9,600 baud and 52% at 115,200, where a fixed host cost of about 1.5 to 2 milliseconds per frame matters more. The simulated line has no adapter latency, so real hardware sits further below the limit.
 

@@ -11,7 +11,7 @@ This page is generated from the `dev` branch and tracks the next release, so it 
 
 ## Features and release executables
 
-Some commands and options need a Cargo feature; their entries below say which. The macOS and Windows release executables carry the terminal UI (`tui`) and BACnet/SC (`sc-tls`); the Linux ones add MS/TP (`serial`) and packet capture (`pcap`). Every release executable also carries `mcp`, the [MCP server for AI agent hosts](/rusty-bacnet/guides/ai-agents/); a source build enables it with `--features mcp`. A source build turns on `tui` by default and the others with `cargo install bacnet-cli --features ...`. A command whose feature is missing still parses, then exits with an error that names the feature.
+Some commands and options need a Cargo feature; their entries below say which. The macOS and Windows release executables carry the terminal UI (`tui`) and BACnet/SC (`sc-tls`); the Linux ones add MS/TP (`serial`) and packet capture (`pcap`). Every release executable also carries `mcp`, the [MCP server for AI agent hosts](/rusty-bacnet/guides/ai-agents/); a source build enables it with `--features mcp`. A source build turns on `tui` by default and the others with `cargo install ace-bacnet-cli --features ...`. A command whose feature is missing still parses, then exits with an error that names the feature.
 
 ## Exit status
 
