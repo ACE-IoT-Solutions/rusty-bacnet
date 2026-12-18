@@ -324,11 +324,13 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       # Cargo refuses a feature of a crate outside the build, such as
       # ace-bacnet-cli or bacnet-integration-tests, so this keeps those of the
-      # library crates.
+      # library crates. Cargo uses package names for the four selected
+      # crates and dependency keys for their types, encoding and transport.
       - name: The stress run's features
         run: |
           features=$(tr , '\n' <<<"${LINUX_FEATURES:-$NATIVE_FEATURES}" \
             | grep -E '^ace-bacnet-(types|encoding|services|transport|network|endpoint-core|objects|client|server|endpoint)/' \
+            | sed -E 's,^ace-(bacnet-(types|encoding|transport)/),\1,' \
             | paste -sd , -)
           echo "HUNT_FEATURES=$features" | tee -a "$GITHUB_ENV"
       - name: Build the tests
