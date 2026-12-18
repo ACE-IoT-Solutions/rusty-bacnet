@@ -1,6 +1,6 @@
-# bacnet-bip-codec
+# ace-bacnet-bip-codec
 
-The BVLL codec of [rusty-bacnet](https://github.com/jscott3201/rusty-bacnet):
+The BVLL codec of [rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet):
 the wire format of BACnet/IP (Annex J of ASHRAE 135) at the crate root and
 of BACnet/IPv6 (Annex U) in its `ipv6` module, and nothing above it.
 Sockets, BBMD forwarding and foreign-device registration belong to the

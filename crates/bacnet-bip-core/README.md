@@ -1,7 +1,7 @@
-# bacnet-bip-core
+# ace-bacnet-bip-core
 
 Portable BACnet/IP behaviour from Annex J of ASHRAE 135, for
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet). It sits above
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet). It sits above
 `bacnet-bip-codec`, which has the wire format, and below a socket.
 
 - `#![no_std]`, no allocator, no dependencies besides `bacnet-bip-codec`,

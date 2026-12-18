@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-mstp-core"
+name = "ace-bacnet-mstp-core"
 description = "Portable allocation-bounded BACnet MS/TP master core"
 version.workspace = true
 edition.workspace = true
@@ -37,3 +37,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_mstp_core"

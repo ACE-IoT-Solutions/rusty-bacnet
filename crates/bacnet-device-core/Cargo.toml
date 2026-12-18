@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-device-core"
+name = "ace-bacnet-device-core"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -107,3 +107,6 @@ bytes = { workspace = true }
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_device_core"

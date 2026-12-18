@@ -17,10 +17,8 @@ outlive its crates.
 import json
 import sys
 
-# Crates that version on their own (#1768). Their manifests set `version`
-# themselves instead of inheriting the workspace's; test_release_version.py
-# checks the two agree.
-INDEPENDENT = ("bacnet-time",)
+# The ACE fork publishes every crate with the same source tag.
+INDEPENDENT = ()
 
 
 class VersionError(Exception):

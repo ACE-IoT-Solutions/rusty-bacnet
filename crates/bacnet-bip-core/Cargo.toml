@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-bip-core"
+name = "ace-bacnet-bip-core"
 description = "Portable no-std BACnet/IP behaviour (Annex J): a sans-IO node engine, BBMD tables and broadcast forwarding"
 version.workspace = true
 edition.workspace = true
@@ -40,3 +40,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_bip_core"

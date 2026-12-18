@@ -4,7 +4,7 @@
 //! A measurement, not a gate: run it in a release build, by hand,
 //!
 //! ```text
-//! cargo nextest run --release -p bacnet-objects --test staged_timing \
+//! cargo nextest run --release -p ace-bacnet-objects --test staged_timing \
 //!     --run-ignored only --no-capture
 //! ```
 //!

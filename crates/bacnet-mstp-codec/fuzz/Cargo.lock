@@ -12,8 +12,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-mstp-codec"
-version = "0.19.2"
+name = "ace-bacnet-mstp-codec"
+version = "0.19.3"
 dependencies = [
  "bytes",
  "heapless",
@@ -127,7 +127,7 @@ name = "mstp-codec-fuzz"
 version = "0.0.0"
 dependencies = [
  "arbitrary",
- "bacnet-mstp-codec",
+ "ace-bacnet-mstp-codec",
  "bytes",
  "heapless",
  "libfuzzer-sys",

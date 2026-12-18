@@ -1,7 +1,7 @@
-# bacnet-mstp-codec
+# ace-bacnet-mstp-codec
 
 The MS/TP frame codec of
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet): the wire format
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet): the wire format
 of Clause 9 of ASHRAE 135, and nothing above it. Token passing, timers and
 line control belong to the layer that uses it, such as `bacnet-mstp-core`.
 

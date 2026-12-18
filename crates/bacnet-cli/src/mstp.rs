@@ -342,7 +342,7 @@ pub(crate) fn list_ports() -> Result<Vec<String>, String> {
 /// UI gives too.
 #[cfg(any(not(feature = "serial"), feature = "tui"))]
 pub(crate) const NO_SERIAL: &str = "MS/TP requires the 'serial' feature. Rebuild with:\n  \
-     cargo install bacnet-cli --features serial";
+     cargo install ace-bacnet-cli --features serial";
 
 /// `bacnet mstp-ports`: the serial ports to pass to `--mstp`, as a JSON
 /// array of names (possibly empty) or one name a line. Returns the exit

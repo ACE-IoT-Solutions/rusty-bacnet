@@ -13,8 +13,8 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("check-msrv.sh")
 # The no_std builds' run, after the baseline (#1613).
-NO_STD_ALLOC = ["-p", "bacnet-types", "-p", "bacnet-encoding", "-p", "bacnet-services",
-                "-p", "bacnet-objects", "-p", "bacnet-device-core",
+NO_STD_ALLOC = ["-p", "ace-bacnet-types", "-p", "ace-bacnet-encoding", "-p", "ace-bacnet-services",
+                "-p", "ace-bacnet-objects", "-p", "ace-bacnet-device-core",
                 "--no-default-features", "--features", "alloc"]
 DRIVER = r'''
 import json, os, sys
@@ -119,7 +119,7 @@ class MsrvScriptTests(unittest.TestCase):
         commands = self.commands()
         self.assertEqual(len(commands), 2)
         self.assertEqual(commands[0]["args"], ["check", "--locked", "-p", "eligible", "-p", "newly-eligible",
-            "--features", "bacnet-transport/sc-tls,bacnet-transport/ipv6,bacnet-client/sc-tls,bacnet-client/ipv6,bacnet-server/sc-tls,bacnet-cli/sc-tls,bacnet-cli/tui,bacnet-mstp-codec/bytes,bacnet-mstp-codec/heapless,bacnet-mstp-core/alloc,bacnet-bip-codec/bytes,bacnet-bip-codec/heapless,bacnet-router-core/bip,bacnet-router-core/mstp"])
+            "--features", "ace-bacnet-transport/sc-tls,ace-bacnet-transport/ipv6,ace-bacnet-client/sc-tls,ace-bacnet-client/ipv6,ace-bacnet-server/sc-tls,ace-bacnet-cli/sc-tls,ace-bacnet-cli/tui,ace-bacnet-mstp-codec/bytes,ace-bacnet-mstp-codec/heapless,ace-bacnet-mstp-core/alloc,ace-bacnet-bip-codec/bytes,ace-bacnet-bip-codec/heapless,ace-bacnet-router-core/bip,ace-bacnet-router-core/mstp"])
         self.assertEqual(commands[1]["args"], ["check", "--locked", *NO_STD_ALLOC])
 
     def test_native_sequence_compiler_target_and_nondefault_artifact(self):
@@ -137,8 +137,8 @@ class MsrvScriptTests(unittest.TestCase):
                 self.assertEqual(command["env"][key], "")
         self.assertEqual(commands[1]["args"], ["check", "--locked", *NO_STD_ALLOC, "--target", "aarch64-unknown-linux-gnu"])
         for command, feature in zip(commands[2:5], ["ethernet", "serial", "serial-gpio"]):
-            self.assertEqual(command["args"][:6], ["check", "--locked", "-p", "bacnet-transport", "--features", feature])
-        self.assertEqual(commands[5]["args"][:8], ["build", "--locked", "-p", "bacnet-cli", "--bin", "bacnet", "--features", "pcap"])
+            self.assertEqual(command["args"][:6], ["check", "--locked", "-p", "ace-bacnet-transport", "--features", feature])
+        self.assertEqual(commands[5]["args"][:8], ["build", "--locked", "-p", "ace-bacnet-cli", "--bin", "bacnet", "--features", "pcap"])
         self.assertIn("Cargo executable: " + self.env["CARGO_TARGET_DIR"], result.stdout)
         self.assertIn("OK: Linux native MSRV", result.stdout)
 

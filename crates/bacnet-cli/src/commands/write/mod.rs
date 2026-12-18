@@ -45,7 +45,7 @@ pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
         };
         let message = format!(
             "{command} needs the 'tui' feature, which holds the profiles whose ledger records a \
-             write; rebuild with: cargo install bacnet-cli --features tui; nothing was sent"
+             write; rebuild with: cargo install ace-bacnet-cli --features tui; nothing was sent"
         );
         Err(Refusal::because(
             Reason::FeatureRequired,

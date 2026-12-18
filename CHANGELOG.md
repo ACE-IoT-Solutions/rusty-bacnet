@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for the next release are fragment files in [`changelog.d/`](changelog.d/), assembled here when a version is released. Add one per change instead of editing this file: [`changelog.d/README.md`](changelog.d/README.md) has the format, and `python3 scripts/changelog.py preview` shows the section they make.
 
+## [0.19.3] - 2026-12-18
+
+### Migration notes
+
+- **Cargo dependencies:** Select the ACE packages together. For example, set
+  `bacnet-types = { package = "ace-bacnet-types", version = "0.19.3" }`
+  in Cargo.toml to keep `use bacnet_types::...` unchanged. Use the new
+  package names for Cargo selectors such as `-p ace-bacnet-types`. ([4645ba4](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/4645ba45b99a3b6675c8de1fa78bdba87b16fab4))
+
+### Added
+
+- ACE GitHub Releases include the Rust crate archives in the same checksum
+  manifest as the Python packages and executables. ([3b4a1d3](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/3b4a1d3aa29dd55bb10e714ece2b402612e0374e))
+
+### Changed
+
+- **Breaking (Cargo packages):** The ACE fork publishes its 24 Rust packages
+  as `ace-bacnet-*`. Library imports keep their `bacnet_*` names and the
+  CLI executable remains `bacnet`. ([4645ba4](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/4645ba45b99a3b6675c8de1fa78bdba87b16fab4))
+
 ## [0.19.2] - 2026-12-17
 
 ### Added

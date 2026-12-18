@@ -49,7 +49,7 @@ async fn tui_without_a_terminal_fails_with_a_hint_and_writes_nothing() {
 #[tokio::test]
 async fn tui_without_the_feature_preserves_its_rebuild_advice() {
     let output = run(["tui"]).await;
-    failure(&output, "cargo install bacnet-cli --features tui");
+    failure(&output, "cargo install ace-bacnet-cli --features tui");
 }
 
 #[tokio::test]

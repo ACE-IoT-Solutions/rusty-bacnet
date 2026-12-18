@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-encoding"
+name = "ace-bacnet-encoding"
 readme = "README.md"
 description = "BACnet ASN.1/BER encoding, APDU and NPDU codecs per ASHRAE 135-2020"
 version.workspace = true
@@ -45,3 +45,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_encoding"

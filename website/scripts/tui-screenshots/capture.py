@@ -185,7 +185,7 @@ def build(serial):
     features = "sc-tls,mcp" + (",serial" if serial else "")
     log("building bacnet (%s)" % features)
     subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path",
-                    os.path.join(REPO, "Cargo.toml"), "-p", "bacnet-cli", "--features", features],
+                    os.path.join(REPO, "Cargo.toml"), "-p", "ace-bacnet-cli", "--features", features],
                    check=True, env=env)
     log("building tui-lab")
     # The lab is its own workspace; start it from the workspace's lock so it

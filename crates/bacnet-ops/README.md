@@ -1,7 +1,7 @@
-# bacnet-ops
+# ace-bacnet-ops
 
 The UI-free operations core of the `bacnet` tool in the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. The
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. The
 one-shot commands, the terminal UI and the MCP server (`bacnet-mcp`; see
 [`docs/design/mcp.md`](https://github.com/jscott3201/rusty-bacnet/blob/dev/docs/design/mcp.md)) share it, so they read
 targets, values and devices the same way and obey the same request limits.
@@ -48,13 +48,13 @@ targets, values and devices the same way and obey the same request limits.
 The modules with no I/O in them (`decode`, `format`, `label`, `parse`,
 `quoted`, and of `write` the command `Priority` and what a write at one does)
 are the
-[`bacnet-ops-core`](https://crates.io/crates/bacnet-ops-core) crate,
+[`bacnet-ops-core`](https://crates.io/crates/ace-bacnet-ops-core) crate,
 re-exported here at these paths; it builds without Tokio and for
 WebAssembly.
 
 The parts only the tool uses (the write-safety core, command classes
 and the BBMD survey) are the
-[`bacnet-tool`](https://crates.io/crates/bacnet-tool) crate.
+[`bacnet-tool`](https://crates.io/crates/ace-bacnet-tool) crate.
 
 It is a hosted crate: it needs `std` and Tokio, and has no terminal or MCP
 dependency. Its `sc-tls` feature turns on the BACnet/SC transport underneath

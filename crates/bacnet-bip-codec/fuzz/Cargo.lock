@@ -12,8 +12,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-bip-codec"
-version = "0.19.2"
+name = "ace-bacnet-bip-codec"
+version = "0.19.3"
 dependencies = [
  "bytes",
  "heapless",
@@ -24,7 +24,7 @@ name = "bip-codec-fuzz"
 version = "0.0.0"
 dependencies = [
  "arbitrary",
- "bacnet-bip-codec",
+ "ace-bacnet-bip-codec",
  "bytes",
  "heapless",
  "libfuzzer-sys",

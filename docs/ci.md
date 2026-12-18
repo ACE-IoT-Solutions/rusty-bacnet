@@ -100,14 +100,14 @@ compile, which the runs before leave out (see
 ```bash
 cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES" --profile ci
 cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES"
-cargo nextest run -p bacnet-cli --locked --profile ci
-cargo nextest run -p bacnet-cli --no-default-features --locked --profile ci
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked --profile ci
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked --profile ci
+cargo nextest run -p ace-bacnet-cli --locked --profile ci
+cargo nextest run -p ace-bacnet-cli --no-default-features --locked --profile ci
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked --profile ci
+cargo nextest run -p ace-bacnet-objects -p ace-bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked --profile ci
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked --profile ci
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked --profile ci
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked --profile ci
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked
 ```
 
 The Python job builds the PyO3 extension and runs the full unittest suite in
@@ -252,7 +252,7 @@ proves all of that; each check covers a part.
 | `scripts/ci/check-no-std.sh` | Clippy, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
 | `scripts/ci/check-wasm.sh` | Clippy, `WASM_TARGETS` | The same crates and feature sets compile clean under clippy on `wasm32-unknown-unknown`, and so do the `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`, `bacnet-services`, `bacnet-objects` and `bacnet-device-core`, which no bare-metal build compiles, `bacnet-ops-core` (frame decode, value formatter and grammar; `std` only), and the unpublished `bacnet-mstp-sim` (#2995). No build's graph chooses for the program that links it: no `getrandom` with its `wasm_js` feature (or 0.2's `js`), no `wasm-bindgen` or `js-sys`, and none of the atomics choices above. The script names the crates that don't build there yet (`not_yet`), with the reason: `bacnet-transport` (Tokio's `net`, `socket2`, `getrandom`) and the crates above it. Before it builds anything it fails when `check-no-std.sh` has a line it lacks (features in any order, a trailing comment allowed), so a new portable crate is checked on both, and when a published crate from `cargo metadata` is in neither `checks` nor `not_yet`, or in both |
 | `scripts/ci/check-default-features.sh` | Clippy | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
-| `cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services [-p bacnet-objects -p bacnet-device-core --features alloc,<capabilities>] --no-default-features --all-targets` | Clippy | The tests with `alloc` and without `std` (the three crates, `bacnet-objects` with its capability features on, and `bacnet-device-core` with `structured-writes` and `cov-multiple` on), and the three crates' tests without either, which the Test job runs, are lint-clean too |
+| `cargo clippy -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services [-p ace-bacnet-objects -p ace-bacnet-device-core --features alloc,<capabilities>] --no-default-features --all-targets` | Clippy | The tests with `alloc` and without `std` (the three crates, `bacnet-objects` with its capability features on, and `bacnet-device-core` with `structured-writes` and `cov-multiple` on), and the three crates' tests without either, which the Test job runs, are lint-clean too |
 | The `alloc` tests and doctests | Test | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
 | The allocation-free tests | Test | The three crates' tests without `alloc` either, including `bacnet-services/tests/no_alloc_subset.rs`, which runs Who-Is, I-Am and ReadProperty through the APDU header under a counting allocator and finds no allocation, and their doctests, whose examples write to sinks (#1779) |
 | `scripts/ci/check-msrv.sh` | MSRV | The three crates, `bacnet-objects` and `bacnet-device-core` with `alloc` and without `std` build at the MSRV, in a run of their own, since the hosted crates turn `std` back on in the main run |
@@ -298,12 +298,12 @@ bash scripts/ci/check-no-std.sh                       # every default target
 bash scripts/ci/check-no-std.sh thumbv6m-none-eabi    # one
 rustup target add wasm32-unknown-unknown
 bash scripts/ci/check-wasm.sh                         # wasm32-unknown-unknown
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo nextest run -p ace-bacnet-objects -p ace-bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked   # examples on sinks, no allocator (#1779)
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked   # examples on sinks, no allocator (#1779)
 ```
 
 ### Firmware link test
@@ -1276,10 +1276,10 @@ The Lint and Python jobs run:
 ```bash
 cargo clippy --workspace --exclude rusty-bacnet --all-targets --locked --features "$NATIVE_FEATURES" -- -D warnings
 cargo clippy -p rusty-bacnet --all-targets --locked -- -D warnings
-cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p ace-bacnet-cli --no-default-features --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude rusty-bacnet --no-deps --locked --document-private-items --features "$NATIVE_FEATURES"
 RUSTDOCFLAGS="-D warnings" cargo doc -p rusty-bacnet --no-deps --locked --document-private-items
-cargo nextest run -p bacnet-cli --locked --profile ci   # the CLI's feature-off tests
+cargo nextest run -p ace-bacnet-cli --locked --profile ci   # the CLI's feature-off tests
 # Python $PYTHON_VERSION from actions/setup-python, in a fresh venv; the
 # versions come from .github/ci-pins.env
 python -m pip install "maturin==$MATURIN_VERSION"
@@ -1980,23 +1980,23 @@ FEATURES=$(sed -n 's/^  LINUX_FEATURES: //p' .github/workflows/ci.yml)
 cargo fmt --all --check
 cargo clippy --workspace --exclude rusty-bacnet --all-targets --locked --features "$FEATURES" -- -D warnings
 cargo clippy -p rusty-bacnet --all-targets --locked -- -D warnings
-cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p ace-bacnet-cli --no-default-features --all-targets --locked -- -D warnings
 bash scripts/ci/check-default-features.sh   # the host; or pass target triples, as CI does
-cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --all-targets --locked -- -D warnings
-cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --all-targets --locked -- -D warnings
+cargo clippy -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --all-targets --locked -- -D warnings
+cargo clippy -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --all-targets --locked -- -D warnings
 bash scripts/ci/check-no-std.sh             # needs the bare-metal targets (rustup target add)
 bash scripts/ci/check-wasm.sh               # needs wasm32-unknown-unknown (rustup target add)
 bash scripts/ci/check-firmware-link.sh      # likewise; see "Firmware link test"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude rusty-bacnet --no-deps --locked --document-private-items --features "$FEATURES"
 RUSTDOCFLAGS="-D warnings" cargo doc -p rusty-bacnet --no-deps --locked --document-private-items
-cargo nextest run -p bacnet-cli --locked   # the CLI's feature-off tests
-cargo nextest run -p bacnet-cli --no-default-features --locked   # without the TUI
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked   # no_std code, alloc
-cargo nextest run -p bacnet-objects -p bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked   # no_std code, capability features and structured-writes off
+cargo nextest run -p ace-bacnet-cli --locked   # the CLI's feature-off tests
+cargo nextest run -p ace-bacnet-cli --no-default-features --locked   # without the TUI
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked   # no_std code, alloc
+cargo nextest run -p ace-bacnet-objects -p ace-bacnet-device-core -p firmware-link --no-default-features --features alloc,firmware-link/reporting --locked   # no_std code, capability features and structured-writes off
 cargo nextest run -p firmware-link --no-default-features --features alloc,firmware-link/enrollment --locked   # the enrollment image's scenario, as it builds (#2319)
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services -p bacnet-objects -p bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
-cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked   # no_std code, no allocator
-cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services -p ace-bacnet-objects -p ace-bacnet-device-core --no-default-features --features alloc,bacnet-objects/event-reporting,bacnet-objects/durable-writes,bacnet-device-core/structured-writes,bacnet-device-core/cov-multiple --locked
+cargo nextest run -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked   # no_std code, no allocator
+cargo test --doc -p ace-bacnet-types -p ace-bacnet-encoding -p ace-bacnet-services --no-default-features --locked
 cargo nextest run -p rusty-bacnet --locked # the PyO3 crate's Rust tests
 bash scripts/ci/check-file-size.sh
 bash scripts/ci/test-check-no-secrets.sh && bash scripts/ci/check-no-secrets.sh
@@ -2064,9 +2064,9 @@ llvm-tools`). Its instrumented build goes to `target/llvm-cov-target`, beside
 the normal one:
 
 ```bash
-cargo llvm-cov nextest -p bacnet-objects --summary-only        # per-file table
-cargo llvm-cov report -p bacnet-objects --show-missing-lines   # the lines no test ran, from the last run
-cargo llvm-cov nextest -p bacnet-objects -p bacnet-server --summary-only   # count the server's tests too
+cargo llvm-cov nextest -p ace-bacnet-objects --summary-only        # per-file table
+cargo llvm-cov report -p ace-bacnet-objects --show-missing-lines   # the lines no test ran, from the last run
+cargo llvm-cov nextest -p ace-bacnet-objects -p ace-bacnet-server --summary-only   # count the server's tests too
 cargo llvm-cov clean --workspace                               # drop the instrumented build
 ```
 
@@ -2120,6 +2120,41 @@ for it. Keep that feature off when changing `rmcp`'s features.
 
 ## Release
 
+### ACE Rust packages
+
+All 24 ACE Rust crates, including `ace-bacnet-time`, share the workspace
+version and source tag. The ACE fork uses the existing hosted release workflow for its GitHub
+Release and private Python index. Public PyPI and the hosted crates.io
+publisher are restricted to the upstream repository. The ACE release
+includes all 24 `ace-bacnet-*` Cargo archives and their digests in the
+same `SHA256SUMS` as the other assets. The workflow checks the package
+names, versions and source commit before staging those files.
+
+After the hosted checks pass and the GitHub Release is public, use a clean
+checkout of its tagged commit, the pinned Rust toolchain and a local Cargo
+credential authorized for these packages. Download the matching assets
+outside the checkout. For example, from the release checkout run
+
+```bash
+version=$(cargo metadata --no-deps --locked --format-version 1 | python3 scripts/release/release_version.py)
+assets=$(mktemp -d)
+gh release download "v$version" --repo ACE-IoT-Solutions/rusty-bacnet \
+  --pattern '*.crate' --pattern SHA256SUMS --dir "$assets"
+bash scripts/release/publish_crates.sh --assets "$assets" --dry-run
+bash scripts/release/publish_crates.sh --assets "$assets"
+```
+
+The publisher checks the ACE origin and remote source tag, compares local
+Cargo archives with the tested files, and uses Cargo's dependency ordering.
+A dry run checks assets and lists pending names without requiring credentials
+or a tag. On throttling, publication pauses for at least ten minutes and
+respects longer Retry-After values. For an interrupted run, repeat the
+last command with the original assets. The publisher skips only exact
+indexed checksums. A mismatch stops publication. Leave published files and
+tags intact and investigate before preparing a new version.
+
+### Upstream release workflow
+
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds,
 tests and publishes each release on GitHub-hosted runners (#943, #1472). Every
 artifact is built on a runner of its own platform and architecture, with that
@@ -2165,10 +2200,8 @@ To release:
    environment `release`, then remove the one that names `ci.yml`. The
    [PyPI trusted publishing](#secrets-and-environment) job stops a release
    before crates.io if this isn't done.
-1. Set the workspace version, and bump `bacnet-time` (its own `version` and
-   the workspace dependency's) when its API changed since its last release:
-   it versions on its own (#1768), and the release skips a name and version
-   already on crates.io. Update the fuzz crates' lockfiles (see
+1. Set the workspace version and all published workspace dependency versions
+   together. Update the fuzz crates' lockfiles (see
    [Fuzzing](#fuzzing)), assemble the version's `CHANGELOG.md` section from
    the fragments, add release highlights by hand under the new heading if the
    release has any, and merge:
@@ -2314,7 +2347,7 @@ To release:
    `dev` with `python3 scripts/release/website_samples.py --follow-dev
    <sample>`. In the release PR, after `site.mjs` names the new release, put
    them all on it: `--pin` gives each crate its own version at that release
-   (`bacnet-time` versions on its own), and the tag then carries the pinned
+   and the tag then carries the pinned
    manifests the next cycle's notes link. Pinning to a release not tagged
    yet also removes the `since` and `tagPage` keys, since that release ships
    each sample as a file (the website tests fail on a leftover). Rewrite
@@ -2367,7 +2400,7 @@ To release:
 
 | Job | What it does |
 | --- | --- |
-| Validate | Runs the release script tests (`scripts/release/test_*.py`, `scripts/test_changelog.py`). Checks, with `release_version.py`, that every publishable crate has the workspace version, except `bacnet-time`, which versions on its own, and, for a tag, that the tag is `v<version>` and the commit is on `dev`'s or `main`'s first-parent history (`git rev-list --first-parent`), so a commit inside a merged PR's branch doesn't qualify. For a tag, checks that no `changelog.d/` fragment is left unassembled. Extracts the notes with `changelog_notes.py` and writes `THIRD-PARTY-NOTICES`. |
+| Validate | Runs the release script tests (`scripts/release/test_*.py`, `scripts/test_changelog.py`). Checks, with `release_version.py`, that every publishable crate has the workspace version and, for a tag, that the tag is `v<version>` and the commit is on `dev`'s or `main`'s first-parent history (`git rev-list --first-parent`), so a commit inside a merged PR's branch doesn't qualify. For a tag, checks that no `changelog.d/` fragment is left unassembled. Extracts the notes with `changelog_notes.py` and writes `THIRD-PARTY-NOTICES`. |
 | CI gate | `ci_gate.py` on the release commit (a PR's head on a PR's dry run). On a tag it waits for the CI run the tag's push started; a dry run checks once and only warns. See [CI gate](#ci-gate). |
 | Crates and sdist | `cargo publish --workspace --dry-run --locked`, which packages every publishable crate and builds each against the others as published. Then `cargo package` for the `crates` artifact, and `maturin sdist`. |
 | Build (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x86_64) | The wheels for CPython 3.10 to 3.14 (`PYTHONS`) and the CLI, on each platform's own runner, then the CLI's MCP bundle from that binary (`mcpb.py pack`, no second build). See [Builds](#builds) and [MCP bundles](#mcp-bundles). |
@@ -2850,7 +2883,7 @@ BACnet's own licence, then every third-party component in the release
 binaries with the licence files it ships, identical texts printed once.
 
 - The crates come from `cargo tree --locked --offline -e normal,no-proc-macro`
-  for the CLI (`-p bacnet-cli --features sc-tls,pcap,serial,mcp` on Linux, `--features
+  for the CLI (`-p ace-bacnet-cli --features sc-tls,pcap,serial,mcp` on Linux, `--features
   sc-tls,mcp` on macOS and Windows) and the Python extension (`-p rusty-bacnet`) on
   each of the five release targets, so build scripts, proc-macros,
   dev-dependencies and crates for other platforms, which no release binary

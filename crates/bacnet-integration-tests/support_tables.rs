@@ -11,7 +11,7 @@
 //!   client's `SENT_SERVICES`, and the Python client's methods in the type
 //!   stub, matched to services by name, with every other method on an
 //!   explicit list ([`python_services`]);
-//! - data links: the Cargo features of `bacnet-transport`, resolved through the
+//! - data links: the Cargo features of `ace-bacnet-transport`, resolved through the
 //!   manifests for the Python wheel (`rusty-bacnet`) and for each release
 //!   target of the CLI (`TARGETS` in `scripts/release/third_party_notices.py`,
 //!   which `test_third_party_notices.py` ties to the release build scripts);
@@ -44,7 +44,7 @@ pub const OUTPUT: &str = "website/src/data/support.json";
 /// conformance result.
 pub const FORBIDDEN_WORDS: &[&str] = &["conformant", "compliant", "certified"];
 
-/// The data links and the `bacnet-transport` feature that builds each; `None`
+/// The data links and the `ace-bacnet-transport` feature that builds each; `None`
 /// is always built.
 const DATA_LINKS: &[(&str, DataLinkSupport, Option<&str>)] = &[
     ("bip", DataLinkSupport::BipV4, None),
@@ -54,7 +54,7 @@ const DATA_LINKS: &[(&str, DataLinkSupport, Option<&str>)] = &[
     ("ethernet", DataLinkSupport::Ethernet, Some("ethernet")),
 ];
 
-/// `bacnet-transport` features that add no data link. A new feature that is
+/// `ace-bacnet-transport` features that add no data link. A new feature that is
 /// in neither list fails generation until it is classified.
 const NON_LINK_FEATURES: &[&str] = &["default", "serial-gpio", "test-support"];
 
@@ -377,14 +377,14 @@ fn cli_targets(script: &str) -> Result<BTreeMap<String, Vec<String>>> {
 }
 
 fn data_links(manifests: &Manifests, cli: &BTreeMap<String, Vec<String>>) -> Result<Vec<Value>> {
-    let transport = manifests.get("bacnet-transport")?;
+    let transport = manifests.get("ace-bacnet-transport")?;
     for feature in transport.features.keys() {
         let mapped = DATA_LINKS
             .iter()
             .any(|(_, _, f)| *f == Some(feature.as_str()));
         if !mapped && !NON_LINK_FEATURES.contains(&feature.as_str()) {
             return Err(format!(
-                "bacnet-transport feature {feature} is neither a data link nor listed as none"
+                "ace-bacnet-transport feature {feature} is neither a data link nor listed as none"
             ));
         }
     }
@@ -394,7 +394,7 @@ fn data_links(manifests: &Manifests, cli: &BTreeMap<String, Vec<String>>) -> Res
         .map(|(target, features)| {
             Ok((
                 target,
-                manifests.transport_features("bacnet-cli", features)?,
+                manifests.transport_features("ace-bacnet-cli", features)?,
             ))
         })
         .collect::<Result<_>>()?;
@@ -404,7 +404,7 @@ fn data_links(manifests: &Manifests, cli: &BTreeMap<String, Vec<String>>) -> Res
             if let Some(feature) = feature
                 && !transport.features.contains_key(*feature)
             {
-                return Err(format!("bacnet-transport has no feature {feature}"));
+                return Err(format!("ace-bacnet-transport has no feature {feature}"));
             }
             let built = |features: &BTreeSet<String>| feature.is_none_or(|f| features.contains(f));
             let by_target: BTreeMap<String, Value> = cli
@@ -459,7 +459,7 @@ fn strings(value: Option<&toml::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The `bacnet-transport` features a build of workspace crate `package` with
+/// The `ace-bacnet-transport` features a build of workspace crate `package` with
 /// its default features and `features` turns on.
 #[allow(dead_code)] // The freshness test calls it; the example doesn't.
 pub fn transport_features(
@@ -535,11 +535,12 @@ impl Manifests {
                             "{name}: a target-specific dependency on workspace crate {key}, which the resolver doesn't handle"
                         ));
                     }
-                    if spec.get("package").is_some() || base.get("package").is_some() {
-                        return Err(format!(
-                            "{name}: workspace crate {key} is renamed with `package`, which the resolver doesn't handle"
-                        ));
-                    }
+                    // Features refer to the dependency key. Follow its actual
+                    // package name when crossing into the member manifest.
+                    let package = base
+                        .get("package")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or(key);
                     let mut features = strings(base.get("features"));
                     if inherited {
                         features.extend(strings(spec.get("features")));
@@ -547,7 +548,7 @@ impl Manifests {
                     dependencies.insert(
                         key.clone(),
                         Dependency {
-                            package: key.clone(),
+                            package: package.to_owned(),
                             optional: flag(spec, "optional").unwrap_or(false),
                             default_features: flag(spec, "default-features")
                                 .or_else(|| flag(base, "default-features"))
@@ -575,7 +576,7 @@ impl Manifests {
             .ok_or_else(|| format!("no workspace member {package}"))
     }
 
-    /// The `bacnet-transport` features a build of `package` with its default
+    /// The `ace-bacnet-transport` features a build of `package` with its default
     /// features and `features` turns on.
     fn transport_features(&self, package: &str, features: &[String]) -> Result<BTreeSet<String>> {
         let mut state = Resolver {
@@ -591,7 +592,7 @@ impl Manifests {
         Ok(state
             .features
             .into_iter()
-            .filter(|(crate_name, _)| crate_name == "bacnet-transport")
+            .filter(|(crate_name, _)| crate_name == "ace-bacnet-transport")
             .map(|(_, feature)| feature)
             .collect())
     }

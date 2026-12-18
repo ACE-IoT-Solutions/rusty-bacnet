@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-objects"
+name = "ace-bacnet-objects"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -148,3 +148,6 @@ required-features = ["event-reporting", "durable-writes"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_objects"

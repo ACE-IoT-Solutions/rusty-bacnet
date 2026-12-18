@@ -5,18 +5,18 @@ tool with a terminal UI, and an MCP server for AI agent hosts. Use it to build
 BACnet clients, model devices and serve their objects, or explore a network in a
 local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 
-[![crates.io](https://img.shields.io/crates/v/bacnet-client.svg)](https://crates.io/crates/bacnet-client)
+[![crates.io](https://img.shields.io/crates/v/ace-bacnet-client.svg)](https://crates.io/crates/ace-bacnet-client)
 [![PyPI](https://img.shields.io/pypi/v/rusty-bacnet.svg)](https://pypi.org/project/rusty-bacnet/)
-[![docs.rs](https://img.shields.io/docsrs/bacnet-client)](https://docs.rs/bacnet-client)
+[![docs.rs](https://img.shields.io/docsrs/ace-bacnet-client)](https://docs.rs/ace-bacnet-client)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **[Documentation](https://jscott3201.github.io/rusty-bacnet/)** ·
-**[Rust API](https://docs.rs/bacnet-client)** ·
+**[Rust API](https://docs.rs/ace-bacnet-client)** ·
 **[Python API](docs/python-api.md)**
 
 > [!IMPORTANT]
-> The packages, the website and docs.rs describe release **0.16.0**; this README
-> and [`docs/`](docs/) follow `dev`. It is pre-1.0, so APIs change between minor
+> This ACE fork publishes Rust packages as `ace-bacnet-*`. The linked upstream
+> website describes **0.16.0**. The APIs are pre-1.0 and may change between minor
 > releases. Use it only on networks you are authorized to access: discovery
 > sends traffic, writes change real equipment, and it makes no physical-safety
 > guarantee.
@@ -240,7 +240,7 @@ agent host such as Claude Code starts. It is read-only unless the profile
 offers writes, and then each write needs a person's approval.
 The prebuilt release downloads include it. A source build
 enables it with the `mcp` feature, for example
-`cargo install bacnet-cli --locked --features mcp,sc-tls`
+`cargo install ace-bacnet-cli --locked --features mcp,sc-tls`
 (`sc-tls` lets it use BACnet/SC profiles).
 
 Live traffic needs a [TUI profile](https://jscott3201.github.io/rusty-bacnet/tui/profiles/)
@@ -275,25 +275,27 @@ has every platform and checksum step.
 - **Python** 3.11 or newer: `python -m pip install rusty-bacnet` (import
   `rusty_bacnet`). The ACE source distribution, `ace-rusty-bacnet`, also supports CPython 3.10.
 - **CLI:** download the `bacnet-<os>-<arch>` executable from the
-  [latest release](https://github.com/jscott3201/rusty-bacnet/releases/latest),
+  [latest release](https://github.com/ACE-IoT-Solutions/rusty-bacnet/releases/latest),
   check it against `SHA256SUMS` and put it on your `PATH` as `bacnet`, or run
-  `cargo install bacnet-cli --locked --features sc-tls`.
+  `cargo install ace-bacnet-cli --locked --features sc-tls`.
 
 ### Rust
 
-Add only the crates you need. These cover the examples above:
+Use the ACE packages together to keep types from the same Cargo dependency
+graph. The aliases below preserve existing imports such as
+`use bacnet_types::enums::ServiceClass;`. The executable remains `bacnet`.
 
 ```toml
 [dependencies]
-bacnet-client = "0.16"
-bacnet-encoding = "0.16"
-bacnet-objects = "0.16"
-bacnet-server = "0.16"
-bacnet-types = "0.16"
+bacnet-client = { package = "ace-bacnet-client", version = "0.19.3" }
+bacnet-encoding = { package = "ace-bacnet-encoding", version = "0.19.3" }
+bacnet-objects = { package = "ace-bacnet-objects", version = "0.19.3" }
+bacnet-server = { package = "ace-bacnet-server", version = "0.19.3" }
+bacnet-types = { package = "ace-bacnet-types", version = "0.19.3" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
-The 0.16 release uses edition 2024 and needs Rust 1.95 or newer
+The ACE workspace uses edition 2024 and needs Rust 1.95 or newer
 ([building from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/)).
 
 ## Transports
@@ -417,17 +419,19 @@ library versions).
 
 ## Crates
 
-Depend on the highest layer that covers your task; the
-[Rust crate map](https://jscott3201.github.io/rusty-bacnet/reference/rust/) and
+All 24 Rust packages in the ACE fork share one version and source tag,
+including the portable clock. Their first ACE release is 0.19.3.
+The [Cargo examples](#rust) show how to preserve existing imports. The
+[Rust crate map](website/src/content/docs/reference/rust.mdx) and
 [architecture notes](docs/architecture.md) have the details.
 
-- **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
-- **Protocol** (`no_std`, allocator optional): `bacnet-types`, `bacnet-encoding`, `bacnet-services`
-- **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`
-- **Transports and network:** `bacnet-transport`, `bacnet-network`
-- **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
-- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, which `bacnet-ops` re-exports
-- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
+- **Codecs and cores** (`no_std`, no allocator): `ace-bacnet-time`, `ace-bacnet-npdu`, `ace-bacnet-mstp-codec`, `ace-bacnet-bip-codec`, `ace-bacnet-mstp-core`, `ace-bacnet-bip-core`, `ace-bacnet-router-core`
+- **Protocol** (`no_std`, allocator optional): `ace-bacnet-types`, `ace-bacnet-encoding`, `ace-bacnet-services`
+- **BACnet/SC messages** (`no_std` with an allocator): `ace-bacnet-sc-codec`
+- **Transports and network:** `ace-bacnet-transport`, `ace-bacnet-network`
+- **Roles:** `ace-bacnet-objects` and `ace-bacnet-device-core` (also `no_std` with an allocator), `ace-bacnet-client`, `ace-bacnet-server`, `ace-bacnet-endpoint-core`, `ace-bacnet-endpoint`
+- **Decode, format and grammar** (no I/O; builds for WebAssembly): `ace-bacnet-ops-core`, which `ace-bacnet-ops` re-exports
+- **Tools:** `ace-bacnet-cli`, `ace-bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `ace-bacnet-mcp` and `ace-bacnet-tool` (the tool's own layer over `ace-bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 
 ## Find it in the docs

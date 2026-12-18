@@ -1,8 +1,8 @@
-# bacnet-tool
+# ace-bacnet-tool
 
 The `bacnet` tool's own layer over
-[`bacnet-ops`](https://crates.io/crates/bacnet-ops) in the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. The
+[`bacnet-ops`](https://crates.io/crates/ace-bacnet-ops) in the
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. The
 one-shot commands, the terminal UI and the MCP server (`bacnet-mcp`) share
 it; an application that reads and writes devices through `bacnet-ops`
 doesn't need it.

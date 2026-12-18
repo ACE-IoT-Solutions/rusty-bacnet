@@ -1,7 +1,7 @@
-# bacnet-endpoint-core
+# ace-bacnet-endpoint-core
 
 Shared outbound transaction coordination and single-owner APDU ingress for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace.
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace.
 [`coordinator::OutboundTransactionCoordinator`] leases device-wide invoke IDs
 and matches decoded responses to their owning operation. [`endpoint_ingress`]
 classifies incoming APDUs into bounded role queues above one network layer.
@@ -24,9 +24,9 @@ direct dependency.
 
 ```toml
 [dependencies]
-bacnet-endpoint-core = { path = "../rusty-bacnet/crates/bacnet-endpoint-core" }
-bacnet-encoding = { path = "../rusty-bacnet/crates/bacnet-encoding" }
-bacnet-types = { path = "../rusty-bacnet/crates/bacnet-types" }
+bacnet-endpoint-core = { package = "ace-bacnet-endpoint-core", path = "../rusty-bacnet/crates/bacnet-endpoint-core" }
+bacnet-encoding = { package = "ace-bacnet-encoding", path = "../rusty-bacnet/crates/bacnet-encoding" }
+bacnet-types = { package = "ace-bacnet-types", path = "../rusty-bacnet/crates/bacnet-types" }
 ```
 
 Reserve one requester lease and locally construct its WriteProperty SimpleACK.

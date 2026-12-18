@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-network"
+name = "ace-bacnet-network"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -45,3 +45,6 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_network"

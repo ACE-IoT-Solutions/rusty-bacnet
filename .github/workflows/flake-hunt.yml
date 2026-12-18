@@ -68,7 +68,7 @@ env:
   # seconds is stopped and recorded as a hang.
   ROUND_TIMEOUT_SECONDS: "600"
   # The stress runs' crates.
-  STRESS_PACKAGES: bacnet-server bacnet-client bacnet-endpoint bacnet-network
+  STRESS_PACKAGES: ace-bacnet-server ace-bacnet-client ace-bacnet-endpoint ace-bacnet-network
 
 defaults:
   run:
@@ -323,12 +323,14 @@ jobs:
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       # Cargo refuses a feature of a crate outside the build, such as
-      # bacnet-cli or bacnet-integration-tests, so this keeps those of the
-      # library crates.
+      # ace-bacnet-cli or bacnet-integration-tests, so this keeps those of the
+      # library crates. Cargo uses package names for the four selected
+      # crates and dependency keys for their types, encoding and transport.
       - name: The stress run's features
         run: |
           features=$(tr , '\n' <<<"${LINUX_FEATURES:-$NATIVE_FEATURES}" \
-            | grep -E '^bacnet-(types|encoding|services|transport|network|endpoint-core|objects|client|server|endpoint)/' \
+            | grep -E '^ace-bacnet-(types|encoding|services|transport|network|endpoint-core|objects|client|server|endpoint)/' \
+            | sed -E 's,^ace-(bacnet-(types|encoding|transport)/),\1,' \
             | paste -sd , -)
           echo "HUNT_FEATURES=$features" | tee -a "$GITHUB_ENV"
       - name: Build the tests

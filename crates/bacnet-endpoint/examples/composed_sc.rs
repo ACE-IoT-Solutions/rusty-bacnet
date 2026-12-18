@@ -8,7 +8,7 @@
 //! loopback composition locally: validation + unstarted build, which is also
 //! what unit proofs use. Real hub dial needs `sc-tls` + a running `ScHub`.
 //!
-//! Run with: `cargo run -p bacnet-endpoint --example composed_sc`
+//! Run with: `cargo run -p ace-bacnet-endpoint --example composed_sc`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
 use std::time::Duration;

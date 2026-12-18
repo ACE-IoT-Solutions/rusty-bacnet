@@ -246,21 +246,21 @@ dependencies = [
 name = "bacnet-benchmarks"
 version = "0.9.0"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-network",
- "bacnet-objects",
- "bacnet-router-core",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-network",
+ "ace-bacnet-objects",
+ "ace-bacnet-router-core",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-time",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-time",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "console-subscriber",
@@ -279,8 +279,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-bip-codec"
-version = "0.19.2"
+name = "ace-bacnet-bip-codec"
+version = "0.19.3"
 dependencies = [
  "bytes",
  "heapless",
@@ -288,35 +288,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-bip-core"
-version = "0.19.2"
+name = "ace-bacnet-bip-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
  "proptest",
 ]
 
 [[package]]
-name = "bacnet-cli"
-version = "0.19.2"
+name = "ace-bacnet-cli"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-core",
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-mcp",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-ops",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-bip-core",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mcp",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-tool",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-tool",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "comfy-table",
@@ -350,19 +350,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-client"
-version = "0.19.2"
+name = "ace-bacnet-client"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-endpoint-core",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-router-core",
- "bacnet-services",
+ "ace-bacnet-encoding",
+ "ace-bacnet-endpoint-core",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-router-core",
+ "ace-bacnet-services",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "futures-util",
  "tokio",
@@ -371,23 +371,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-device-core"
-version = "0.19.2"
+name = "ace-bacnet-device-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-objects",
- "bacnet-services",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-encoding",
+ "ace-bacnet-objects",
+ "ace-bacnet-services",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
 ]
 
 [[package]]
-name = "bacnet-encoding"
-version = "0.19.2"
+name = "ace-bacnet-encoding"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
- "bacnet-types",
+ "ace-bacnet-npdu",
+ "ace-bacnet-types",
  "bytes",
  "heapless",
  "proptest",
@@ -395,23 +395,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-endpoint"
-version = "0.19.2"
+name = "ace-bacnet-endpoint"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-endpoint-core",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-endpoint-core",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-time",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-time",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "futures-util",
  "rustls",
@@ -423,15 +423,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-endpoint-core"
-version = "0.19.2"
+name = "ace-bacnet-endpoint-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-network",
- "bacnet-npdu",
+ "ace-bacnet-encoding",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
  "bacnet-test-support",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "tokio",
  "tracing",
@@ -439,23 +439,23 @@ dependencies = [
 
 [[package]]
 name = "bacnet-integration-tests"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-endpoint",
- "bacnet-mstp-codec",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-ops",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-endpoint",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-support",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "libc",
  "nix 0.31.4",
@@ -466,20 +466,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-mcp"
-version = "0.19.2"
+name = "ace-bacnet-mcp"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-objects",
- "bacnet-ops",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-support",
- "bacnet-tool",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-tool",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "chacha20poly1305",
  "futures-util",
@@ -499,8 +499,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-mstp-codec"
-version = "0.19.2"
+name = "ace-bacnet-mstp-codec"
+version = "0.19.3"
 dependencies = [
  "bytes",
  "heapless",
@@ -508,38 +508,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-mstp-core"
-version = "0.19.2"
+name = "ace-bacnet-mstp-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-mstp-codec",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
  "proptest",
 ]
 
 [[package]]
 name = "bacnet-mstp-sim"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "firmware-link",
  "tokio",
 ]
 
 [[package]]
-name = "bacnet-network"
-version = "0.19.2"
+name = "ace-bacnet-network"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-npdu",
- "bacnet-router-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-npdu",
+ "ace-bacnet-router-core",
  "bacnet-test-support",
- "bacnet-time",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-time",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "getrandom 0.3.4",
  "tokio",
@@ -547,19 +547,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-npdu"
-version = "0.19.2"
+name = "ace-bacnet-npdu"
+version = "0.19.3"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
-name = "bacnet-objects"
-version = "0.19.2"
+name = "ace-bacnet-objects"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-encoding",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
  "hashbrown",
  "libm",
@@ -570,19 +570,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-ops"
-version = "0.19.2"
+name = "ace-bacnet-ops"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-ops-core",
- "bacnet-server",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops-core",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "futures-core",
  "futures-util",
@@ -593,16 +593,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-ops-core"
-version = "0.19.2"
+name = "ace-bacnet-ops-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-npdu",
- "bacnet-sc-codec",
- "bacnet-services",
- "bacnet-types",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-sc-codec",
+ "ace-bacnet-services",
+ "ace-bacnet-types",
  "bytes",
  "proptest",
  "serde",
@@ -610,61 +610,61 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-router-core"
-version = "0.19.2"
+name = "ace-bacnet-router-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-core",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-bip-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
  "bytes",
  "proptest",
 ]
 
 [[package]]
 name = "bacnet-runtime"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "thiserror",
  "tokio",
 ]
 
 [[package]]
-name = "bacnet-sc-codec"
-version = "0.19.2"
+name = "ace-bacnet-sc-codec"
+version = "0.19.3"
 dependencies = [
- "bacnet-types",
+ "ace-bacnet-types",
  "bytes",
 ]
 
 [[package]]
-name = "bacnet-server"
-version = "0.19.2"
+name = "ace-bacnet-server"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-endpoint-core",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-services",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-endpoint-core",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-services",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-time",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-time",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "futures-util",
  "subtle",
@@ -674,17 +674,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-services"
-version = "0.19.2"
+name = "ace-bacnet-services"
+version = "0.19.3"
 dependencies = [
- "bacnet-encoding",
- "bacnet-types",
+ "ace-bacnet-encoding",
+ "ace-bacnet-types",
  "bytes",
 ]
 
 [[package]]
 name = "bacnet-test-pki"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
  "rcgen",
  "rustls",
@@ -694,29 +694,29 @@ dependencies = [
 
 [[package]]
 name = "bacnet-test-support"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
+name = "ace-bacnet-time"
+version = "0.19.3"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
-name = "bacnet-tool"
-version = "0.19.2"
+name = "ace-bacnet-tool"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-objects",
- "bacnet-ops",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "futures-util",
  "libc",
@@ -728,21 +728,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-transport"
-version = "0.19.2"
+name = "ace-bacnet-transport"
+version = "0.19.3"
 dependencies = [
  "aws-lc-rs",
- "bacnet-bip-codec",
- "bacnet-bip-core",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
- "bacnet-npdu",
- "bacnet-sc-codec",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-bip-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
+ "ace-bacnet-npdu",
+ "ace-bacnet-sc-codec",
  "bacnet-test-pki",
  "bacnet-test-support",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
  "futures-util",
  "getrandom 0.3.4",
@@ -765,10 +765,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-types"
-version = "0.19.2"
+name = "ace-bacnet-types"
+version = "0.19.3"
 dependencies = [
- "bacnet-npdu",
+ "ace-bacnet-npdu",
  "bitflags 2.13.2",
  "libc",
  "proptest",
@@ -782,11 +782,11 @@ dependencies = [
 name = "bacnet-write"
 version = "0.1.0"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "tokio",
@@ -1603,20 +1603,20 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "firmware-link"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
- "bacnet-bip-codec",
- "bacnet-bip-core",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-router-core",
- "bacnet-services",
- "bacnet-time",
- "bacnet-types",
+ "ace-bacnet-bip-codec",
+ "ace-bacnet-bip-core",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-router-core",
+ "ace-bacnet-services",
+ "ace-bacnet-time",
+ "ace-bacnet-types",
  "bytes",
  "cortex-m-rt",
  "critical-section",
@@ -2350,12 +2350,12 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 name = "mini-device-revisited"
 version = "0.1.0"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-objects",
- "bacnet-server",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-objects",
+ "ace-bacnet-server",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "clap",
  "socket2",
  "tokio",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "nostd-harness"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
  "bytes",
  "portable-atomic",
@@ -2791,11 +2791,11 @@ dependencies = [
 name = "point-discover"
 version = "0.1.0"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "tokio",
@@ -3277,11 +3277,11 @@ dependencies = [
 name = "rpm-read"
 version = "0.1.0"
 dependencies = [
- "bacnet-client",
- "bacnet-encoding",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-encoding",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "tokio",
@@ -3362,21 +3362,21 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-bacnet"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
- "bacnet-client",
- "bacnet-device-core",
- "bacnet-encoding",
- "bacnet-endpoint",
- "bacnet-network",
- "bacnet-npdu",
- "bacnet-objects",
- "bacnet-ops",
- "bacnet-server",
- "bacnet-services",
+ "ace-bacnet-client",
+ "ace-bacnet-device-core",
+ "ace-bacnet-encoding",
+ "ace-bacnet-endpoint",
+ "ace-bacnet-network",
+ "ace-bacnet-npdu",
+ "ace-bacnet-objects",
+ "ace-bacnet-ops",
+ "ace-bacnet-server",
+ "ace-bacnet-services",
  "bacnet-test-pki",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "pyo3",
  "serde_json",
@@ -4361,10 +4361,10 @@ dependencies = [
 name = "whois-scan"
 version = "0.1.0"
 dependencies = [
- "bacnet-client",
- "bacnet-services",
- "bacnet-transport",
- "bacnet-types",
+ "ace-bacnet-client",
+ "ace-bacnet-services",
+ "ace-bacnet-transport",
+ "ace-bacnet-types",
  "bytes",
  "clap",
  "tokio",

@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-endpoint-core"
+name = "ace-bacnet-endpoint-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,3 +33,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_endpoint_core"

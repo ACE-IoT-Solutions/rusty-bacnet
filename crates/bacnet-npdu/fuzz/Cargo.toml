@@ -14,7 +14,7 @@ cargo-fuzz = true
 members = []
 
 [dependencies]
-bacnet-npdu = { path = ".." }
+bacnet-npdu = { package = "ace-bacnet-npdu", path = ".." }
 libfuzzer-sys = "0.4"
 
 [[bin]]

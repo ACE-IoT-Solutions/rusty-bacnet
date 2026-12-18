@@ -1,7 +1,7 @@
-# bacnet-transport
+# ace-bacnet-transport
 
 Data-link transports and framing for the
-[Rusty BACnet](https://github.com/jscott3201/rusty-bacnet) workspace. The
+[Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet) workspace. The
 `port::TransportPort` trait sends and receives NPDUs; transport-native MAC bytes
 identify peers. This hosted crate requires `std` and Tokio. Disabling optional
 features does not provide a `no_std` or allocation-free configuration.
@@ -14,7 +14,7 @@ crate version. Adjust the relative path for another layout.
 
 ```toml
 [dependencies]
-bacnet-transport = { path = "../rusty-bacnet/crates/bacnet-transport" }
+bacnet-transport = { package = "ace-bacnet-transport", path = "../rusty-bacnet/crates/bacnet-transport" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

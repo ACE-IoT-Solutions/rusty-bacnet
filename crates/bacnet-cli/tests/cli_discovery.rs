@@ -59,7 +59,7 @@ async fn disabled_sc_preserves_rebuild_advice_without_loading_files() {
             args.extend(["--sc-ca", ca]);
         }
         let output = run(args).await;
-        failure(&output, "cargo install bacnet-cli --features sc-tls");
+        failure(&output, "cargo install ace-bacnet-cli --features sc-tls");
         assert_eq!(output.status.code(), Some(1));
     }
 }
@@ -68,7 +68,7 @@ async fn disabled_sc_preserves_rebuild_advice_without_loading_files() {
 #[tokio::test]
 async fn capture_without_client_preserves_its_feature_advice() {
     let output = run(["--sc", "--sc-ca", "/nonexistent/é.pem", "capture"]).await;
-    failure(&output, "cargo install bacnet-cli --features pcap");
+    failure(&output, "cargo install ace-bacnet-cli --features pcap");
 }
 
 #[tokio::test]

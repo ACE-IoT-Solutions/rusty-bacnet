@@ -124,7 +124,7 @@ pub(crate) async fn run(cli: Cli) -> crate::CliResult {
     };
     if capture_device.is_some() && !cfg!(feature = "pcap") {
         eprintln!(
-            "Error: --capture-device requires the 'pcap' feature. Rebuild with: cargo install bacnet-cli --features pcap"
+            "Error: --capture-device requires the 'pcap' feature. Rebuild with: cargo install ace-bacnet-cli --features pcap"
         );
         std::process::exit(1);
     }
@@ -167,7 +167,7 @@ pub(crate) async fn run(cli: Cli) -> crate::CliResult {
     options.safety.transport = kind.label();
     if kind == TransportKind::Sc && !cfg!(feature = "sc-tls") {
         eprintln!(
-            "Error: BACnet/SC requires the 'sc-tls' feature. Rebuild with: cargo install bacnet-cli --features sc-tls"
+            "Error: BACnet/SC requires the 'sc-tls' feature. Rebuild with: cargo install ace-bacnet-cli --features sc-tls"
         );
         std::process::exit(1);
     }

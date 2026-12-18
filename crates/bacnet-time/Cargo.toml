@@ -1,10 +1,7 @@
 [package]
-name = "bacnet-time"
+name = "ace-bacnet-time"
 description = "The no-std monotonic Instant and Duration, in nanoseconds, that the portable BACnet cores share"
-# Versioned on its own, not with the workspace: it takes a new version only
-# when its own API changes (#1768). The workspace dependency names this
-# version, not the workspace one.
-version = "0.13.1"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -34,3 +31,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_time"

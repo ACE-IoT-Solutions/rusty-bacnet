@@ -1,7 +1,7 @@
-# bacnet-router-core
+# ace-bacnet-router-core
 
 Portable BACnet router behaviour from Clause 6 of ASHRAE 135, for
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet). It sits beside
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet). It sits beside
 the portable MS/TP and B/IP cores, `bacnet-mstp-core` and `bacnet-bip-core`,
 and is meant to join their ports in firmware, and to run under the hosted
 `BACnetRouter` of `bacnet-network`.
@@ -137,7 +137,7 @@ assert_eq!(
 B/IP port also the network's BBMD, in the main loop firmware runs: every
 core's deadline merged with `bacnet_time::earliest`, and the BBMD's
 management answers coming from its tables:
-`cargo run -p bacnet-router-core --features bip,mstp --example bip_mstp_router`.
+`cargo run -p ace-bacnet-router-core --features bip,mstp --example bip_mstp_router`.
 
 ## License
 

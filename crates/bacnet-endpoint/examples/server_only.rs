@@ -6,7 +6,7 @@
 //! New path: `Node::builder(BipLink::new(..))` + identity +
 //! `server(read_only_server())` + `start()`.
 //!
-//! Run with: `cargo run -p bacnet-endpoint --example server_only`
+//! Run with: `cargo run -p ace-bacnet-endpoint --example server_only`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
 use std::net::Ipv4Addr;

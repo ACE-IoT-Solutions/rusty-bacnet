@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-cli"
+name = "ace-bacnet-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

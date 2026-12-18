@@ -12,25 +12,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-mstp-codec"
-version = "0.19.2"
+name = "ace-bacnet-mstp-codec"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-mstp-core"
-version = "0.19.2"
+name = "ace-bacnet-mstp-core"
+version = "0.19.3"
 dependencies = [
- "bacnet-mstp-codec",
- "bacnet-npdu",
- "bacnet-time",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-npdu",
+ "ace-bacnet-time",
 ]
 
 [[package]]
-name = "bacnet-npdu"
-version = "0.19.2"
+name = "ace-bacnet-npdu"
+version = "0.19.3"
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
+name = "ace-bacnet-time"
+version = "0.19.3"
 
 [[package]]
 name = "cc"
@@ -109,8 +109,8 @@ name = "mstp-core-fuzz"
 version = "0.0.0"
 dependencies = [
  "arbitrary",
- "bacnet-mstp-codec",
- "bacnet-mstp-core",
+ "ace-bacnet-mstp-codec",
+ "ace-bacnet-mstp-core",
  "libfuzzer-sys",
 ]
 

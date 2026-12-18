@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-services"
+name = "ace-bacnet-services"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -34,3 +34,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_services"

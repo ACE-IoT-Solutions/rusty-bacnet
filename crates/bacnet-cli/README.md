@@ -1,6 +1,6 @@
-# bacnet-cli
+# ace-bacnet-cli
 
-`bacnet` is the command-line tool of [Rusty BACnet](https://github.com/jscott3201/rusty-bacnet),
+`bacnet` is the command-line tool of [Rusty BACnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet),
 a BACnet protocol stack in Rust. It discovers devices, reads and writes
 properties, subscribes to COV, handles alarms, files and routing, and decodes
 captured traffic, as one-shot commands with JSON output, or in a full-screen
@@ -11,7 +11,7 @@ allows, to an AI agent host.
 ## Install
 
 ```bash
-cargo install bacnet-cli --locked --features sc-tls
+cargo install ace-bacnet-cli --locked --features sc-tls
 ```
 
 The binary is called `bacnet`. Features:

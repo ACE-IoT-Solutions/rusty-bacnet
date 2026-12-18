@@ -116,7 +116,7 @@ echo "::endgroup::"
 # `bacnet mcp serve` (#2068).
 echo "::group::CLI"
 LIBPCAP_LIBDIR=/tmp/libpcap/lib LIBPCAP_VER=$(pin LIBPCAP_VERSION) \
-  cargo build --profile dist --locked -p bacnet-cli --features sc-tls,pcap,serial,mcp --target "$target"
+  cargo build --profile dist --locked -p ace-bacnet-cli --features sc-tls,pcap,serial,mcp --target "$target"
 mkdir -p out
 cp "target/$target/dist/bacnet" "out/$cli"
 echo "::endgroup::"

@@ -1,7 +1,7 @@
-# bacnet-device-core
+# ace-bacnet-device-core
 
 A sans-IO BACnet request core for
-[rusty-bacnet](https://github.com/jscott3201/rusty-bacnet): it takes a
+[rusty-bacnet](https://github.com/ACE-IoT-Solutions/rusty-bacnet): it takes a
 request APDU, runs it against a borrowed `bacnet-objects` `ObjectDatabase`
 and writes the reply. It has no I/O, clock, locks or async; the host owns
 the database guard, the transport, addressing and time.

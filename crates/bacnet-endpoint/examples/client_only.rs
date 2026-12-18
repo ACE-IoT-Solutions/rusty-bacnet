@@ -4,7 +4,7 @@
 //! Old path: `BACnetClient::bip_builder()...build().await`.
 //! New path: `Node::builder(BipLink::new(..)).silent_client()` + `start()`.
 //!
-//! Run with: `cargo run -p bacnet-endpoint --example client_only`
+//! Run with: `cargo run -p ace-bacnet-endpoint --example client_only`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
 use std::time::Duration;

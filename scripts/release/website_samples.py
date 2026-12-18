@@ -16,7 +16,7 @@ sample's manifest names each BACnet crate as `"=<version>"` (or
 `{ git = "<repository>", branch = "dev" }` on dev; a Python sample on dev
 has `"follows": "dev"` in samples.json. `--pin` and `--follow-dev` set the
 state of the named samples, or of all. `--pin` pins each crate to its own
-version at that release (bacnet-time versions on its own), read from the
+version at that release (older tags may version the clock separately), from the
 workspace manifests at the tag v<version>, or from the working tree when the
 tag doesn't exist yet and the workspace is at that version (the release PR).
 
@@ -116,6 +116,10 @@ def parse(crate, value):
         source, rest = match[1], ""
     elif match := PINNED_TABLE.match(value):
         source, rest = match[1], match[2] or ""
+        # A fork release pins the package while retaining the import key.
+        package = f'package = "ace-{crate}"'
+        if rest == package or rest.startswith(package + ", "):
+            rest = rest[len(package):].removeprefix(", ")
     elif match := DEV_TABLE.match(value):
         source, rest = None, match[1] or ""
     if rest is None or SOURCE_KEY.search(rest):
@@ -154,10 +158,14 @@ def rewrite(text, versions=None, *, keep=False, release=None):
                 raise SampleError(f"{crate} is in {section}, not [dependencies]")
             handled[crate], rest = parse(crate, value)
             if not keep:
-                if versions is not None and crate not in versions:
+                package = crate
+                if versions is not None and f"ace-{crate}" in versions:
+                    package = f"ace-{crate}"
+                    rest = f'package = "{package}"' + (f", {rest}" if rest else "")
+                if versions is not None and package not in versions:
                     at = f" at v{release}" if release else ""
                     raise SampleError(f"{crate} is not a published workspace crate{at}")
-                line = f"{crate} = {render(None if versions is None else versions[crate], rest)}"
+                line = f"{crate} = {render(None if versions is None else versions[package], rest)}"
         out.append(line)
     try:
         document = tomllib.loads(text)
@@ -209,7 +217,7 @@ def crate_versions(version, read=None):
     versions = {}
     for member in workspace["members"]:
         package = tomllib.loads(read(f"{member}/Cargo.toml"))["package"]
-        if not package["name"].startswith("bacnet-") or package.get("publish") in (False, []):
+        if not package["name"].startswith(("bacnet-", "ace-bacnet-")) or package.get("publish") in (False, []):
             continue
         own = package["version"]
         versions[package["name"]] = workspace["package"]["version"] if own == {"workspace": True} else own

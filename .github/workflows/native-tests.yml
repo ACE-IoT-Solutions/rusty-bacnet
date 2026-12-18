@@ -44,13 +44,13 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   # The tests the stack guard step reruns with smaller stacks (#953): every
   # server, client, endpoint, integration, CLI and MCP server (#2656) test,
-  # the benchmark SC mTLS tests, and bacnet-transport's BACnet/SC tests
+  # the benchmark SC mTLS tests, and ace-bacnet-transport's BACnet/SC tests
   # (node, TLS dial, direct connection and hub, unit and integration).
   STACK_GUARD_TESTS: >-
-    package(bacnet-server) | package(bacnet-client) | package(bacnet-endpoint)
-    | package(bacnet-integration-tests) | package(bacnet-cli) | package(bacnet-mcp)
+    package(ace-bacnet-server) | package(ace-bacnet-client) | package(ace-bacnet-endpoint)
+    | package(bacnet-integration-tests) | package(ace-bacnet-cli) | package(ace-bacnet-mcp)
     | binary_id(bacnet-benchmarks::sc_mtls)
-    | (package(bacnet-transport) & (test(/^(sc_hub|sc_tls|sc)::/) | binary_id(/^bacnet-transport::sc_hub/)))
+    | (package(ace-bacnet-transport) & (test(/^(sc_hub|sc_tls|sc)::/) | binary_id(/^ace-bacnet-transport::sc_hub/)))
 
 jobs:
   # Whether this push to dev can skip the native jobs (#1466): see
@@ -157,14 +157,14 @@ jobs:
           persist-credentials: false
       # The macOS feature list from scripts/ci/local-macos.sh: every optional
       # feature except the Linux-only serial-gpio and ethernet. Windows also leaves
-      # out bacnet-cli/pcap, which needs the Npcap SDK.
+      # out ace-bacnet-cli/pcap, which needs the Npcap SDK.
       - &feature-set
         name: Feature set
         run: |
           features=$(sed -n 's/^features=//p' scripts/ci/local-macos.sh)
           [ -n "$features" ] || { echo "::error::no features= line in scripts/ci/local-macos.sh"; exit 1; }
           if [ "$RUNNER_OS" = Windows ]; then
-            features=$(tr , '\n' <<<"$features" | grep -vx bacnet-cli/pcap | paste -sd , -)
+            features=$(tr , '\n' <<<"$features" | grep -vx ace-bacnet-cli/pcap | paste -sd , -)
           fi
           # Only feature names reach GITHUB_ENV.
           [[ $features =~ ^[A-Za-z0-9_/,-]+$ ]] || { echo "::error::unexpected characters in the feature list"; exit 1; }
@@ -280,11 +280,11 @@ jobs:
       - name: Clippy (PyO3 bindings)
         if: ${{ !cancelled() }}
         run: cargo clippy -p rusty-bacnet --all-targets --locked -- -D warnings
-      # The lean bacnet-cli without its default `tui` (#974), whose platform
+      # The lean ace-bacnet-cli without its default `tui` (#974), whose platform
       # code differs here; ci.yml also runs its tests on Linux.
-      - name: Clippy (bacnet-cli, no default features)
+      - name: Clippy (ace-bacnet-cli, no default features)
         if: ${{ !cancelled() }}
-        run: cargo clippy -p bacnet-cli --no-default-features --all-targets --locked -- -D warnings
+        run: cargo clippy -p ace-bacnet-cli --no-default-features --all-targets --locked -- -D warnings
       # Private items too, as in ci.yml (#1164).
       - name: Rustdoc (every native feature, private items)
         if: ${{ !cancelled() }}
@@ -298,11 +298,11 @@ jobs:
         run: cargo doc -p rusty-bacnet --no-deps --locked --document-private-items
       # Tests that exist only with a feature off (the CLI's rebuild advice for
       # sc-tls and pcap), which the feature set compiles out. They build
-      # bacnet-cli with its default features, which the Tests job's build
+      # ace-bacnet-cli with its default features, which the Tests job's build
       # can't reuse, so they run here, off that job's longer path.
-      - name: bacnet-cli tests (default features)
+      - name: ace-bacnet-cli tests (default features)
         if: ${{ !cancelled() }}
-        run: cargo nextest run -p bacnet-cli --locked --profile ci
+        run: cargo nextest run -p ace-bacnet-cli --locked --profile ci
 
       # A debug extension builds faster, and the suite doesn't need release speed.
       - name: Build the extension (maturin develop)

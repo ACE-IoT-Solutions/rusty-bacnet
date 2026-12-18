@@ -1,5 +1,5 @@
 [package]
-name = "bacnet-bip-codec"
+name = "ace-bacnet-bip-codec"
 description = "Portable no-std BACnet/IP and BACnet/IPv6 (Annexes J and U) BVLL codec"
 version.workspace = true
 edition.workspace = true
@@ -33,3 +33,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
+
+[lib]
+name = "bacnet_bip_codec"
