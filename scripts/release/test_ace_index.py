@@ -99,9 +99,20 @@ class PrivateReleaseTests(unittest.TestCase):
         for tag in ("cp310", "cp313"):
             for platform in ace_index.PLATFORMS:
                 names.append(f"{stem}-{tag}-{tag}-{platform}.whl")
-        for name in [*names, "THIRD-PARTY-NOTICES", "bacnet-linux-amd64.mcpb", "ace-bacnet-types-1.2.3-rc.1.crate"]:
+        # The staged digest covers 61 payloads. Only the 11 private
+        # distributions below may be passed on to the Python uploader.
+        wheels = [f"{stem}-{tag}-{tag}-{platform}.whl"
+                  for tag in ("cp310", "cp311", "cp312", "cp313", "cp314")
+                  for platform in ace_index.PLATFORMS]
+        binaries = ["bacnet-linux-amd64", "bacnet-linux-arm64", "bacnet-macos-amd64",
+                    "bacnet-macos-arm64", "bacnet-windows-amd64.exe"]
+        bundles = [binary.removesuffix(".exe") + ".mcpb" for binary in binaries]
+        crates = ["ace-bacnet-types-1.2.3-rc.1.crate"] + [f"ace-bacnet-test-{i}-1.2.3-rc.1.crate" for i in range(23)]
+        for name in [names[0], *wheels, *binaries, *bundles, *crates, "THIRD-PARTY-NOTICES"]:
             (release / name).write_bytes(name.encode())
-        sums = sha256_bytes(sums_text(local_assets(release)).encode())
+        assets = local_assets(release)
+        self.assertEqual(len(assets), 61)
+        sums = sha256_bytes(sums_text(assets).encode())
         tools = self.work / "tools"
         tools.mkdir()
         marker = self.work / "uploads"

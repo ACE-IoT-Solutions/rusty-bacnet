@@ -419,17 +419,19 @@ library versions).
 
 ## Crates
 
-Depend on the highest layer that covers your task; the
-[Rust crate map](https://jscott3201.github.io/rusty-bacnet/reference/rust/) and
+All 24 Rust packages in the ACE fork share one version and source tag,
+including the portable clock. Their first ACE release is 0.19.3.
+The [Cargo examples](#rust) show how to preserve existing imports. The
+[Rust crate map](website/src/content/docs/reference/rust.mdx) and
 [architecture notes](docs/architecture.md) have the details.
 
-- **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
-- **Protocol** (`no_std`, allocator optional): `bacnet-types`, `bacnet-encoding`, `bacnet-services`
-- **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`
-- **Transports and network:** `bacnet-transport`, `bacnet-network`
-- **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
-- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, which `bacnet-ops` re-exports
-- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
+- **Codecs and cores** (`no_std`, no allocator): `ace-bacnet-time`, `ace-bacnet-npdu`, `ace-bacnet-mstp-codec`, `ace-bacnet-bip-codec`, `ace-bacnet-mstp-core`, `ace-bacnet-bip-core`, `ace-bacnet-router-core`
+- **Protocol** (`no_std`, allocator optional): `ace-bacnet-types`, `ace-bacnet-encoding`, `ace-bacnet-services`
+- **BACnet/SC messages** (`no_std` with an allocator): `ace-bacnet-sc-codec`
+- **Transports and network:** `ace-bacnet-transport`, `ace-bacnet-network`
+- **Roles:** `ace-bacnet-objects` and `ace-bacnet-device-core` (also `no_std` with an allocator), `ace-bacnet-client`, `ace-bacnet-server`, `ace-bacnet-endpoint-core`, `ace-bacnet-endpoint`
+- **Decode, format and grammar** (no I/O; builds for WebAssembly): `ace-bacnet-ops-core`, which `ace-bacnet-ops` re-exports
+- **Tools:** `ace-bacnet-cli`, `ace-bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `ace-bacnet-mcp` and `ace-bacnet-tool` (the tool's own layer over `ace-bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 
 ## Find it in the docs

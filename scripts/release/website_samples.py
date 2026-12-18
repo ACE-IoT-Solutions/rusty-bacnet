@@ -16,7 +16,7 @@ sample's manifest names each BACnet crate as `"=<version>"` (or
 `{ git = "<repository>", branch = "dev" }` on dev; a Python sample on dev
 has `"follows": "dev"` in samples.json. `--pin` and `--follow-dev` set the
 state of the named samples, or of all. `--pin` pins each crate to its own
-version at that release (bacnet-time versions on its own), read from the
+version at that release (older tags may version the clock separately), from the
 workspace manifests at the tag v<version>, or from the working tree when the
 tag doesn't exist yet and the workspace is at that version (the release PR).
 
