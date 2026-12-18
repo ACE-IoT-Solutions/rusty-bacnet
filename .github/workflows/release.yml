@@ -115,10 +115,7 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          # The release version: every publishable crate carries it, except the
-          # ones release_version.py lists as versioning on their own
-          # (bacnet-time, #1768). The Python package takes it from
-          # crates/rusty-bacnet.
+          # The ACE Rust crates and the Python distribution share one source tag.
           version=$(cargo metadata --no-deps --format-version 1 --locked | python3 scripts/release/release_version.py)
           tag=
           case "$GITHUB_REF" in refs/tags/v*) tag=${GITHUB_REF#refs/tags/} ;; esac
@@ -433,6 +430,8 @@ jobs:
         run: |
           mkdir release
           cp artifacts/cli-*/* artifacts/wheels-*/* artifacts/sdist/* artifacts/notices/THIRD-PARTY-NOTICES release/
+          cp artifacts/crates/*.crate release/
+          python3 scripts/release/publish_crates.py --check-assets release
           for file in release/bacnet-*; do
             case $file in *.mcpb) ;; *) chmod +x "$file" ;; esac
           done
@@ -636,7 +635,7 @@ jobs:
           COMMIT: ${{ needs.validate.outputs.commit }}
         run: python3 scripts/release/release_api.py plan --tag "$TAG" --commit "$COMMIT" --assets release
       - name: crates.io (read only)
-        run: bash scripts/release/publish_crates.sh --dry-run
+        run: bash scripts/release/publish_crates.sh --dry-run --assets release
       # The GitHub draft's bundle check (#2324), run on the unsigned bundles
       # laid out as the signing job uploads them, so a dry run exercises the
       # command a release depends on.

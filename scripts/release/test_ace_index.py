@@ -99,7 +99,7 @@ class PrivateReleaseTests(unittest.TestCase):
         for tag in ("cp310", "cp313"):
             for platform in ace_index.PLATFORMS:
                 names.append(f"{stem}-{tag}-{tag}-{platform}.whl")
-        for name in [*names, "THIRD-PARTY-NOTICES", "bacnet-linux-amd64.mcpb"]:
+        for name in [*names, "THIRD-PARTY-NOTICES", "bacnet-linux-amd64.mcpb", "ace-bacnet-types-1.2.3-rc.1.crate"]:
             (release / name).write_bytes(name.encode())
         sums = sha256_bytes(sums_text(local_assets(release)).encode())
         tools = self.work / "tools"
@@ -120,7 +120,7 @@ class PrivateReleaseTests(unittest.TestCase):
 
         self.push_tag()
         self.assertEqual(self.verify().returncode, 0)
-        for name in (names[0], "bacnet-linux-amd64.mcpb"):
+        for name in (names[0], "bacnet-linux-amd64.mcpb", "ace-bacnet-types-1.2.3-rc.1.crate"):
             with self.subTest(changed=name):
                 path = release / name
                 path.write_bytes(b"replacement")
