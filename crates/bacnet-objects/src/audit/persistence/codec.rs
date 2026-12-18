@@ -14,9 +14,9 @@
 //! unknown version. Schema version 5 ([`SCHEMA_VERSION_JOURNALED`], #2921)
 //! is the image of a log that keeps a journal beside its slots: it ends
 //! the payload with one octet, 0 or 1, and after a 1 the written
-//! Description as version 4 holds it. A build that predates it refuses it
-//! as an unknown version, which is the point: such a build would load the
-//! image and never read the journal. Every integer is big-endian.
+//! Description as version 4 holds it. A reader that cannot replay the
+//! journal refuses this version to avoid losing later transactions.
+//! Every integer is big-endian.
 //!
 //! In version 5 record numbers rise from each record to the next and
 //! never pass Total_Record_Count, but need not be consecutive: a log that
@@ -179,23 +179,35 @@ pub(crate) fn decode(
     data: &[u8],
     expected: ObjectIdentifier,
 ) -> Result<AuditLogSnapshot, PersistenceError> {
-    decode_slot(data, expected).map_err(|error| error.in_format(WHAT))
+    decode_slot(data, expected, SCHEMA_VERSION_JOURNALED).map_err(|error| error.in_format(WHAT))
+}
+
+/// Read only self-contained snapshots. A whole-slot store cannot replay
+/// transactions that follow a journaled image.
+pub(crate) fn decode_whole(
+    data: &[u8],
+    expected: ObjectIdentifier,
+) -> Result<AuditLogSnapshot, PersistenceError> {
+    decode_slot(data, expected, SCHEMA_VERSION_DESCRIBED).map_err(|error| error.in_format(WHAT))
 }
 
 fn decode_slot(
     data: &[u8],
     expected: ObjectIdentifier,
+    newest_version: u16,
 ) -> Result<AuditLogSnapshot, PersistenceError> {
     verify_integrity(data)?;
     let version = u16::from_be_bytes([data[8], data[9]]);
-    if !matches!(
-        version,
-        SCHEMA_VERSION_V1
-            | SCHEMA_VERSION_V2
-            | SCHEMA_VERSION
-            | SCHEMA_VERSION_DESCRIBED
-            | SCHEMA_VERSION_JOURNALED
-    ) {
+    if version > newest_version
+        || !matches!(
+            version,
+            SCHEMA_VERSION_V1
+                | SCHEMA_VERSION_V2
+                | SCHEMA_VERSION
+                | SCHEMA_VERSION_DESCRIBED
+                | SCHEMA_VERSION_JOURNALED
+        )
+    {
         return Err(PersistenceError::new(
             PersistenceErrorKind::UnknownVersion(version),
             "",

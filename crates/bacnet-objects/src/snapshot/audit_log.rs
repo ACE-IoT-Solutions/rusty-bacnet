@@ -36,7 +36,7 @@ pub const MAGIC: [u8; 8] = *codec::MAGIC;
 /// Description.
 pub const VERSION: u16 = codec::SCHEMA_VERSION;
 /// The schema version [`encode`] writes for a snapshot with a written
-/// Description (#2407): the newest [`decode`] reads.
+/// Description (#2407). This is the newest version [`newest`] accepts.
 pub const VERSION_WITH_DESCRIPTION: u16 = codec::SCHEMA_VERSION_DESCRIBED;
 /// The schema version of an image that has a journal beside it (#2921):
 /// the newest [`decode`] reads. A build that predates it refuses such an
@@ -59,7 +59,8 @@ pub fn encode(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, PersistenceError> 
     codec::encode(snapshot)
 }
 
-/// The snapshot one slot's `octets` hold for `object`.
+/// The snapshot one slot's `octets` hold for `object`. For a version 5
+/// image, use [`recover`] to include subsequent journal transactions.
 ///
 /// Refuses damage (a slot cut short or past [`MAX_LEN`], a bad magic tag,
 /// length or checksum, or contents that don't decode or don't hold
@@ -89,7 +90,9 @@ pub struct NewestSlot {
 
 /// Pick the snapshot to load for `object` from a two-slot store's slots,
 /// `None` for a slot that holds nothing, as `FileAuditLogPersistence` picks
-/// it.
+/// it. Only versions 1 through 4 are self-contained. A sound version 5
+/// image stops selection with [`UnknownVersion`](super::PersistenceErrorKind::UnknownVersion)
+/// even when the other slot loads. Use [`recover`] with the journal instead.
 ///
 /// The slot of the higher generation that decodes wins, and a damaged slot
 /// is passed over for the other. `Ok(None)` when neither slot holds
@@ -117,7 +120,7 @@ pub fn newest(
         let Some(octets) = octets else {
             continue;
         };
-        match decode(object, octets) {
+        match codec::decode_whole(octets, object) {
             Err(error) if !error.is_damage() => return Err(error),
             Err(error) => {
                 damage = Some(error.clone());
@@ -183,8 +186,8 @@ pub struct Recovery {
 }
 
 /// Read the stored octets of an Audit Log that keeps a journal (#2921)
-/// as its start does, changing nothing: choose the image as [`newest`]
-/// does, replay the journal's transactions that follow on from it, and
+/// as its start does, changing nothing. Choose the newest usable image
+/// (including version 5), replay the transactions that follow it, and
 /// say what the log would serve. A slot or journal that holds nothing is
 /// `None` or empty.
 ///

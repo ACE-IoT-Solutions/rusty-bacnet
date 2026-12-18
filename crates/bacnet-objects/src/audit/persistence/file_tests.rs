@@ -183,3 +183,12 @@ fn a_slot_past_the_size_cap_is_refused_and_its_valid_peer_still_loads() {
     assert_eq!(storage.load(oid()).unwrap(), Some(newer));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_journaled_first_slot_is_reported_before_a_second_slot_read_failure() {
+    let first = audit_log::encode_journaled(&snapshot()).unwrap();
+    assert!(matches!(
+        choose_slot([Ok(Some(first)), io_failure()], oid()),
+        Err(Error::Persistence(error)) if error.kind() == PersistenceErrorKind::UnknownVersion(5)
+    ));
+}

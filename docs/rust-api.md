@@ -7075,7 +7075,7 @@ implements `From<PersistenceError>`, the mapping the file backends use.
 | Module | Snapshot | Tag and versions | File backend |
 | --- | --- | --- | --- |
 | `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 4; versions 1 to 3 still load | `FileLogStorage` (one slot of the two, beside the journal) |
-| `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, version 3; versions 1 and 2 still load | `FileAuditLogPersistence` (one slot of the two) |
+| `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, writes v3 (v4 with a written Description), reads v1–v4 | `FileAuditLogPersistence` (one slot of the two) |
 | `snapshot::write_config` | `WriteConfigSnapshot` (Timer, Channel, an intrinsic reporter's reporting settings and an analog, binary or multi-state object's, an Access Door's or an Access Zone's event algorithm parameters, each with a written Description) | `RBNWCF01`, kinds 2 to 6; kind 1 still loads | `FileWriteConfigPersistence` |
 | `snapshot::notification_class` | `NotificationClassSnapshot` | `RBNNCL01`; `RBNNCL02` with a written Description | `FileNotificationClassPersistence` |
 | `snapshot::notification_forwarder` | `ForwarderSnapshot` | `RBNFWD01`; `RBNFWD02` with a written Description | `FileNotificationForwarderPersistence` |
@@ -12763,10 +12763,16 @@ both services. `RangeSpec::ByPosition::reference_index`,
 `ReadRangeAck::first_sequence_number` are `u64` for these logs (Clause 15.8).
 
 `AuditLogSnapshot::completed_receipts` is part of the public custom-persistence
-snapshot contract. `FileAuditLogPersistence` writes schema v3, reads schema v2
-and schema v1 (as an empty receipt list), rejects unknown future versions,
-and retains the
-existing two-slot generation/checksum recovery policy. When migrating a custom
+snapshot contract. `FileAuditLogPersistence` writes schema v3 by default and
+v4 when a Description has been written. It also reads v2 and v1. Only v1
+lacks receipts, so the backend supplies an empty list for that version.
+A checksum-valid v5 image requires a journal. Both the file backend and
+`snapshot::audit_log::newest` refuse it with `UnknownVersion(5)` even when
+the other slot is usable. `snapshot::audit_log::decode` can inspect the
+image alone. Use `snapshot::audit_log::recover` with the journal to restore
+the full state.
+
+When migrating a custom
 `AuditLogPersistence` implementation to 0.11.0, add `completed_receipts: Vec::new()`
 to newly constructed snapshots and when decoding an older format without
 receipts. Thereafter, `commit` must durably store the supplied receipt list
