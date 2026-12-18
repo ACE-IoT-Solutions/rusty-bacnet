@@ -76,7 +76,8 @@ pub trait AuditLogPersistence: Send + Sync {
 ///
 /// Each slot holds what [`snapshot::audit_log::encode`] returns, and loading
 /// picks a slot as [`snapshot::audit_log::newest`] does; that module
-/// documents the format and the rules.
+/// documents the format and the rules. Loading refuses a journaled image
+/// even when the other slot holds a usable whole snapshot.
 ///
 /// [`snapshot::audit_log::encode`]: crate::snapshot::audit_log::encode
 /// [`snapshot::audit_log::newest`]: crate::snapshot::audit_log::newest
@@ -238,7 +239,7 @@ fn choose_slot(
                 if let Some(Err(refused)) = slots[0]
                     .as_deref()
                     .filter(|_| slot == 1)
-                    .map(|octets| audit_log::decode(expected_object, octets))
+                    .map(|octets| codec::decode_whole(octets, expected_object))
                     && !refused.is_damage()
                 {
                     return Err(refused.into());

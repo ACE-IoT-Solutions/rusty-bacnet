@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries for the next release are fragment files in [`changelog.d/`](changelog.d/), assembled here when a version is released. Add one per change instead of editing this file: [`changelog.d/README.md`](changelog.d/README.md) has the format, and `python3 scripts/changelog.py preview` shows the section they make.
 
+## [0.19.2] - 2026-12-17
+
+### Added
+
+- `bacnet-types` can look up a service name by class and choice without decoding
+  a packet. Older captures now display ReadPropertyConditional, Authenticate
+  and RequestKey by name. ([a12f276](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/a12f276762084ca292d9e07776ddec8f2e36b823))
+
+### Fixed
+
+- The two-slot Audit Log file backend now refuses journaled images even when
+  the other slot loads. This prevents restoring an earlier state without
+  replaying the journal. ([aab42ed](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/aab42ed02fd95961333d0494c879bc86666342c1))
+
+- The Python client reference now shows how to select a router for directed
+  discovery with `who_is` and `discover`. ([1b149a4](https://github.com/ACE-IoT-Solutions/rusty-bacnet/commit/1b149a4d620a7646307d575d5b26e614216e04f9))
+
 ## [0.19.1] - 2026-12-16
 
 ### Added

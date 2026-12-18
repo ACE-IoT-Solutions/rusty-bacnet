@@ -326,3 +326,71 @@ fn record_numbers_may_skip_but_never_fall() {
     repeated.records[0].sequence_number = 7;
     assert!(audit_log::encode_journaled(&repeated).is_err());
 }
+
+#[test]
+fn whole_slots_load_versions_one_through_four() {
+    for version in audit_log::OLDEST_VERSION..=audit_log::VERSION_WITH_DESCRIPTION {
+        let mut held = snapshot(3);
+        held.records[0].record.datum = BACnetAuditLogDatum::TimeChange(1.0);
+        if version == SCHEMA_VERSION_V1 {
+            held.completed_receipts.clear();
+        }
+        if version == audit_log::VERSION_WITH_DESCRIPTION {
+            held.description = Some("north plant".into());
+        }
+        let bytes = encode_for_version(&held, version).unwrap();
+        let chosen = audit_log::newest(object(), [None, Some(&bytes)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.snapshot, held, "version {version}");
+    }
+}
+
+#[test]
+fn journaled_images_require_journal_recovery() {
+    use super::journal;
+
+    let held = snapshot(3);
+    let image = audit_log::encode_journaled(&held).unwrap();
+    let mut journal = journal::header(object()).to_vec();
+    let mark = journal::Mark {
+        generation: held.generation,
+        total_record_count: held.total_record_count,
+    };
+    journal.extend_from_slice(&mark.encode().unwrap());
+    let slots = [None, Some(image.as_slice())];
+    let recovered = audit_log::recover(object(), slots, &journal).unwrap();
+    assert!(!recovered.damaged);
+    assert_eq!(recovered.snapshot, Some(held));
+
+    let error = audit_log::newest(object(), slots).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::UnknownVersion(5));
+    assert!(!error.is_damage());
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_journaled_image_stops_the_file_load_without_changing_either_slot() {
+    use crate::audit::{AuditLogPersistence, FileAuditLogPersistence};
+    use crate::snapshot::tests::file_backends::Scratch;
+    use bacnet_types::error::Error;
+
+    let scratch = Scratch::new();
+    let store = FileAuditLogPersistence::new(scratch.path("audit")).unwrap();
+    let [first, second] = store.slot_paths();
+    for generation in [2, 4] {
+        let image = audit_log::encode_journaled(&snapshot(generation)).unwrap();
+        let whole = slot(3);
+        for (a, b) in [(&image, &whole), (&whole, &image)] {
+            std::fs::write(&first, a).unwrap();
+            std::fs::write(&second, b).unwrap();
+            assert!(matches!(
+                store.load(object()),
+                Err(Error::Persistence(error))
+                    if error.kind() == PersistenceErrorKind::UnknownVersion(5) && !error.is_damage()
+            ));
+            assert_eq!(std::fs::read(&first).unwrap(), *a);
+            assert_eq!(std::fs::read(&second).unwrap(), *b);
+        }
+    }
+}
