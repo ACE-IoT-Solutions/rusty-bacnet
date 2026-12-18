@@ -615,6 +615,7 @@ def who_is(
     low: Optional[int] = None,
     high: Optional[int] = None,
     scope: Literal["local", "global"] | int | str | RoutedTarget = "local",
+    router: Optional[str | bytes] = None,
 ) -> Awaitable[None]
 ```
 
@@ -641,6 +642,10 @@ the devices answer as routed devices on their networks (#2601); a
 station's address names no one of those networks and raises
 `ValueError`, where a `RoutedTarget` names its network.
 
+With an integer remote network scope, `router` selects the local unicast
+next hop, for example `router="192.0.2.1:47808"`. Answers may return
+through another router.
+
 Give `low` and `high` together or not at all, each from
 0 to 4194303: one alone, `low` above `high`, or a limit
 past 4194303 raises `ValueError` before anything is sent.
@@ -655,6 +660,7 @@ def discover(
     low: Optional[int] = None,
     high: Optional[int] = None,
     wait: float = 3.0,
+    router: Optional[str | bytes] = None,
 ) -> Awaitable[list[Discovered]]
 ```
 
@@ -669,6 +675,10 @@ The Who-Is goes where `scope` says, as for `who_is()`: this
 network alone unless it names every network (`"global"`), one
 remote network by its number, or one station by its local address
 or `RoutedTarget`. A directed result matches that station's address.
+
+With an integer remote network scope, `router` selects the local unicast
+next hop, for example `router="192.0.2.1:47808"`. Answers may return
+through another router.
 
 Give `low` and `high` together or not at all, each from 0 to
 4194303, to ask only those instances: one alone, `low` above
